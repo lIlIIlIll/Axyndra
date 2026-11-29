@@ -590,6 +590,7 @@
   "agent_rpc": [
     "agent_rpc/src/acp_event_test.cj",
     "agent_rpc/src/acp_owned_lifecycle113_test.cj",
+    "agent_rpc/src/host_tool_registration_test.cj",
     "agent_rpc/src/owned_event_output_test.cj",
     "agent_rpc/src/owned_failure_output113_test.cj",
     "agent_rpc/src/plugin_view_input_test.cj",

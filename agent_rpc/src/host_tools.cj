@@ -93,16 +93,17 @@ class RpcHostToolBridge {
         var callIdText = ""
         try {
             callIdText = prepared.withCallInput({ input => input.copyText(ToolResolverText.CallId) })
+            let observedCallId = callIdText
             let invalid = prepared.withCanonicalArgumentsText(paid, { argumentsText =>
                 let arguments = try { parseUnifiedJson(argumentsText, maxBytes: 4194304) }
                     catch (_: Exception) { return true }
                 lock.lock()
-                try { pending.add(PendingHostToolCall(requestId, context.runId, callIdText, definition.name)) }
+                try { pending.add(PendingHostToolCall(requestId, context.runId, observedCallId, definition.name)) }
                 finally { lock.unlock() }
                 output(encodeAgentValue(objectValue([
                     ValueField("type", textValue("host_tool_call")),
                     ValueField("id", textValue(requestId)),
-                    ValueField("toolCallId", textValue(callIdText)),
+                    ValueField("toolCallId", textValue(observedCallId)),
                     ValueField("toolName", textValue(definition.name)),
                     ValueField("arguments", arguments)
                 ])))
