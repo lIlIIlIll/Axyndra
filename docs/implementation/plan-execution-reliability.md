@@ -12920,3 +12920,16 @@ No product change is made from this entry. The next step is to time bytes and ca
 | E2408's nine installed trees | 9 | 230 | 318,831,016 | 0.62-0.65 s |
 
 E2408's five-second profile describes nine genuinely installed and enabled records, so the 0.62 s row is the one that bounds that scenario; one single-pass re-read of every tree it installs costs a tenth of the budget. Evidence: `digest-measure/m.c` and these three timed runs.
+
+### E2445: two fixture case counts blocked the Product gate
+
+With `agent_rpc` compiling, the Product gate advanced past dependency preparation and then failed in fixture preparation, because two `check.py` inventories had grown without their expected counts:
+
+| Fixture | `EXPECTED_CASES` | Actual `test_*` functions |
+|---|---|---|
+| `plugins/workspace/check.py` | 43 | 44 (also 44 by `unittest` discovery) |
+| `plugins/skills/check.py` | 45 | 46 |
+
+Both are counter constants guarding a fixed protocol inventory, so the fix is to record the real counts, not to skip the check. After correcting them, 14 of the 20 official fixtures reported PASS in one run (ast, web_search, mcp, github, workspace, program, eval, shell, shell_readonly, lsp, dap, skills, compaction, memory), and the corrected `prepare_skills_plugin.py` ran its own suite to completion: `Ran 46 tests in 4.128s` / `OK`.
+
+These are gate-blocking defects in the current tree, like E2443, and they explain why no Product case verdict existed: every earlier attempt stopped before case execution. The remaining fixtures in that run (`memory_latest_context`, `model_providers`) were cut off by my own 3,300-second wrapper deadline, not by a gate failure. Evidence: `evidence/gate-iso3/unit-tests/skills-plugin-fixture.log`, `evidence/gate-iso4/unit-tests/summary.json`, `evidence/gate-iso3/skills-prep-retry.log`.

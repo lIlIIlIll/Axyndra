@@ -5486,3 +5486,7 @@ Whole-inventory `agent_product` run: 261 passed / 844 error / 5 failed out of 1,
 The published head could not compile `agent_rpc`: the `480aa90` migration captured mutable `callIdText` in a closure (`host_tools.cj:96`). Fixed with an immutable alias; `cjpm build -i --member agent_rpc` succeeds. `scripts/product_unit_inventory.json` also omitted `host_tool_registration_test.cj`, blocking the gate's exact inventory check. Both fixed as a fixup of `480aa90`.
 
 Hash cost is bounded: all 17 package trees (456 files, 620 MiB) take 1.22-1.44 s via libcrypto, and the nine trees E2408 actually installed (230 files, 319 MB) take 0.62-0.65 s, and the product already uses the pinned `SHA256()`. A first version of this entry claimed the timeout therefore proves repeated digestion; that was retracted. E2408 attributes the real request's libcrypto leaves to distinct validation stages (row loading, dependency checks, `inspectedPackageMatches`, distribution-default inspect), so the per-file `canonicalize`/symlink cost is described but not proven wasted. No product change made; next step is per-stage byte and call timing in a real five-second run.
+
+### E2445 — two fixture counts blocked the gate
+
+`plugins/workspace/check.py` has 44 cases against `EXPECTED_CASES = 43`; `plugins/skills/check.py` has 46 against 45. Both blocked fixture preparation after the `agent_rpc` fix. Counts corrected; 14 of 20 official fixtures then passed, and the corrected Skills fixture ran `46 tests` with `OK`. Earlier Product attempts never reached case execution.
