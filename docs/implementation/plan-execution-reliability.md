@@ -12891,3 +12891,19 @@ So the 619 capacity errors in the whole run are an isolation artefact of running
 Filter syntax matters and cost two false starts: `--filter` takes the `Suite.case` names from the `--dry-run` inventory, not `Class.case`, and a wrong filter silently reports 1,110 skipped with zero passed.
 
 This is not Product acceptance. The remaining 819 whole-run errors were not individually re-run, so no per-case verdict exists for them beyond the environment causes already identified (missing `AXYNDRA_MODEL_PROVIDER_PEER`, missing `profiles` directory, unavailable local HTTP origin, missing trusted probe helper, and the exit-11 crashes). Evidence: `evidence/product-gate-{run3,inventory}.log` and `evidence/product-gate/iso-*.log`.
+
+### E2443: the published head could not compile `agent_rpc`
+
+The migration in `480aa90` moved the RPC host-tool bridge onto `withCanonicalArgumentsText` with a closure that captured the mutable `callIdText`, so `agent_rpc` never compiled on the published head: `error: lambda capturing mutable variables needs to be called directly` at `agent_rpc/src/host_tools.cj:96`. Every Product/inventory gate that reaches `agent_rpc` therefore failed at dependency preparation, which is why no per-case Product verdict existed. The fix binds one immutable local alias inside the `try` and keeps the outer `var` that the post-loop `ToolResult` still reads; `cjpm build -i --member agent_rpc` then reported `cjpm build success`. A second defect found at the same time: `scripts/product_unit_inventory.json` never listed `agent_rpc/src/host_tool_registration_test.cj`, which `9182a48` added, so the gate's exact inventory comparison refused to start. Both are fixed and recorded as a fixup of `480aa90`.
+
+This is a build-blocking defect in the current tree, not an environment cause, and it is independent of the deferred GC family.
+
+### E2444: the five-second budget is not spent on hashing
+
+The shipping plugin trees hold 456 files and 620,761,549 bytes across the twelve installed packages. A libcrypto `SHA256` pass over exactly those files, reading all bytes in one process, takes 0.91-1.36 s across three runs (1.22-1.36 s for the 620 MiB set; 0.91-1.10 s for the 413 MiB eleven-package subset). The product's `modelPolicySha256` is already the pinned SDK `SHA256()` primitive, not a hand-written loop, and `pluginPackageFileDigest` streams with a 64 KiB scratch instead of allocating whole files.
+
+So a full content re-read of every installed tree is affordable inside five seconds only once, and the observed timeout cannot be explained by hash throughput: it requires the digest work to be repeated per inspection. The registry confirms that shape rather than disproving it: `Registry.inspectionAccounting()` has no cross-call cache, `withTransientInspection` builds a fresh `PluginRegistryStateMemory` and closes it per action, and `inspectPluginPackage` recomputes `pluginContentDigest` for the whole tree on each call. E2029's 14 recorded opens of one AST library in a single request, all inside `pluginPackageFileDigest`, match that reading.
+
+Per-file work is the remaining multiplier: `pluginPackageDigestPath` runs twice per file and each call performs two `canonicalize` operations plus a per-component `FileInfo` symlink walk. That is 2 canonicalizations and a full path walk per file per inspection, on top of two `FileInfo` calls around the read.
+
+No product change is made from this measurement yet. It separates the budget question from the hashing question and fixes what a fix must target: the repetition count, not the hash implementation. Evidence: `digest-measure/m.c` and three timed runs over `packages/full/share/axyndra/plugins`.

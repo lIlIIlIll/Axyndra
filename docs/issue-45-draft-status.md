@@ -5480,3 +5480,9 @@ Following `derived_operation_admissions.parent_operation_id` from the Program op
 ### E2442 — Product suite needs per-case isolation
 
 Whole-inventory `agent_product` run: 261 passed / 844 error / 5 failed out of 1,110. Isolated re-runs show the 619 `logical payload aggregate capacity is exhausted` errors are an artefact of one shared bank across 1,110 cases (both sampled cases pass alone). One sampled case still crashes with signal 11 in isolation, matching the deferred GC family. Not Product acceptance; filter syntax is `Suite.case`.
+
+### E2443/E2444 — build blocker and the five-second budget
+
+The published head could not compile `agent_rpc`: the `480aa90` migration captured mutable `callIdText` in a closure (`host_tools.cj:96`). Fixed with an immutable alias; `cjpm build -i --member agent_rpc` succeeds. `scripts/product_unit_inventory.json` also omitted `host_tool_registration_test.cj`, blocking the gate's exact inventory check. Both fixed as a fixup of `480aa90`.
+
+The five-second gate is not hash-bound: all 456 installed files (620 MiB) hash in 0.9-1.36 s via libcrypto, and the product already uses the pinned `SHA256()`. The cost is repeated whole-tree digestion with no cross-call cache, plus two `canonicalize` and a full symlink walk per file per inspection. No product change made yet.
