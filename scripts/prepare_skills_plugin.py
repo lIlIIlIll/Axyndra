@@ -14,7 +14,7 @@ import tempfile
 from product_unit_gate import summary, has_compiler_error
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_CASES = 45
+EXPECTED_CASES = 46
 EXPECTED_UNITS = 16
 
 
