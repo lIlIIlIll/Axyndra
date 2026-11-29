@@ -12933,3 +12933,20 @@ With `agent_rpc` compiling, the Product gate advanced past dependency preparatio
 Both are counter constants guarding a fixed protocol inventory, so the fix is to record the real counts, not to skip the check. After correcting them, 14 of the 20 official fixtures reported PASS in one run (ast, web_search, mcp, github, workspace, program, eval, shell, shell_readonly, lsp, dap, skills, compaction, memory), and the corrected `prepare_skills_plugin.py` ran its own suite to completion: `Ran 46 tests in 4.128s` / `OK`.
 
 These are gate-blocking defects in the current tree, like E2443, and they explain why no Product case verdict existed: every earlier attempt stopped before case execution. The remaining fixtures in that run (`memory_latest_context`, `model_providers`) were cut off by my own 3,300-second wrapper deadline, not by a gate failure. Evidence: `evidence/gate-iso3/unit-tests/skills-plugin-fixture.log`, `evidence/gate-iso4/unit-tests/summary.json`, `evidence/gate-iso3/skills-prep-retry.log`.
+
+### E2446: no current-source artifact exists for the five-second or baseline lanes
+
+Both remaining acceptance lanes need artifacts that this tree does not yet have, and the retained ones are bound to older sources:
+
+| Artifact | SHA-256 (first 16) | Size | mtime | Bound source |
+|---|---|---|---|---|
+| `packages/coding/bin/axyndra` | `0cb06a1c9d9386d1` | 62,924,593 | 2026-11-23 12:59 | pre-current head |
+| `packages/full/bin/axyndra` | `0cb06a1c9d9386d1` | 62,924,593 | 2026-11-23 13:08 | pre-current head |
+| `packages/minimal/bin/axyndra` | `ff11c712a090a703` | 44,372,393 | 2026-11-23 12:58 | pre-current head |
+| `packages/baseline/bin/axyndra` | `ed6f3da863ae6947` | 48,302,281 | 2026-11-23 13:03 | pre-current head |
+
+The retained five-second evidence in `evidence/verified-draft/provider-timing-breakdown.json` (`elapsed_ms` 5002.7, POST arrival at 4906.9 ms, attempt cancelled, no provider terminal) therefore describes that older assembly, and the matched-baseline device `baseline.py` asserts its input against base `4d88fa6072f7176a6d236a1cb39b33529d5b609d` with 571 tree objects, so it cannot be replayed on this head without rewriting its own input.
+
+`target/release/bin/agent_app` and `agent_minimal` do not exist in this worktree, so neither lane can be measured until the current source is built. `scripts/package_candidate.sh` requires exactly those binaries plus the pinned engines that are present (`engines/workspace/rg` with `LICENSE-MIT`, `engines/ast/ast-grep` with `LICENSE.ast-grep`).
+
+This is a statement of missing prerequisite, not a result. Neither the five-second gate nor the matched baseline is satisfied by anything on disk.

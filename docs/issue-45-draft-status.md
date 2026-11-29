@@ -5490,3 +5490,7 @@ Hash cost is bounded: all 17 package trees (456 files, 620 MiB) take 1.22-1.44 s
 ### E2445 — two fixture counts blocked the gate
 
 `plugins/workspace/check.py` has 44 cases against `EXPECTED_CASES = 43`; `plugins/skills/check.py` has 46 against 45. Both blocked fixture preparation after the `agent_rpc` fix. Counts corrected; 14 of 20 official fixtures then passed, and the corrected Skills fixture ran `46 tests` with `OK`. Earlier Product attempts never reached case execution.
+
+### E2446 — neither remaining lane has current-source artifacts
+
+All four packaged `bin/axyndra` binaries on disk are dated 2026-11-23 and predate this head, and the retained five-second timing (`elapsed_ms` 5002.7, POST at 4906.9, attempt cancelled) belongs to them. `baseline.py` asserts base `4d88fa6072` with 571 tree objects, so it cannot be replayed here unchanged. `target/release/bin/agent_app` and `agent_minimal` do not exist, so the current source must be built before either lane can be measured. Not a result.
