@@ -12950,3 +12950,23 @@ The retained five-second evidence in `evidence/verified-draft/provider-timing-br
 `target/release/bin/agent_app` and `agent_minimal` do not exist in this worktree, so neither lane can be measured until the current source is built. `scripts/package_candidate.sh` requires exactly those binaries plus the pinned engines that are present (`engines/workspace/rg` with `LICENSE-MIT`, `engines/ast/ast-grep` with `LICENSE.ast-grep`).
 
 This is a statement of missing prerequisite, not a result. Neither the five-second gate nor the matched baseline is satisfied by anything on disk.
+
+### E2447: the official Product gate passes for the first suite
+
+After E2443/E2445 removed the three gate blockers, `scripts/product_unit_gate.py --package agent_product --case-prefix ProductPluginChannelServiceTests.` exited 0 with `status: PASS`: 7 selected cases, 7 passed, 0 errors, 0 failures, each run in its own process against 20 freshly prepared plugin fixtures.
+
+| Case | Verdict |
+|---|---|
+| `realDirectRootWritesExactBinaryBytesWithOneChildReceiptAndOneSlot` | PASSED |
+| `realCommittedRootFreezesBytesBeforeApprovalAndRejectedCallsNeverWrite` | PASSED |
+| `remoteUnknownAfterSuccessfulWriteKeepsChildReceiptAndRevokesWithoutReplay` | PASSED |
+| `sameCallIdBlockedStdinCancellationDoesNotRevokeOtherThreadsLease` | PASSED |
+| `previousInvocationObserverCannotWriteIntoNextRealRun` | PASSED |
+| `startupAndLaterWritesShareOneCumulativeInputLimit` | PASSED |
+| `actualRootDeadlineInterruptsBlockedWriteAndPreservesUnknownReceipt` | PASSED |
+
+Two of these are the cases that failed with `logical payload aggregate capacity is exhausted` in the earlier whole-process run, which confirms E2442's isolation reading on the official harness rather than on a hand-rolled one.
+
+This credits one suite only. The other 1,103 inventoried cases have not been run through this harness, so Product acceptance is not established.
+
+Note for reproduction: the gate resolves its compilation target from `scripts/pinned_cangjie`, which requires the pinned SDK's dynamic stdx at a path `sdk_paths.sh` accepts; the extracted `cangjie-stdx-*` tree needed a `linux_x86_64_cjnative/dynamic/stdx` link under the SDK root before `--print-cjpm-target` worked. Evidence: `evidence/gate-iso5/unit-tests/summary.json` and `agent_product-cases/00[1-7]-*.log`.

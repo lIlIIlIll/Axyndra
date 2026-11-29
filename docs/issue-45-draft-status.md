@@ -5494,3 +5494,7 @@ Hash cost is bounded: all 17 package trees (456 files, 620 MiB) take 1.22-1.44 s
 ### E2446 — neither remaining lane has current-source artifacts
 
 All four packaged `bin/axyndra` binaries on disk are dated 2026-11-23 and predate this head, and the retained five-second timing (`elapsed_ms` 5002.7, POST at 4906.9, attempt cancelled) belongs to them. `baseline.py` asserts base `4d88fa6072` with 571 tree objects, so it cannot be replayed here unchanged. `target/release/bin/agent_app` and `agent_minimal` do not exist, so the current source must be built before either lane can be measured. Not a result.
+
+### E2447 — official Product gate passes one suite
+
+`product_unit_gate.py --package agent_product --case-prefix ProductPluginChannelServiceTests.` exits 0, `status: PASS`, 7/7 cases in separate processes against 20 fresh fixtures. Includes `previousInvocationObserverCannotWriteIntoNextRealRun` and `startupAndLaterWritesShareOneCumulativeInputLimit`, which the whole-process run had failed on capacity. One suite only; the other 1,103 cases are unrun.
