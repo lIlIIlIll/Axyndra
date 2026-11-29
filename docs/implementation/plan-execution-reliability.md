@@ -12898,7 +12898,19 @@ The migration in `480aa90` moved the RPC host-tool bridge onto `withCanonicalArg
 
 This is a build-blocking defect in the current tree, not an environment cause, and it is independent of the deferred GC family.
 
-### E2444: the five-second budget is not spent on hashing
+### E2444: hash cost is bounded, but the request profile is not
+
+**Corrected in place — the earlier conclusion in this entry was wrong.** The first version claimed the timeout "requires the digest work to be repeated per inspection" and that a fix should target the repetition count. That is not what the evidence shows.
+
+What was measured here: the shipping plugin trees hold 456 files and 620,761,549 bytes across the twelve installed packages. A libcrypto `SHA256` pass over exactly those files, reading every byte in one process, takes 0.91-1.36 s across three runs (1.22-1.36 s for the 620 MiB set; 0.91-1.10 s for the 413 MiB eleven-package subset). `modelPolicySha256` is already the pinned SDK `SHA256()` primitive, not a hand-written loop, and `pluginPackageFileDigest` streams with a 64 KiB scratch rather than allocating whole files.
+
+That measurement covers **one** pass over static files. It does not measure the bytes or calls the product actually performs in the five-second window, and it cannot show that any pass is redundant.
+
+E2408's real first-request profile contradicts the stronger reading: all 511 sampled libcrypto leaves sit inside `SHA256_Update` -> `pluginPackageFileDigest`, and they attribute to distinct validation stages — 109 registry row loading, 95 dependency checks (50 during activation, 45 during execution-pin capture), 78 `inspectedPackageMatches`, 46 distribution-default `inspect` calls, with 183 whose initiating caller is outside the sampled stack. E2029 ties the 14 opens of one AST library to separate inspection stages. Those are freshness boundaries, not accidental repeats: a result may only be reused inside a single first-install transaction, and reusing it outside one would weaken the same-source checks the digests exist to enforce.
+
+So the cost is real and located in `pluginPackageFileDigest`, but how much of it is necessary is undecided. Per-file unit work is 2 `canonicalize` operations and a full per-component `FileInfo` symlink walk per `pluginPackageDigestPath` call, twice per file, plus two `FileInfo` calls around the read. That is a description of the unit cost, not proof of waste.
+
+No product change is made from this entry. The next step is to time bytes and calls per stage in an actual five-second run, so any fix targets measured cost inside a preserved freshness boundary rather than a guessed repetition count. Evidence: `digest-measure/m.c` and three timed runs over `packages/full/share/axyndra/plugins`.### E2444: the five-second budget is not spent on hashing
 
 The shipping plugin trees hold 456 files and 620,761,549 bytes across the twelve installed packages. A libcrypto `SHA256` pass over exactly those files, reading all bytes in one process, takes 0.91-1.36 s across three runs (1.22-1.36 s for the 620 MiB set; 0.91-1.10 s for the 413 MiB eleven-package subset). The product's `modelPolicySha256` is already the pinned SDK `SHA256()` primitive, not a hand-written loop, and `pluginPackageFileDigest` streams with a 64 KiB scratch instead of allocating whole files.
 
