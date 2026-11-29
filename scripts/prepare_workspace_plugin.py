@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_CASES = 43
+EXPECTED_CASES = 44
 EXPECTED_PAYLOAD_CASES = 9
 
 
