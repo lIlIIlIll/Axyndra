@@ -13052,3 +13052,11 @@ Of the 597, **247 name a package-digest function in the stack** and they span **
 | `inspectPluginPackage` | 1 |
 
 That the fault is raised inside `CheckAndPush` while a `CJ_MCC_C2NStub` call from `std.fs.canonicalize` sits on the stack is the same shape E791 recorded for the deferred case. Since the digest path is also the five-second lane's hotspot (E2444) and its only safe reductions are blocked by the freshness contract E2408 describes, both lanes now depend on one maintainer decision: fix the runtime `CheckAndPush`/C2N boundary, or accept fewer product-to-runtime crossings for the same file set. Neither is authorized here.
+
+### E2450: the project SDK is the daily install, not the pinned rehydrate tree
+
+Per the operator's instruction, this project builds against `$HOME/cangjie_sdk/daily` (CJC `1.3.0-alpha.20261126001016`, CJPM `1.3.0-alpha.11`), not the extracted `pinned/cangjie-sdk-1.3.0-alpha.20261104001050` (CJPM `1.3.0-alpha.09`) used by the runs recorded above.
+
+`scripts/check_sdk.sh` treats the pinned version as a minimum, and the daily tree already satisfies its layout expectations: `daily/cangjie/` holds `bin/cjc` and `tools/bin/cjpm`, and the complete dynamic stdx sits at `daily/linux_x86_64_cjnative/dynamic/stdx` with `libstdx.net.http.so` present. No compatibility link is needed for the daily tree, unlike the extracted pinned tree where `linux_x86_64_cjnative/dynamic/stdx` had to be linked under the SDK root.
+
+Scope of the earlier evidence: E2447-E2449 were produced with the pinned `20261104001050` SDK. Their verdicts describe that toolchain. Re-running the same collectors on the daily SDK is required before any of those numbers are claimed for the project's actual toolchain, and the runtime crashes in E2448/E2449 must be re-attributed rather than carried over, since a different compiler and runtime build is involved.

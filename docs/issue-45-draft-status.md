@@ -5506,3 +5506,7 @@ Per-case run of all 1,110 cases on the current source with all 17 official fixtu
 ### E2449 — crash shape, truncation, digest path
 
 Of 597 SIGSEGV logs: 269 have only `#0` (truncated), 180 show `CJ_MCC_C2NStub` with `#0 CheckAndPush`, 72 single-frame non-CheckAndPush, 44 C2N with other `#0`, 26 CheckAndPush without C2N, 6 neither. 247 name a package-digest frame across 118 suites — same path as the five-second hotspot. Both lanes now hinge on one maintainer decision (runtime C2N/CheckAndPush fix vs fewer product crossings).
+
+### E2450 — SDK is the daily install
+
+Project now uses `$HOME/cangjie_sdk/daily` (CJC `20261126001016`, CJPM `alpha.11`), not pinned `20261104001050`/`alpha.09`. `check_sdk.sh` treats pinned as a minimum and the daily tree satisfies its layout. All earlier verdicts (E2447–E2449) were produced on the pinned SDK and must be re-run on daily before they count; the runtime crash attribution also requires re-checking.
