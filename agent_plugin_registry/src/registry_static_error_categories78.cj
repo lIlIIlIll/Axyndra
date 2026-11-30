@@ -2324,6 +2324,7 @@ func pluginRegistryStaticCode78(code: String): String {
         case "run.summary" => "run.summary"
         case "runtime.no_active_run" => "runtime.no_active_run"
         case "runtime.run_stale" => "runtime.run_stale"
+        case "sandbox.bubblewrap_unavailable" => "sandbox.bubblewrap_unavailable"
         case "sandbox.ca_unavailable" => "sandbox.ca_unavailable"
         case "sandbox.direct_launch_disabled" => "sandbox.direct_launch_disabled"
         case "sandbox.environment_duplicate" => "sandbox.environment_duplicate"

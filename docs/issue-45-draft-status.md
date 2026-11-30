@@ -5618,3 +5618,14 @@ Re-ran the 18-case sample with all 22 fixture variables: `ProductPluginChannelSe
 ### E2477 — LSP passes via its official entry; earlier failures were harness misuse
 
 `check.py` sets `BINARY` only under `__main__`, so importing it gives `BINARY=None` (`FileNotFoundError: 'None'`). Running `python3 check.py --package <pkg>`: **19/19 OK, 64.120 s**, including the 3 MiB payload case. E2452/E2453's intermittent-failure and 15 s-deadline claims are retracted; the server gate's `lsp` 124 s timeout was a full-suite run under a 900 s bound, not an LSP defect.
+
+### E2478 — Existing Coding package passes its blackbox contract
+
+`support_tests/coding_distribution_blackbox/check.py` passes all five checks against the existing package on Linux with `bubblewrap 0.13.1`. The recorded app SHA is `6708242f6a8a8d2c28eceb1edcc2857ca818e0adbd334977b3d158d627602b14`. The recorded source-input SHA is `9cbcc1ee800187abe15359544acf2401900cb2e021828f554c02a4ac50298977`. `proves_actual_build` is `false`, so this result does not prove a build from the current source. The retained evidence bundle contains `evidence/summary.json` and `coding/package-provenance.json`.
+
+### E2479 — Preserve the missing-bubblewrap failure category
+
+The no-bwrap run exited 1 without a signal and returned `distribution.invalid`. Diagnostic evidence records `IllegalArgumentException: sandbox.bubblewrap_unavailable`. `PluginRegistryOwnedError` rejected that code because the fixed-category table lacked it. The table now includes the code. The named regression test passes on PR head `c6ff4cdd351ac0b882bfc92d2618043f02541b69` plus this change. The targeted run reports 1 passed, 54 skipped, and 0 errors. The change keeps sandbox failure closed and adds no unsandboxed fallback. The no-bwrap application path has not been rerun after this change. The retained diagnostic file `current-distribution-exception.txt` contains the exact error.
+
+This closes only the error-classification gap. E2469–E2470 remain open: the 5 s request and 750 ms cold-start limits still fail, and cross-stage package-verification reuse remains unauthorized.
+
