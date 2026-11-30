@@ -5517,7 +5517,7 @@ Official gate on daily SDK fails dependency preparation with `exit_code: 124`; t
 
 ### E2452 — LSP payload case fails 3 of 4 runs, two signatures
 
-`test_three_mib_documents_and_real_backend_result_survive_repeated_consumers`: `ok=False` (40.993 s), `_queue.Empty` in `prepare` (50.635 s), `ok=False` (43.748 s), then `OK` (115.160 s). Passing run is slowest — not a timeout story. Contention hypothesis retracted (single snapshot, no start times, cannot explain the slow pass). MCP's `EOFError` did not reproduce (clean rerun produced a package). LSP is a real unresolved defect surface, not a pass.
+`test_three_mib_documents_and_real_backend_result_survive_repeated_consumers`: `ok=False` (40.993 s), `_queue.Empty` in `prepare` (50.635 s), `ok=False` (43.748 s), then `OK` (115.160 s). Passing run is slowest — not a timeout story. Contention hypothesis retracted (single snapshot, no start times, cannot explain the slow pass). MCP rerun was **not** a pass: `summary.json` says `status: FAIL` (bundled server: `test_profile_one_mib_results...`, `KeyError: 'payload'`); the 51/51 client inventory does not cover the server contract. LSP is a real unresolved defect surface, not a pass.
 
 ### E2453 — LSP: fixed 15 s reassembly budget is the likely cause
 
@@ -5525,4 +5525,4 @@ Official gate on daily SDK fails dependency preparation with `exit_code: 124`; t
 
 ### E2454 — MCP second run fails a different case differently
 
-First: `test_actual_nine_pages_72_tools_and_96k_input_output` / `EOFError: plugin exited`. Rerun: `test_profile_one_mib_results_are_complete_and_use_same_logical_protocol` / `KeyError: 'payload'` at `mcp_server/check.py:75`, `Ran 20` (first was 19). Two runs, two cases, two modes, varying count. Not credited. Same shape as LSP: failures land in payload round-trip helpers, not product assertions — consistent with fixture instability, still an inference.
+First: client-capacity case `test_actual_nine_pages_72_tools_and_96k_input_output` / `EOFError: plugin exited`. Rerun: bundled **server** `test_profile_one_mib_results_are_complete_and_use_same_logical_protocol` / `KeyError: 'payload'` at `mcp_server/check.py:75`, `Ran 20` (first 19), `summary.json status: FAIL`. Client 51/51 passes separately and does not cover the server. Two runs, two cases, two modes, varying count. Not credited. Same shape as LSP: failures land in payload round-trip helpers, not product assertions — consistent with fixture instability, still an inference.

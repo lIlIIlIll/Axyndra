@@ -13089,7 +13089,7 @@ A passing run is also roughly 2.5x slower than the failing ones (115 s versus 40
 
 The earlier contention hypothesis is retracted. It rested on a single load snapshot with no process start time, and it cannot explain why the *passing* run is the slowest, or why the same case produces two different failure signatures.
 
-Separately, `prepare_mcp_plugin.py` failed once with `EOFError: plugin exited` on `check_capacity.CapacityTests.test_actual_nine_pages_72_tools_and_96k_input_output` and then succeeded on a clean rerun, producing `mcp-plugin-xu6bmdln/package`. MCP is therefore one flake, observed once, not reproduced.
+**Correction to this entry's MCP sentence.** An earlier version said the MCP failure had not reproduced on a clean rerun. It had: the rerun's `mcp-plugin-xu6bmdln/package-validation/summary.json` records `status: FAIL`, because the bundled **server** protocol failed `check_payload.PackagedPayloadDecoderTests.test_profile_one_mib_results_are_complete_and_use_same_logical_protocol` (`KeyError: 'payload'`, 20 tests / 1 error). What passed was the MCP **client** inventory (51/51). The client result does not cover the server contract, and the two must be reported separately: client PASS, server FAIL.
 
 Status: the LSP case is a genuine reproducible defect surface (3 of 4 runs fail, two signatures) and is not a pass. Its cause is unidentified and needs the plugin's own stderr and the peer's message log for a failing run, which the harness does not currently retain. The MCP case remains an unexplained one-off.
 
