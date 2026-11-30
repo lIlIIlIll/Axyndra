@@ -13116,3 +13116,20 @@ Cross-toolchain behaviour of the same fixture, same source:
 The *passing* run took 76.8 s of wall time for the fixture while the failing one took 41.0 s, and the repeating runs cluster at 40-51 s with one 115 s pass. Total fixture wall time is therefore not the discriminator; the per-call 15 s window is, and it is the test's own fixed budget rather than a product limit.
 
 Status: this is evidence that the LSP failure is most likely produced by the fixture's fixed reassembly deadline, not by the LSP payload product path. It is not yet proof — a failing run must record the per-frame timing or the elapsed time of the call that raised. The claim that would close it: instrument one failing call to print elapsed versus 15 s before the assertion fails.
+
+### E2454: the MCP fixture's second run fails a different case differently
+
+The clean rerun of `prepare_mcp_plugin.py` did **not** reproduce the first failure. It reported `Ran 20 tests in 66.530s`, `FAILED (errors=1)`, on a different case with a different error:
+
+| Run | Failing case | Error |
+|---|---|---|
+| first | `check_capacity.CapacityTests.test_actual_nine_pages_72_tools_and_96k_input_output` | `EOFError: plugin exited` |
+| rerun | `check_payload.PackagedPayloadDecoderTests.test_profile_one_mib_results_are_complete_and_use_same_logical_protocol` | `KeyError: 'payload'` at `plugins/mcp_server/check.py:75` |
+
+The rerun's traceback shows the harness reading a frame and indexing `part['payload']` after a 1 MiB result encoding, and the frame did not carry that key. A 19-count run and a 20-count run of the same preparation also differ, which means the inventory itself varies between runs.
+
+So the mcp fixture is not a single known defect: two runs, two different cases, two different failure modes, and a varying test count. It is excluded from pass credit either way.
+
+The pattern now spans both fixtures measured here — LSP failing 3 of 4 runs in two signatures (E2452/E2453), MCP failing 2 of 2 runs in two different ways — and in every instance the failure surfaces in a payload round-trip helper rather than in an assertion about product state. That is a consistent indication that these fixtures are themselves unstable on this host and toolchain, but it is still an inference across cases, not a proven root cause.
+
+Not credited, not dismissed. A decisive run needs the plugin child's stderr, exit status, and the offending frame contents retained on failure; the current helpers discard all three. Evidence: `evidence/mcp-retry/run1.log`, `evidence/daily-cases2/mcp-plugin-fixture.log`.

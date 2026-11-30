@@ -5522,3 +5522,7 @@ Official gate on daily SDK fails dependency preparation with `exit_code: 124`; t
 ### E2453 — LSP: fixed 15 s reassembly budget is the likely cause
 
 `check_payload.py:26` sets one 15 s deadline per logical call, then drains 194 frames (192 × 16 KiB + begin + end) for a 3 MiB payload — 77 ms per frame — asserting `time.monotonic()<deadline` each iteration. Same source, pinned SDK: `OK` (76.756 s); daily: `FAILED` (40.993 s). The passing run is slower overall, so per-call deadline, not wall time, is the discriminator. Hypothesis, not proof: needs a failing run to print elapsed-vs-15 s.
+
+### E2454 — MCP second run fails a different case differently
+
+First: `test_actual_nine_pages_72_tools_and_96k_input_output` / `EOFError: plugin exited`. Rerun: `test_profile_one_mib_results_are_complete_and_use_same_logical_protocol` / `KeyError: 'payload'` at `mcp_server/check.py:75`, `Ran 20` (first was 19). Two runs, two cases, two modes, varying count. Not credited. Same shape as LSP: failures land in payload round-trip helpers, not product assertions — consistent with fixture instability, still an inference.
