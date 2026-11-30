@@ -13069,19 +13069,28 @@ That is a gate configuration limit, not a product defect or a compile error, and
 
 Evidence: `evidence/daily-gate/unit-tests/agent_product.dependency-build.log{,.process.json}`.
 
-### E2452: two fixture failures, unresolved, with a contention hypothesis
+### E2452: the LSP payload case fails nondeterministically in two different ways
 
-`prepare_language_plugin.py --plugin lsp` failed `test_three_mib_documents_and_real_backend_result_survive_repeated_consumers` (`AssertionError: False is not true`, `Ran 19 tests in 40.993s`) in one run and passed (`OK`, `Ran 19 tests in 87.056s`) in another. On the next attempt `prepare_mcp_plugin.py` failed `check_capacity.CapacityTests.test_actual_nine_pages_72_tools_and_96k_input_output` with `EOFError: plugin exited`, `Ran 51 tests in 92.522s`.
+Four runs of `prepare_language_plugin.py --plugin lsp` on the same source and daily toolchain:
 
-Both runs completed in normal time, so the logs show neither a timeout nor an out-of-memory kill. The only observation connecting them to host pressure is one snapshot taken afterwards, at 12:11:37:
+| Run | Result | Detail |
+|---|---|---|
+| 1 | `FAILED (failures=1)` | `AssertionError: False is not true` — `peer.execute` returned `ok=False`, `Ran 19 tests in 40.993s` |
+| 2 | `FAILED (errors=1)` | `_queue.Empty` inside `check_payload.py:27` `next()`, raised from `peer.prepare('hover', input_value(version, expected))` for the 3 MiB document, `Ran 19 tests in 50.635s` |
+| 3 | `FAILED (failures=1)` | same `AssertionError`, `Ran 19 tests in 43.748s` |
+| 4 | `OK` | `Ran 19 tests in 115.160s` |
 
-```
-load average: 14.10, 10.62, 10.13
-Mem: 31920 total, 29791 used, 273 free, 2129 available
-```
+All four concern one case, `test_three_mib_documents_and_real_backend_result_survive_repeated_consumers`, which sends three 3 MiB document versions through a real backend and expects the value to survive repeated consumers. Two distinct failure shapes occur:
 
-An unrelated `cjpm test` tree (`yjson-ci-repair`) was running at that moment. That snapshot establishes a busy host, not a causal link: it carries no process start time, so it does not show the external build was running during either failure, and 2.1 GB available is not by itself evidence of exhaustion.
+- the prepared call returns but the round trip answers `ok=False`, and the harness prints no error text because `result.get('error')` is empty;
+- the read queue expires before any frame arrives (`_queue.Empty`), i.e. no response within the payload timeout.
 
-Status: **both failures are unresolved.** They are neither product regressions nor passes. They are retained as two independent observations because one later pass of LSP does not explain it, and a clean rerun of MCP has not yet been performed.
+A passing run is also roughly 2.5x slower than the failing ones (115 s versus 40-51 s), which is backwards for a timeout-style explanation and points at ordering/timing inside the payload path rather than at a fixed budget.
 
-What a decisive rerun needs: run after the external `cjpm test` has exited, confirm an idle load average and free memory before starting, and capture the plugin child's exit status and stderr — the current harness reports only `plugin exited`, which is why the MCP cause is still open. Evidence: `evidence/daily-cases/lsp-plugin-fixture.log`, `evidence/daily-cases2/mcp-plugin-fixture.log`, plus the snapshot above (correlation only).
+The earlier contention hypothesis is retracted. It rested on a single load snapshot with no process start time, and it cannot explain why the *passing* run is the slowest, or why the same case produces two different failure signatures.
+
+Separately, `prepare_mcp_plugin.py` failed once with `EOFError: plugin exited` on `check_capacity.CapacityTests.test_actual_nine_pages_72_tools_and_96k_input_output` and then succeeded on a clean rerun, producing `mcp-plugin-xu6bmdln/package`. MCP is therefore one flake, observed once, not reproduced.
+
+Status: the LSP case is a genuine reproducible defect surface (3 of 4 runs fail, two signatures) and is not a pass. Its cause is unidentified and needs the plugin's own stderr and the peer's message log for a failing run, which the harness does not currently retain. The MCP case remains an unexplained one-off.
+
+Evidence: `evidence/lsp-repeat/run{1,2,3}.log`, `evidence/daily-cases/lsp-plugin-fixture.log`, `evidence/daily-cases2/mcp-plugin-fixture.log`, `evidence/mcp-retry/run1.log`.
