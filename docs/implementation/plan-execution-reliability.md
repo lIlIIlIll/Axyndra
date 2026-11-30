@@ -13069,12 +13069,25 @@ That is a gate configuration limit, not a product defect or a compile error, and
 
 Evidence: `evidence/daily-gate/unit-tests/agent_product.dependency-build.log{,.process.json}`.
 
-### E2452: the LSP fixture failure was concurrency, not a defect
+### E2452: the LSP fixture failure is unexplained and intermittent
 
-During the first daily-SDK collector run, `prepare_language_plugin.py --plugin lsp` failed one protocol case: `check_payload.LspPayloadTests.test_three_mib_documents_and_real_backend_result_survive_repeated_consumers` returned `ok=False` on 3 MiB documents over three versions against a real backend. Re-running the same preparation alone gave `Ran 19 tests in 87.056s` / `OK`.
+During the first daily-SDK collector run, `prepare_language_plugin.py --plugin lsp` failed one protocol case:
 
-The difference is that the failing run overlapped the official gate (E2451), which was itself compiling `agent_product`; the payload case is bound by real backend round trips and exceeded its allowance under that load. This is an environment contention artefact, not a product behaviour change, and it is recorded so the verdict is not read as a payload regression.
+```
+FAIL: test_three_mib_documents_and_real_backend_result_survive_repeated_consumers
+  plugins/lsp/check_payload.py:67
+  result=peer.execute(prepared,intents);self.assertTrue(result['ok'],result.get('error'))
+AssertionError: False is not true
+Ran 19 tests in 40.993s
+FAILED (failures=1)
+```
 
-Consequence for method: fixture preparation and case execution must not overlap another compilation. The remaining daily-SDK measurements are taken with the collector running alone.
+Re-running the same preparation alone gave `Ran 19 tests in 87.056s` / `OK`.
 
-Evidence: `evidence/daily-cases/lsp-plugin-fixture.log` (failure) and `evidence/daily-cases/lsp-retry.log` (OK).
+**Correction to the first version of this entry.** It attributed the failure to concurrency with the official gate. That is not supported: the gate run had already completed, with its process receipt recording `remaining_after_cleanup: []`, before the collector was started. The failing log also records a completed 40.993 s run and an application-level `ok=False`, not a timeout, so contention is not an available explanation.
+
+What the evidence supports is narrower: the case passed once and failed once on the same source and toolchain, and the failure surface is a real backend round trip over three 3 MiB document versions. Whether it is a latent flake in the payload path, a peer/backend condition, or a resource effect that the passing rerun did not reproduce is unknown.
+
+Status: unresolved intermittent failure, not a pass and not a confirmed regression. Re-running it must capture the full `result` payload (the assertion prints `result.get('error')`, which was empty) plus the peer's message evidence, rather than only the pass/fail. Both outcomes are retained here so neither hides the other.
+
+Evidence: `evidence/daily-cases/lsp-plugin-fixture.log` (failure, 19 tests in 40.993 s) and `evidence/daily-cases/lsp-retry.log` (OK, 19 tests in 87.056 s).

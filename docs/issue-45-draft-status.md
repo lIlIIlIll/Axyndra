@@ -5515,6 +5515,6 @@ Project now uses `$HOME/cangjie_sdk/daily` (CJC `20261126001016`, CJPM `alpha.11
 
 Official gate on daily SDK fails dependency preparation with `exit_code: 124`; the fixed 900 s per-package compilation is shorter than `agent_product`'s daily build, whose log holds only warnings. Not a compile error; the bound is not raised. The per-case collector is used instead.
 
-### E2452 — LSP fixture flake was concurrency
+### E2452 — LSP failure unexplained, intermittent
 
-`test_three_mib_documents_and_real_backend_result_survive_repeated_consumers` failed once (ok=False) while the gate was concurrently compiling `agent_product`; alone it gives `19 tests ... OK`. Environment contention, not a payload regression. Fixture prep and case runs must not overlap compilation.
+`test_three_mib_documents_and_real_backend_result_survive_repeated_consumers` failed once (`ok=False`, `Ran 19 tests in 40.993s`) and passed once (`OK`, 87.056s) on the same source. The earlier concurrency explanation is retracted: the gate had already completed with `remaining_after_cleanup: []` before the collector started, and the failure was application-level, not a timeout. Unresolved intermittent failure; a rerun must capture the full result payload and peer evidence.
