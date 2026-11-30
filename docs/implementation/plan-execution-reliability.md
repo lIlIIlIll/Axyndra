@@ -13478,3 +13478,26 @@ Every previously crashing case still fails, and 7 of the 12 still log `unhandled
 Scope: this is a sample, not the full 1,110, and it does not re-classify the 601. What it establishes is that the crash population is not an artefact of the pinned `20261104001050` SDK — the same cases fail on the daily toolchain the project now uses.
 
 Evidence: `evidence/daily-sample.json` (selection), `evidence/daily-sample-result.json` (verdicts).
+
+### E2468: the repeats are stage-separated in time, not one hot loop
+
+The E2462 openat trace was re-taken with `-tt` timestamps and analysed by wall-clock position rather than by count:
+
+| Measure | Value |
+|---|---|
+| `openat` events under `plugins/packages/user` | 8,513 |
+| total span | 6.91 s |
+| `axyndra.plugin.json` opens | 72 (9 installs x 8) |
+| long silent windows (>=60 ms) | **8** |
+| largest silent windows | 149, 131, 123, 118, 115, 95, 85, 75 ms |
+
+Two conclusions that a count-only reading would miss:
+
+1. The eight manifest passes are **separated in time**, one per stage, each followed by a 75-150 ms quiet period. They are not a single tight loop over a shared cache, so a per-call micro-optimisation inside one pass cannot remove the others.
+2. The work is distributed across processes: in the same run, pid 506494 issued 1,914 opens over 6.42 s, pid 506530 issued 1,132 over 4.24 s, pid 506652 issued 696 over 2.61 s. The observed wall clock is therefore partly a pipeline of process starts, each re-opening the same trees, not one process doing twelve passes back to back.
+
+That shapes what a fix must be: reducing passes within one stage cannot help, because each pass belongs to a different stage with its own freshness obligation; and the cross-process share means eliminating a stage's re-verification must be done inside the startup transaction boundary the project already defined, not by caching across processes.
+
+Status unchanged: the hotspot is identified and quantified; the fix requires the maintainer decision named in E2466/E2467 of the earlier rounds (whether the ordinary-startup path may reuse verification completed inside the same fence). No code change made.
+
+Evidence: `evidence/openat-time.log` (timestamped trace), `evidence/openat-single.log`.

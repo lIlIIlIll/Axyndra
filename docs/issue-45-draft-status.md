@@ -5578,3 +5578,7 @@ Instrumented frame: `{"type":"result",...,"ok":false,"result":{"error":"mcp_serv
 ### E2467 — crash set reproduces on the daily SDK
 
 18-case stratified sample on the daily-built `agent_product`: 12/12 previously-crashing cases still fail (7 still log `unhandled SIGSEGV`); 5/6 previously-passing still pass; the one new error is adjacent to the `payload_expired` model-provider fixture and is unattributed. Not a full re-classification.
+
+### E2468 — repeat passes are stage-separated, not one hot loop
+
+Timestamped openat trace: 8,513 opens over 6.91 s; 72 manifest opens (9x8) with **8** silent windows of 75-150 ms between them, i.e. one pass per stage. Work spans processes (pid 506494: 1,914 opens/6.42 s; 506530: 1,132/4.24 s; 506652: 696/2.61 s). So per-call optimisation inside a pass cannot remove other stages; any reuse must sit inside the existing startup-transaction boundary.
