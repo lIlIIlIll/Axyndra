@@ -5566,3 +5566,7 @@ Same tree, varying enabled count: 9→3,691 ms, 7→3,203, 5→2,837, 3→2,633,
 ### E2464 — Minimal release contract PASS
 
 `minimal_empty_host_contract/check.py` on the daily-built Minimal package: exit 0, `Minimal empty/offline CLI matrix passed: 6 actual cases`. Provenance `distribution: minimal` with empty bundled/default_enabled/core_required; distribution.json asserted as `{id: minimal, plugins: [], context: null}`. Preconditions: `--work-root` must not pre-exist, `--bwrap` must be executable.
+
+### E2465 — performance budget exceeded before and after; current is faster
+
+Same instrument, same env, two packages: prior `0cb06a1c` p95 968,662 / 1,008,080 us; current `af4dbcbb` p95 **831,804 / 842,299 us**; ceiling 750,000 us; both exit 1. Inherited overrun, not introduced — current is 14-16% faster. Ceiling not raised.

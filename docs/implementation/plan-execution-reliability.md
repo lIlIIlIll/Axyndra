@@ -13410,3 +13410,20 @@ The package is the daily-SDK Minimal assembly built by `scripts/package_candidat
 Two fixture preconditions worth recording, both harness contracts rather than product defects: `--work-root` must not exist (the script creates it and asserts absence first), and `--bwrap` must be a real executable — `/usr/bin/bwrap` here.
 
 Together with E2463 this covers both distribution entry points named by the release lane on the current source: Coding end-to-end product contract and Minimal empty-host CLI matrix. Evidence: `evidence/minimal-release3.log`, `evidence/minimal-package.log`.
+
+### E2465: the performance budget was already exceeded, and the current source is faster
+
+`support_tests/plugin_performance_baseline/check.py` (20 samples, P95 against fixed ceilings) run under identical conditions — same host, same `AXYNDRA_SDK_ROOT`, same fixture root, `env -i` with the same home — on two packages:
+
+| Package | `plugins_disabled.cold_start_us.p95` | `declarative_plugin_inspect.cold_start_us.p95` | Budget | Exit |
+|---|---|---|---|---|
+| prior assembly `0cb06a1c9d9386d1` | 968,662 us | 1,008,080 us | 750,000 us | 1 |
+| current daily assembly `af4dbcbbc0078f93` | **831,804 us** | **842,299 us** | 750,000 us | 1 |
+
+Both exceed the 750 ms ceiling, so the failure is **inherited, not introduced**: the earlier packaged binary fails the same two budgets, and by a wider margin (969/1008 ms versus 832/842 ms). The current source is 14-16% faster on this measure.
+
+This is a matched baseline in the sense the objective asks for: the same instrument, the same environment, two artifacts differing only in how they were produced. What it does not establish is a pass — the ceiling is still exceeded, and I am not raising it.
+
+Scope limits stated plainly: `AXYNDRA_BINARY` must name a packaged candidate, so this cannot be run against a raw build; the harness also requires `AXYNDRA_SDK_ROOT` because it compiles its extension benchmark, and the first attempt failed with `set AXYNDRA_SDK_ROOT or CANGJIE_SDK_ROOT to the pinned Cangjie SDK` until that was supplied.
+
+Evidence: `evidence/perf-baseline.jsonl` (current), `evidence/perf-baseline-old.jsonl` (prior), and their `.err` files.
