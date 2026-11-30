@@ -13520,3 +13520,19 @@ That difference matters for a fix: eliminating one round removes 0.68-2.30 s, so
 No code change. The decision point is unchanged: removing a round means reusing verification across a documented boundary, which is a maintainer call.
 
 Evidence: `evidence/openat-time.log`, analysis in `rounds.py`-derived tables above.
+
+### E2470: the remaining cost has no boundary-safe shortcut left
+
+After E2469 the fix space is exhausted by measurement, not by preference. Three candidates and why each fails without a maintainer decision:
+
+| Candidate | Measured effect | Why it is blocked |
+|---|---|---|
+| Reduce rounds (reuse a verification across stages) | one round = 0.68-2.30 s | crosses the documented "reuse only inside a single first-install transaction" boundary |
+| Make the digest parallel when no accounting object exists | only the `metadataAccounting: None` path is serial (`plugin_package.cj:1128-1134`); every startup call site already passes accounting, so this path is not on the hot route | not the bottleneck; the three `inspectPluginPackage` calls without accounting (`codex_hooks.cj:914`, `plugin_acquisition.cj:650`, `vnext_control.cj:1439`) are per-invocation, not per-startup |
+| Speed up SHA-256 | libcrypto is 90.30% of cycles at 12.2 instructions/byte, i.e. already the SDK primitive | only ~10% of the budget is non-crypto, so any gain is bounded |
+
+The second row is the useful negative result: the serial branch is real but unreachable from the startup path, so "enable the parallel digest" would not move the first-POST time. That removes the last candidate that looked like it might be boundary-neutral.
+
+Consequence, stated as fact rather than preference: the 5-second gate cannot pass without either (a) reusing a completed verification across stages on the ordinary startup path, or (b) changing the product's fixed 5 s caps (`payload.cj:139` and the four sibling sites), both of which are semantic changes reserved to the maintainer.
+
+Nothing further is measured here: repeating the same probes does not add evidence. The three acceptance items remain unmet and are recorded as such.

@@ -5586,3 +5586,7 @@ Timestamped openat trace: 8,513 opens over 6.91 s; 72 manifest opens (9x8) with 
 ### E2469 — four whole-tree rounds, one spanning three processes
 
 Rounds (all nine installs touched) = 4, not 12: 0.83 s/250 events, 0.68 s/200, **2.30 s/510**, 1.03 s/273. Round 2 spans three pids with 118-131 ms stalls. Earlier "12x" counted per-file re-reads. Fix target is round count; eliminating one round saves 0.68-2.30 s. Requires the same maintainer decision.
+
+### E2470 — no boundary-safe shortcut remains
+
+Three candidates: reuse across stages (crosses the first-install reuse boundary; saves 0.68-2.30 s/round), parallelise the serial digest branch (unreachable — every startup call site passes accounting; the three `None` call sites are per-invocation), speed up SHA-256 (bounded to ~10% since libcrypto is already 90.30%). Gate cannot pass without a semantic change reserved to the maintainer.
