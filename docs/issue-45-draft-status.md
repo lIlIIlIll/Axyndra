@@ -5610,3 +5610,7 @@ Re-ran all 36 non-passing cases in the ten native-fixture suites with the full e
 ### E2475 — one sampled case passes with a complete environment
 
 Re-ran the 18-case sample with all 22 fixture variables: `ProductPluginChannelServiceTests.actualRootDeadlineInterruptsBlockedWriteAndPreservesUnknownReceipt` moves ERROR→**PASSED**. So the 601 figure is a lower bound, not a fixed product verdict; the full 1,110 has not been re-collected under the complete environment. 11 sampled failures unchanged (9 SIGSEGV).
+
+### E2476 — my re-run envs were never gate-equivalent
+
+22-var rerun: 57 new failures, 29 from missing `AXYNDRA_MODEL_PROVIDER_PEER`. 36-var rerun: 7 new failures from `probe.helper_unavailable` — `AXYNDRA_NETWORK_BRIDGE` is exported by `scripts/pinned_cangjie:85`, bypassed when invoking the raw ELF. Both aborted; per-case verdicts from the raw ELF are not gate-equivalent. Only E2447 (official harness) and the E2448 collection (itself under-supplied) remain; a real full pass must go through `product_unit_gate.py` or its launcher plus all seven `configure_*`.

@@ -13660,3 +13660,25 @@ Scope, stated precisely: 1 case moved ERROR→PASSED; 11 unchanged failures; the
 Consequence for my own evidence: the E2448/E2467 verdict tables were produced by a collector that under-supplied the environment, so any suite that constructs fixtures from the native or HTTP paths is suspect until re-run. E2474 re-ran the ten native-fixture suites (36 cases, all still failing); this entry shows one non-native case also benefits. The corrected statement of the Product result is: **at least 510 cases pass, 601 fail with the complete environment for the sampled subset** — and the full 1,110 has not been re-collected.
 
 Evidence: `evidence/daily-sample-result-full.json`, `evidence/full-env.json`.
+
+### E2476: my re-run environments were never equivalent to the official gate
+
+Two attempts to re-collect all 1,110 cases under a "complete" environment both failed for reasons in my harness, not in the product:
+
+| Attempt | Variables | New PASSED→ERROR failures | Cause |
+|---|---|---|---|
+| 22-var | 17 packages + 3 native + MCP HTTP peer | 57 | 29 straight from missing `AXYNDRA_MODEL_PROVIDER_PEER` |
+| 36-var | + the gate's `configure_*` peers/origins | 7 so far | `probe.helper_unavailable`: `AXYNDRA_NETWORK_BRIDGE` unset |
+
+Both are structural, not incidental:
+
+- the peer/origin variables are only produced by calling the gate's own `configure_*` functions, which I first skipped;
+- `AXYNDRA_NETWORK_BRIDGE` is exported by `scripts/pinned_cangjie` (line 85, from `prepare_network_bridge`), so invoking the raw ELF bypasses it. The official gate always launches cases through that wrapper.
+
+Consequence, and the reason both runs were abandoned rather than reported: **any per-case verdict produced by invoking `target/release/unittest_bin/agent_product` directly is not gate-equivalent**, and neither the 57 nor the 7 newly-failing cases say anything about the product. The only Product numbers in this ledger that stand are the ones measured inside a real gate launch: E2447 (7/7, official harness) and the E2448 collection, which is itself now known to under-supply three native fixtures and the HTTP peer (E2473/E2474).
+
+What would actually close this: run the full inventory through `scripts/product_unit_gate.py` itself, or through a collector that reuses the gate's `pinned_cangjie` launcher and all seven `configure_*` calls, and let it produce every verdict. That is a rebuild-plus-fixures path the gate already supports; it must not be approximated by hand.
+
+Recording this because it invalidates a tempting shortcut: the two aborted runs looked like they were producing "many more failures", and had I kept them they would have been misread as regressions.
+
+Evidence: `evidence/recollect.log`, `evidence/recollect2.log`, `evidence/full-env.json`, `evidence/full-env2.json`.
