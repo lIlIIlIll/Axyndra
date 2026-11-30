@@ -5515,6 +5515,6 @@ Project now uses `$HOME/cangjie_sdk/daily` (CJC `20261126001016`, CJPM `alpha.11
 
 Official gate on daily SDK fails dependency preparation with `exit_code: 124`; the fixed 900 s per-package compilation is shorter than `agent_product`'s daily build, whose log holds only warnings. Not a compile error; the bound is not raised. The per-case collector is used instead.
 
-### E2452 — fixture failures: host contention, measured
+### E2452 — two fixture failures, unresolved
 
-LSP `test_three_mib_documents...` failed once (`ok=False`) and passed once (`OK`); MCP `test_actual_nine_pages_72_tools_and_96k_input_output` then failed with `EOFError: plugin exited`. Both coincided with an unrelated `cjpm test` tree (`yjson-ci-repair`) and `load average: 14.10`, 2,129 MB available of 31,920 MB. Not product regressions, but not passes either. Fixture verdicts require an idle host.
+LSP `test_three_mib_documents...` failed once (`ok=False`, 40.993 s) and passed once (`OK`, 87.056 s). MCP `test_actual_nine_pages_72_tools_and_96k_input_output` then failed with `EOFError: plugin exited` (92.522 s). Both completed in normal time: no timeout, no OOM in the logs. One later snapshot showed `load average: 14.10` and 2,129 MB available with an unrelated `cjpm test` running — correlation only, no start-time or overlap evidence. Neither failure is a pass; a decisive rerun must run on an idle host and capture the plugin child's exit status and stderr.

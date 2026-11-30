@@ -13069,17 +13069,19 @@ That is a gate configuration limit, not a product defect or a compile error, and
 
 Evidence: `evidence/daily-gate/unit-tests/agent_product.dependency-build.log{,.process.json}`.
 
-### E2452: fixture failures are host contention, and it is measurable
+### E2452: two fixture failures, unresolved, with a contention hypothesis
 
-`prepare_language_plugin.py --plugin lsp` failed `test_three_mib_documents_and_real_backend_result_survive_repeated_consumers` (`ok=False`, `Ran 19 tests in 40.993s`) in one run and passed (`OK`, 87.056 s) in another. Then `prepare_mcp_plugin.py` failed `check_capacity.CapacityTests.test_actual_nine_pages_72_tools_and_96k_input_output` with `EOFError: plugin exited` in the next run.
+`prepare_language_plugin.py --plugin lsp` failed `test_three_mib_documents_and_real_backend_result_survive_repeated_consumers` (`AssertionError: False is not true`, `Ran 19 tests in 40.993s`) in one run and passed (`OK`, `Ran 19 tests in 87.056s`) in another. On the next attempt `prepare_mcp_plugin.py` failed `check_capacity.CapacityTests.test_actual_nine_pages_72_tools_and_96k_input_output` with `EOFError: plugin exited`, `Ran 51 tests in 92.522s`.
 
-Neither failure is attributable to this repository's own runs. At the time both occurred the host carried an unrelated concurrent build — an external `cjpm test --filter=JsonIssue9FloatRoundingTest...` tree from `yjson-ci-repair` — and the machine reported `load average: 14.10` with 2,129 MB of 31,920 MB available:
+Both runs completed in normal time, so the logs show neither a timeout nor an out-of-memory kill. The only observation connecting them to host pressure is one snapshot taken afterwards, at 12:11:37:
 
 ```
-12:11:37 up 2 days 21:09, load average: 14.10, 10.62, 10.13
+load average: 14.10, 10.62, 10.13
 Mem: 31920 total, 29791 used, 273 free, 2129 available
 ```
 
-An earlier version of this entry guessed contention for the LSP case and then retracted it because the gate had already exited. The retraction was correct about the gate but wrong about the cause: the competing work was never the gate, it was this unrelated `cjpm test`. The two failure modes are what memory pressure produces — a payload round trip that cannot complete, and a plugin child that exits with EOF mid-call.
+An unrelated `cjpm test` tree (`yjson-ci-repair`) was running at that moment. That snapshot establishes a busy host, not a causal link: it carries no process start time, so it does not show the external build was running during either failure, and 2.1 GB available is not by itself evidence of exhaustion.
 
-Status: neither case is a product regression on the evidence available, and neither is a pass. Fixture preparation and case execution must run on an otherwise idle host; while the external build held 14+ load average, no fixture verdict here is usable. Evidence: `evidence/daily-cases/lsp-plugin-fixture.log`, `evidence/daily-cases2/mcp-plugin-fixture.log`, and the host load shown above.
+Status: **both failures are unresolved.** They are neither product regressions nor passes. They are retained as two independent observations because one later pass of LSP does not explain it, and a clean rerun of MCP has not yet been performed.
+
+What a decisive rerun needs: run after the external `cjpm test` has exited, confirm an idle load average and free memory before starting, and capture the plugin child's exit status and stderr — the current harness reports only `plugin exited`, which is why the MCP cause is still open. Evidence: `evidence/daily-cases/lsp-plugin-fixture.log`, `evidence/daily-cases2/mcp-plugin-fixture.log`, plus the snapshot above (correlation only).
