@@ -13396,3 +13396,17 @@ The package under test is the daily-SDK assembly: `package-provenance.json` reco
 Source currency: `git diff --name-only f128100 HEAD -- '*.cj' '*.py' 'scripts/*.py' 'plugins/*/check.py' '*.json'` is empty, so every commit after `f128100` is documentation only and the measured package corresponds to the current tree. Evidence: `evidence/coding-release2/{run/summary.json,run/*.log}` and `evidence/coding-release2.log`.
 
 Environment note: the first attempt failed with `hub.process_broker_socket_path_too_long` because the harness inherits `TMPDIR`; with a short `TMPDIR` it passes. That is a fixture-path constraint of this host, not a product defect.
+
+### E2464: the Minimal release contract passes on the daily-built package
+
+`support_tests/minimal_empty_host_contract/check.py --binary <daily minimal bin/axyndra> --bwrap /usr/bin/bwrap --work-root <fresh>` exited 0 and printed:
+
+```
+Minimal empty/offline CLI matrix passed: 6 actual cases
+```
+
+The package is the daily-SDK Minimal assembly built by `scripts/package_candidate.sh` from `evidence/daily-bins/agent_minimal`; its `package-provenance.json` is `distribution: minimal` with `bundled`/`default_enabled`/`core_required` all empty, and `share/axyndra/distribution.json` is exactly `{schema: axyndra.distribution/v1, id: minimal, plugins: [], context: null}`, which the harness asserts before running anything.
+
+Two fixture preconditions worth recording, both harness contracts rather than product defects: `--work-root` must not exist (the script creates it and asserts absence first), and `--bwrap` must be a real executable — `/usr/bin/bwrap` here.
+
+Together with E2463 this covers both distribution entry points named by the release lane on the current source: Coding end-to-end product contract and Minimal empty-host CLI matrix. Evidence: `evidence/minimal-release3.log`, `evidence/minimal-package.log`.

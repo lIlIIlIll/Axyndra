@@ -5562,3 +5562,7 @@ Same tree, varying enabled count: 9→3,691 ms, 7→3,203, 5→2,837, 3→2,633,
 ### E2463 — release contract PASS on the daily Coding package
 
 `coding_distribution_blackbox/check.py` exit 0, `status: PASS`, five checks (default-native-install, canonical-reads-before-model, actual-workspace-rebind, explicit-disable-no-legacy-fallback, operator-managed-opt-in). Package is the daily assembly: `source_binary_sha256 75cb626c` == daily `agent_app`; packaged `af4dbcbb`. No `.cj`/`.py` diff between `f128100` and HEAD, so the result covers the current tree. First attempt hit `hub.process_broker_socket_path_too_long` from long `TMPDIR`; short `TMPDIR` passes.
+
+### E2464 — Minimal release contract PASS
+
+`minimal_empty_host_contract/check.py` on the daily-built Minimal package: exit 0, `Minimal empty/offline CLI matrix passed: 6 actual cases`. Provenance `distribution: minimal` with empty bundled/default_enabled/core_required; distribution.json asserted as `{id: minimal, plugins: [], context: null}`. Preconditions: `--work-root` must not pre-exist, `--bwrap` must be executable.
