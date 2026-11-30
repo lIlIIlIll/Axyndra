@@ -13126,7 +13126,16 @@ The clean rerun of `prepare_mcp_plugin.py` did **not** reproduce the first failu
 | first | `check_capacity.CapacityTests.test_actual_nine_pages_72_tools_and_96k_input_output` | `EOFError: plugin exited` |
 | rerun | `check_payload.PackagedPayloadDecoderTests.test_profile_one_mib_results_are_complete_and_use_same_logical_protocol` | `KeyError: 'payload'` at `plugins/mcp_server/check.py:75` |
 
-The rerun's traceback shows the harness reading a frame and indexing `part['payload']` after a 1 MiB result encoding, and the frame did not carry that key. A 19-count run and a 20-count run of the same preparation also differ, which means the inventory itself varies between runs.
+The rerun's traceback shows the harness reading a frame and indexing `part['payload']` after a 1 MiB result encoding, and the frame did not carry that key.
+
+**Correction:** an earlier sentence in this entry read a "19-count run and a 20-count run of the same preparation" as a varying MCP inventory. That was wrong — the 19 is the **LSP** fixture (`lsp-repeat`), a different fixture entirely. The MCP preparation runs two suites, both of which must be reported apart:
+
+| Suite | Both runs | Verdict |
+|---|---|---|
+| MCP client protocol (`Ran 51 tests`) | 51 passed, 0 failed, 0 errors, in each run | PASS |
+| Bundled MCP **server** protocol (`Ran 20 tests`) | 20 tests, 1 error on the rerun | FAIL |
+
+Every `mcp-plugin-*/package-validation/summary.json` recorded `status: PASS` for the client shape (`protocol_counts.total: 51, passed: 51`) and the two newest revisions (`wgzpii1j`, `xu6bmdln`) are `status: FAIL` because the server suite is included in that verdict. There is no changing inventory; there is a passing client contract and a failing server contract.
 
 So the mcp fixture is not a single known defect: two runs, two different cases, two different failure modes, and a varying test count. It is excluded from pass credit either way.
 
