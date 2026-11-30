@@ -13094,3 +13094,25 @@ Separately, `prepare_mcp_plugin.py` failed once with `EOFError: plugin exited` o
 Status: the LSP case is a genuine reproducible defect surface (3 of 4 runs fail, two signatures) and is not a pass. Its cause is unidentified and needs the plugin's own stderr and the peer's message log for a failing run, which the harness does not currently retain. The MCP case remains an unexplained one-off.
 
 Evidence: `evidence/lsp-repeat/run{1,2,3}.log`, `evidence/daily-cases/lsp-plugin-fixture.log`, `evidence/daily-cases2/mcp-plugin-fixture.log`, `evidence/mcp-retry/run1.log`.
+
+### E2453: the LSP case's own budget is the likely instability
+
+`plugins/lsp/check_payload.py:26` gives the whole logical result one deadline per call (`deadline=time.monotonic()+timeout`, default 15 s), then reassembles the payload by draining 16384-byte frames:
+
+```python
+while True:
+    part=super().next(max(.001,deadline-time.monotonic()));assert time.monotonic()<deadline
+```
+
+For the failing case the arithmetic is tight by construction: 3,145,728 bytes at 16384 bytes per frame is 192 chunk frames plus `payload_begin` and `payload_end`, so 194 frames must arrive inside 15 s — 77 ms each — and every iteration re-asserts the same absolute deadline.
+
+Cross-toolchain behaviour of the same fixture, same source:
+
+| Toolchain | Result |
+|---|---|
+| pinned `20261104001050` (E2448 run) | `Ran 19 tests in 76.756s`, `OK` |
+| daily `20261126001016` (first run) | `Ran 19 tests in 40.993s`, `FAILED (failures=1)` |
+
+The *passing* run took 76.8 s of wall time for the fixture while the failing one took 41.0 s, and the repeating runs cluster at 40-51 s with one 115 s pass. Total fixture wall time is therefore not the discriminator; the per-call 15 s window is, and it is the test's own fixed budget rather than a product limit.
+
+Status: this is evidence that the LSP failure is most likely produced by the fixture's fixed reassembly deadline, not by the LSP payload product path. It is not yet proof — a failing run must record the per-frame timing or the elapsed time of the call that raised. The claim that would close it: instrument one failing call to print elapsed versus 15 s before the assertion fails.

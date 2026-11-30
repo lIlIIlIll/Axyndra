@@ -5518,3 +5518,7 @@ Official gate on daily SDK fails dependency preparation with `exit_code: 124`; t
 ### E2452 — LSP payload case fails 3 of 4 runs, two signatures
 
 `test_three_mib_documents_and_real_backend_result_survive_repeated_consumers`: `ok=False` (40.993 s), `_queue.Empty` in `prepare` (50.635 s), `ok=False` (43.748 s), then `OK` (115.160 s). Passing run is slowest — not a timeout story. Contention hypothesis retracted (single snapshot, no start times, cannot explain the slow pass). MCP's `EOFError` did not reproduce (clean rerun produced a package). LSP is a real unresolved defect surface, not a pass.
+
+### E2453 — LSP: fixed 15 s reassembly budget is the likely cause
+
+`check_payload.py:26` sets one 15 s deadline per logical call, then drains 194 frames (192 × 16 KiB + begin + end) for a 3 MiB payload — 77 ms per frame — asserting `time.monotonic()<deadline` each iteration. Same source, pinned SDK: `OK` (76.756 s); daily: `FAILED` (40.993 s). The passing run is slower overall, so per-call deadline, not wall time, is the discriminator. Hypothesis, not proof: needs a failing run to print elapsed-vs-15 s.
