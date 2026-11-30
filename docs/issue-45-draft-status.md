@@ -5501,7 +5501,7 @@ All four packaged `bin/axyndra` binaries on disk are dated 2026-11-23 and predat
 
 ### E2448 — full Product inventory: 509 pass, 601 blocked by runtime GC
 
-Per-case run of all 1,110 cases on the current source with all 17 official fixtures: 509 PASSED, 601 not passing (597 SIGSEGV — 475 top frame `MapleRuntime::CheckAndPush` on `gc-main-thread` or another thread, 2 exit-6, 1 no-summary). No top frame is product code, but 256 of the 597 SIGSEGV stacks contain product frames, all in the package-digest path (`pluginPackageFileDigest` 152, `pluginPackageDigestPath` 86, ...); the signal is raised in `CheckAndPush` after a `CJ_MCC_C2NStub` call from `std.fs.canonicalize`. Product acceptance not claimed; 509 cases are genuine passes in isolation.
+Per-case run of all 1,110 cases on the current source with all 17 official fixtures: 509 PASSED, 601 not passing (597 SIGSEGV, plus one separate non-crash FAILED — a 60 s runner-deadline timeout on `CheckpointOwnedProjectionOracle11318Tests.sixteenThousandThreeHundredEightyFourActualMessagesAreNotAnInvoiceLimit113`, not GC — 475 top frame `MapleRuntime::CheckAndPush` on `gc-main-thread` or another thread, 2 exit-6, 1 no-summary). No top frame is product code, but 256 of the 597 SIGSEGV stacks contain product frames, all in the package-digest path (`pluginPackageFileDigest` 152, `pluginPackageDigestPath` 86, ...); the signal is raised in `CheckAndPush` after a `CJ_MCC_C2NStub` call from `std.fs.canonicalize`. Product acceptance not claimed; 509 cases are genuine passes in isolation.
 
 ### E2449 — crash shape, truncation, digest path
 

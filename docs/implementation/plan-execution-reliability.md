@@ -12902,7 +12902,7 @@ This is a build-blocking defect in the current tree, not an environment cause, a
 
 **Corrected in place — the earlier conclusion in this entry was wrong.** The first version claimed the timeout "requires the digest work to be repeated per inspection" and that a fix should target the repetition count. That is not what the evidence shows.
 
-What was measured here: the shipping tree `packages/full/share/axyndra/plugins` holds 17 package directories, 456 files and 620,761,549 bytes in total; the nine trees E2408 actually installed hold 230 files and 318,831,016 bytes. A libcrypto `SHA256` pass over exactly those files, reading every byte in one process, takes 0.91-1.36 s across three runs (1.22-1.44 s for all 17 trees, 0.62-0.65 s for the nine installed trees). `modelPolicySha256` is already the pinned SDK `SHA256()` primitive, not a hand-written loop, and `pluginPackageFileDigest` streams with a 64 KiB scratch rather than allocating whole files.
+What was measured here: the shipping tree `packages/full/share/axyndra/plugins` holds 17 package directories, 456 files and 620,761,549 bytes in total; the nine trees E2408 actually installed hold 230 files and 318,831,016 bytes. A libcrypto `SHA256` pass over exactly those files, reading every byte in one process, takes 1.22-1.44 s across three runs for all 17 trees and 0.62-0.65 s for the nine installed trees; the per-set table below is authoritative and the earlier single-range figure is superseded. `modelPolicySha256` is already the pinned SDK `SHA256()` primitive, not a hand-written loop, and `pluginPackageFileDigest` streams with a 64 KiB scratch rather than allocating whole files.
 
 That measurement covers **one** pass over static files. It does not measure the bytes or calls the product actually performs in the five-second window, and it cannot show that any pass is redundant.
 
@@ -12932,7 +12932,7 @@ With `agent_rpc` compiling, the Product gate advanced past dependency preparatio
 
 Both are counter constants guarding a fixed protocol inventory, so the fix is to record the real counts, not to skip the check. After correcting them, 14 of the 20 official fixtures reported PASS in one run (ast, web_search, mcp, github, workspace, program, eval, shell, shell_readonly, lsp, dap, skills, compaction, memory), and the corrected `prepare_skills_plugin.py` ran its own suite to completion: `Ran 46 tests in 4.128s` / `OK`.
 
-These are gate-blocking defects in the current tree, like E2443, and they explain why no Product case verdict existed: every earlier attempt stopped before case execution. The remaining fixtures in that run (`memory_latest_context`, `model_providers`) were cut off by my own 3,300-second wrapper deadline, not by a gate failure. Evidence: `evidence/gate-iso3/unit-tests/skills-plugin-fixture.log`, `evidence/gate-iso4/unit-tests/summary.json`, `evidence/gate-iso3/skills-prep-retry.log`.
+These are gate-blocking defects in the current tree, like E2443, and they explain why no Product case verdict existed: every earlier attempt stopped before case execution. The remaining fixtures in that run (`memory_latest_context`, `workflow`, `model_providers`) were cut off by my own 3,300-second wrapper deadline, not by a gate failure. Evidence: `evidence/gate-iso3/unit-tests/skills-plugin-fixture.log`, `evidence/gate-iso4/unit-tests/summary.json`, `evidence/gate-iso3/skills-prep-retry.log`.
 
 ### E2446: no current-source artifact exists for the five-second or baseline lanes
 
@@ -12990,6 +12990,9 @@ The 600 errors are almost entirely runtime crashes, not assertion failures. Ever
 | `unhandled SIGSEGV` on another thread | 256 |
 | exit code 6 | 2 |
 | exit code 1, no unittest summary | 1 |
+| **FAILED, not a crash** — case hit the runner deadline | 1 |
+
+The single `FAILED` is *not* a crash and must not be folded into the GC count: `CheckpointOwnedProjectionOracle11318Tests.sixteenThousandThreeHundredEightyFourActualMessagesAreNotAnInvoiceLimit113` recorded `failed=1, errors=0` at the collector's 60 s case / 90 s process bound. It is an open, unexplained timeout whose workload and expected duration are not yet established, and its bound is not raised on this evidence.
 
 Top frames across the 597 SIGSEGV logs, by occurrence:
 
