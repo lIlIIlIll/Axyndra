@@ -13501,3 +13501,22 @@ That shapes what a fix must be: reducing passes within one stage cannot help, be
 Status unchanged: the hotspot is identified and quantified; the fix requires the maintainer decision named in E2466/E2467 of the earlier rounds (whether the ordinary-startup path may reuse verification completed inside the same fence). No code change made.
 
 Evidence: `evidence/openat-time.log` (timestamped trace), `evidence/openat-single.log`.
+
+### E2469: four whole-tree rounds, one of them spanning three processes
+
+Re-segmenting the timestamped trace by "a round is complete when all nine installs have been touched" replaces E2468's per-gap reading with the actual unit of repetition:
+
+| Round | Span | openat events | Processes |
+|---|---|---|---|
+| 0 | 0.83 s | 250 | 506493 (242), 506494 (8) |
+| 1 | 0.68 s | 200 | 506494 (192), 506493 (5), 506357 (2) |
+| 2 | 2.30 s | 510 | 506494 (143), 506530 (106), 506493 (56) |
+| 3 | 1.03 s | 273 | 506530 (113), 506494 (80), 506721 (51) |
+
+Four rounds, not twelve: earlier ratios counted re-reads of individual files (the largest `.so` is read 35 times), while whole-tree rounds are four. Round 2 is the expensive one — 2.30 s for 510 events, with 118-131 ms stalls inside individual installs, and it is the only round spanning three processes.
+
+That difference matters for a fix: eliminating one round removes 0.68-2.30 s, so the target is round count, and round 2's cost is process-start serialisation rather than pure hashing. The rounds also align with the eight manifest opens seen per install only if some rounds touch a subset; the trace shows rounds 0-3 covering 9/9/9/3 installs, i.e. the fourth round is partial.
+
+No code change. The decision point is unchanged: removing a round means reusing verification across a documented boundary, which is a maintainer call.
+
+Evidence: `evidence/openat-time.log`, analysis in `rounds.py`-derived tables above.

@@ -5582,3 +5582,7 @@ Instrumented frame: `{"type":"result",...,"ok":false,"result":{"error":"mcp_serv
 ### E2468 — repeat passes are stage-separated, not one hot loop
 
 Timestamped openat trace: 8,513 opens over 6.91 s; 72 manifest opens (9x8) with **8** silent windows of 75-150 ms between them, i.e. one pass per stage. Work spans processes (pid 506494: 1,914 opens/6.42 s; 506530: 1,132/4.24 s; 506652: 696/2.61 s). So per-call optimisation inside a pass cannot remove other stages; any reuse must sit inside the existing startup-transaction boundary.
+
+### E2469 — four whole-tree rounds, one spanning three processes
+
+Rounds (all nine installs touched) = 4, not 12: 0.83 s/250 events, 0.68 s/200, **2.30 s/510**, 1.03 s/273. Round 2 spans three pids with 118-131 ms stalls. Earlier "12x" counted per-file re-reads. Fix target is round count; eliminating one round saves 0.68-2.30 s. Requires the same maintainer decision.
