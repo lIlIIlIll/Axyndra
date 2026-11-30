@@ -13023,3 +13023,32 @@ That makes this both the already-deferred runtime fault and a product-reachable 
 Consequence for acceptance: Product acceptance cannot be claimed. 509 cases pass in isolation on the current source, and 601 are unreachable until the runtime GC fault is fixed, which is outside this task's authorized scope (no SDK/runtime replacement). This also corrects the earlier whole-process totals in E2442 as an explanation of the failures: the same crash causes them, not only shared-bank capacity.
 
 Evidence: `evidence/product-cases/{records.json,fixtures.json,cases/}` and `evidence/product-cases-console.log`.
+
+### E2449: crash-set shape — truncation, the C2N boundary, and the digest path
+
+Counting the same 597 SIGSEGV logs by stack shape, not by prose:
+
+| Shape | Count |
+|---|---|
+| one frame only, `#0 CheckAndPush` (log truncated after `#0`) | 269 |
+| multi-frame, `CJ_MCC_C2NStub` present, `#0 CheckAndPush` | 180 |
+| one frame only, not `CheckAndPush` | 72 |
+| multi-frame, `CJ_MCC_C2NStub` present, other `#0` | 44 |
+| multi-frame, `CheckAndPush` but no `C2NStub` | 26 |
+| multi-frame, neither | 6 |
+
+The 341 logs with a single frame are truncated: the runtime writes `#0` and then the process is gone, so those cases cannot be attributed to a caller either way. This is why the E2448 scan initially reported "no product frame" — it was reading `#0` only.
+
+Of the 597, **247 name a package-digest function in the stack** and they span **118 distinct suites**:
+
+| First product frame | Count |
+|---|---|
+| `pluginPackageFileDigest` | 152 |
+| `pluginPackageDigestPath` | 86 |
+| `pluginParallelContentDigest` | 5 |
+| `pluginCollectTreePaths` | 4 |
+| `pluginPackageDigestWorkRead` | 4 |
+| `pluginContentDigest` | 4 |
+| `inspectPluginPackage` | 1 |
+
+That the fault is raised inside `CheckAndPush` while a `CJ_MCC_C2NStub` call from `std.fs.canonicalize` sits on the stack is the same shape E791 recorded for the deferred case. Since the digest path is also the five-second lane's hotspot (E2444) and its only safe reductions are blocked by the freshness contract E2408 describes, both lanes now depend on one maintainer decision: fix the runtime `CheckAndPush`/C2N boundary, or accept fewer product-to-runtime crossings for the same file set. Neither is authorized here.

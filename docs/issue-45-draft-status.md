@@ -5502,3 +5502,7 @@ All four packaged `bin/axyndra` binaries on disk are dated 2026-11-23 and predat
 ### E2448 — full Product inventory: 509 pass, 601 blocked by runtime GC
 
 Per-case run of all 1,110 cases on the current source with all 17 official fixtures: 509 PASSED, 601 not passing (597 SIGSEGV — 475 top frame `MapleRuntime::CheckAndPush` on `gc-main-thread` or another thread, 2 exit-6, 1 no-summary). No top frame is product code, but 256 of the 597 SIGSEGV stacks contain product frames, all in the package-digest path (`pluginPackageFileDigest` 152, `pluginPackageDigestPath` 86, ...); the signal is raised in `CheckAndPush` after a `CJ_MCC_C2NStub` call from `std.fs.canonicalize`. Product acceptance not claimed; 509 cases are genuine passes in isolation.
+
+### E2449 — crash shape, truncation, digest path
+
+Of 597 SIGSEGV logs: 269 have only `#0` (truncated), 180 show `CJ_MCC_C2NStub` with `#0 CheckAndPush`, 72 single-frame non-CheckAndPush, 44 C2N with other `#0`, 26 CheckAndPush without C2N, 6 neither. 247 name a package-digest frame across 118 suites — same path as the five-second hotspot. Both lanes now hinge on one maintainer decision (runtime C2N/CheckAndPush fix vs fewer product crossings).
