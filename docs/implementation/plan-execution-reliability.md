@@ -13236,6 +13236,8 @@ Evidence: `evidence/print-reads.log` (strace), analysed above.
 
 ### E2458: the digest work is fast; the product waits on futexes
 
+**Superseded in part by E2461.** The `/proc` reading below was a sampling artefact: `perf stat` on the same command shows 49.3 G instructions, 90.30% of cycles in `libcrypto.so.3`, and a task-clock/wall ratio of 1.39, i.e. the process is CPU-bound in SHA-256, not parked on a futex. The wall-clock measurements here stand; the interpretation does not.
+
 `plugin inspect` on one installed tree, measured with `getrusage` and with `/proc` sampling:
 
 | Measure | Value |

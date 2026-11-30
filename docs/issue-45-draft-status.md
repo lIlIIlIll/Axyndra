@@ -5541,7 +5541,7 @@ strace of one `--print`: 67,423 reads, 4,044,350,530 bytes over 458 files that t
 
 ### E2458 — digest work is fast; the product parks on futexes
 
-`plugin inspect` one tree: wall 3.33-3.40 s, child CPU 0.06 s (ratio 0.02x); 117 of 123 `/proc` samples are `S` in `futex_do_wait` with 6 threads. Python sha256 over the same trees: skills 0.08 s, model-providers 0.12 s, memory 0.10 s. So the 3.3 s is lock/condition waiting, not hashing or `canonicalize`. Rules out hash-throughput fixes for the 6.5 s first-POST figure.
+`plugin inspect` one tree: wall 3.33-3.40 s, child CPU 0.06 s (ratio 0.02x); 117 of 123 `/proc` samples are `S` in `futex_do_wait` with 6 threads. Python sha256 over the same trees: skills 0.08 s, model-providers 0.12 s, memory 0.10 s. SUPERSEDED by E2461: `perf stat` shows 49.3 G instructions and 90.30% cycles in libcrypto, so the process is CPU-bound in SHA-256, not futex-waiting. Wall clocks stand; the futex interpretation does not.
 
 ### E2459 — the 3.6 s is registry load, not the inspected tree
 
