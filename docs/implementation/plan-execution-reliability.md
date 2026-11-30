@@ -13596,3 +13596,21 @@ So the non-GC classification now has three separate groups, each with its own ev
 The remaining 359 SIGSEGV entries (597 - 238) carry no product frame in the log, consistent with E2449's truncation finding, and stay unclassified.
 
 Evidence: `evidence/product-cases/cases/0191-*.log`, `evidence/product-cases/cases/0381-*.log`.
+
+### E2473: one of the four non-crash failures was a missing fixture, not a product defect
+
+`SelectedNativeReadonlyShellTests.planModeInspectionUsesSameActualThreadReadonlyQNamesAsModelRequest` was recorded as `ERROR ... IllegalStateException: the selected installed policy or its pinned configuration is unavailable (policy.not_configured)` in the E2448 collection. Re-running the same case with the complete fixture environment changes the outcome:
+
+| Run | Environment | Outcome |
+|---|---|---|
+| collector (E2448) | 17 plugin package variables | ERROR, `policy.not_configured` |
+| manual, same variables | + `AXYNDRA_NATIVE_PLUGIN_FIXTURE` unset | ERROR, `build support_tests/native_plugin_fixture/build.sh and set AXYNDRA_NATIVE_PLUGIN_FIXTURE` |
+| manual, complete | + all three native fixture paths | **ERROR, `exit code 11`** (SIGSEGV) |
+
+So `policy.not_configured` was the surface symptom of an incomplete fixture environment: the case needs the native plugin/tool/service fixtures, and the collector did not supply them because they are set inside `product_unit_gate.run_isolated_agent_product` rather than by the `configure_*` helpers.
+
+This corrects part of E2448: of the 601 non-passing cases, at least this one was mis-attributed. Its real failure is the same runtime SIGSEGV as the other 597. The correction does not rescue the case — it still fails — but the *classification* changes from "policy configuration error" to "runtime crash", and it shows the collector's environment was not identical to the official gate's.
+
+Consequence for the remaining counts: the 601 figure stands as "not passing", but the split is now 598 runtime crashes (597 SIGSEGV + 1 that was a mis-recorded error of the same kind), 2 runtime assertions (`exit 6`), and 1 runner deadline. The single remaining non-crash, non-assertion entry is the 60 s timeout.
+
+Evidence: `evidence/product-cases/cases/1041-*.log` and the three manual runs above.

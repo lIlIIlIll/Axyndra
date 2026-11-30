@@ -5598,3 +5598,7 @@ Three candidates: reuse across stages (crosses the first-install reuse boundary;
 ### E2472 — the two exit-6 cases are a runtime check on the digest path
 
 `F Check failed: toRegion2Idx != INVALID_VALUE` → SIGABRT via `CJ_MCC_C2NStub` → `stdx.crypto.digest.sha256Update` → `pluginPackageFileDigest` → `inspectPluginPackage` → `PluginRegistry.inspect` → `ProductRuntime.importLocalPlugin`. Distinct from SIGSEGV (ABRT from a runtime `Check`), same path reachability. Non-GC groups now: 238 SIGSEGV w/ product frame, 2 SIGABRT, 1 deadline; 359 SIGSEGV unclassified (truncated logs).
+
+### E2473 — one non-crash failure was a missing fixture
+
+`SelectedNativeReadonlyShellTests.planModeInspection...`: collector → `policy.not_configured`; without `AXYNDRA_NATIVE_PLUGIN_FIXTURE` → explicit fixture error; with all three native fixtures → **exit code 11**. So the original error was incomplete fixture env (collector lacked the native fixture vars the official gate sets), and the real failure is the same SIGSEGV. Classification corrected; case still fails.
