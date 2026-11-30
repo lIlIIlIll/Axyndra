@@ -13427,3 +13427,37 @@ This is a matched baseline in the sense the objective asks for: the same instrum
 Scope limits stated plainly: `AXYNDRA_BINARY` must name a packaged candidate, so this cannot be run against a raw build; the harness also requires `AXYNDRA_SDK_ROOT` because it compiles its extension benchmark, and the first attempt failed with `set AXYNDRA_SDK_ROOT or CANGJIE_SDK_ROOT to the pinned Cangjie SDK` until that was supplied.
 
 Evidence: `evidence/perf-baseline.jsonl` (current), `evidence/perf-baseline-old.jsonl` (prior), and their `.err` files.
+
+### E2466: the MCP fixture failure is a product `payload_expired`, not a harness bug
+
+E2454 recorded two different MCP failures without a cause. Instrumenting the failing frame (temporary print in `plugins/mcp_server/check.py`, reverted afterwards) produced the actual reply:
+
+```json
+{"type":"result","protocol":"axyndra-js-host-v2","extension_id":"mcp-server","id":"invoke-38",
+ "call_id":"actual-call-38","ok":false,"result":{"error":"mcp_server.payload_expired"}}
+```
+
+So the harness's `KeyError: 'payload'` was a symptom: the server answered with an error result instead of a payload sequence, and the fixture indexes `part['payload']` unconditionally after `payload_begin`.
+
+The error is raised at three sites in the plugin, all keyed to one deadline:
+
+| Site | Check |
+|---|---|
+| `plugins/mcp_server/src/payload.cj:166` | `require(MonoTime.now() < deadline, "mcp_server.payload_expired")` inside `accept()` |
+| `plugins/mcp_server/src/wire.cj:174` | fixed-deadline variant |
+| `plugins/mcp_server/src/wire.cj:206` | transfer-deadline variant |
+
+and that deadline is capped by the product, not by the test:
+
+```cangjie
+// payload.cj:139
+deadline = MonoTime.now() + Duration.millisecond * min(5000, limits.timeout)
+```
+
+The fixture's profile sets `call_timeout_ms=120000` (`plugins/mcp_server/check_payload.py:9-10`), which `ProtocolLimits` accepts up to 120000 (`limits.cj:29`), so the test asks for 120 s and the product grants **5 s** because of the `min(5000, ...)` ceiling. The failing case sends a 1 MiB result three times through a decoder that transfers it as 16 KiB chunks — on this host that sequence does not finish inside 5 s, so the third transfer observes the expired deadline and returns the error result.
+
+Status: a real product/only-5-second interaction, reproduced three times (`daily-cases2`, `mcp-retry`, and the fresh fixture run in this session), all with the same case and the same error code. It is **not** attributable to host load (E2452's retracted hypothesis) and not a fixture indexing bug.
+
+It is also the same ceiling shape the five-second lane runs into: `min(5000, ...)` appears at `payload.cj:139`, `main.cj:84`, `plugin_policy_provider.cj:145`, `plugin_pure_worker_loan.cj:51` and `plugin_view.cj:44`. Whether those 5 s caps should scale with a host-declared timeout is a maintainer decision; raising them to make a fixture pass is not done here.
+
+Evidence: `evidence/mcp-diag.log` (the `DIAG part=...` line above), `evidence/daily-cases2/mcp-plugin-fixture.log`, `evidence/mcp-retry/run1.log`, and `target/plugin-contract-fixtures/mcp-plugin-*/package-validation/server-protocol.log`.

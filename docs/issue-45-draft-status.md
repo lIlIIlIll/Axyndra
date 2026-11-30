@@ -5570,3 +5570,7 @@ Same tree, varying enabled count: 9→3,691 ms, 7→3,203, 5→2,837, 3→2,633,
 ### E2465 — performance budget exceeded before and after; current is faster
 
 Same instrument, same env, two packages: prior `0cb06a1c` p95 968,662 / 1,008,080 us; current `af4dbcbb` p95 **831,804 / 842,299 us**; ceiling 750,000 us; both exit 1. Inherited overrun, not introduced — current is 14-16% faster. Ceiling not raised.
+
+### E2466 — MCP failure is a product `payload_expired`
+
+Instrumented frame: `{"type":"result",...,"ok":false,"result":{"error":"mcp_server.payload_expired"}}`. The fixture's `KeyError: 'payload'` is a symptom. Deadline is `min(5000, limits.timeout)` (`payload.cj:139`) while the test's profile asks `call_timeout_ms=120000` — product grants 5 s. 1 MiB × 3 transfers does not finish in 5 s here; reproduced 3×. Same `min(5000,...)` ceiling appears in `main.cj:84`, `plugin_policy_provider.cj:145`, `plugin_pure_worker_loan.cj:51`, `plugin_view.cj:44`. Not raised to make a fixture pass.
