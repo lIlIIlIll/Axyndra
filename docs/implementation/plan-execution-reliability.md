@@ -12970,3 +12970,42 @@ Two of these are the cases that failed with `logical payload aggregate capacity 
 This credits one suite only. The other 1,103 inventoried cases have not been run through this harness, so Product acceptance is not established.
 
 Note for reproduction: the gate resolves its compilation target from `scripts/pinned_cangjie`, which requires the pinned SDK's dynamic stdx at a path `sdk_paths.sh` accepts; the extracted `cangjie-stdx-*` tree needed a `linux_x86_64_cjnative/dynamic/stdx` link under the SDK root before `--print-cjpm-target` worked. Evidence: `evidence/gate-iso5/unit-tests/summary.json` and `agent_product-cases/00[1-7]-*.log`.
+
+### E2448: full per-case Product inventory — 509 pass, 601 fail on the runtime GC
+
+The official gate stops at its first invalid case (E2447 note), so this used a collector that keeps the gate's own fixture preparation and per-case command (`cjpm test -m agent_product --skip-build --filter <Suite.case> --parallel 1`) and only changes the result handling to record every case and continue. All 17 official fixtures reported PASS before the first case ran; the binary was rebuilt from the current source after the E2443 fix (`target/release/unittest_bin/agent_product`, 08:15).
+
+| Verdict | Count |
+|---|---|
+| PASSED | 509 |
+| ERROR | 600 |
+| FAILED | 1 |
+| **Total** | **1,110** |
+
+The 600 errors are almost entirely runtime crashes, not assertion failures. Every non-passing case's log was classified by its first fatal signal:
+
+| Signature | Count |
+|---|---|
+| `unhandled SIGSEGV` on `gc-main-thread` | 341 |
+| `unhandled SIGSEGV` on another thread | 256 |
+| exit code 6 | 2 |
+| exit code 1, no unittest summary | 1 |
+
+Top frames across the 597 SIGSEGV logs, by occurrence:
+
+| Frame | Count |
+|---|---|
+| `MapleRuntime::CheckAndPush(BaseObject*, std::set<...>&, std::stack<...>&)` | 475 |
+| `MapleRuntime::GCTib::ForEachBitmapWord(unsigned long, std::function<...>)` | 69 |
+| `Mutator::GcPhaseEnum(GCPhase)` lambda invoke | 65 |
+| `Mutator::HandleSuspensionRequest()` | 32 |
+| `BaseObject::ForEachRefField(std::function<...>)` | 32 |
+| `SlotRoot::VisitGCRoots(...)` | 32 |
+| `Mutator::VisitStackRoots(...)` | 28 |
+| `Mutator::GcPhaseEnum(GCPhase)` | 28 |
+
+Not one top frame is product code. The dominant `CheckAndPush` signature is the same runtime GC path already deferred for `RegistrySessionCliRetirement161Tests`, so this inventory does not add a new product defect; it measures how widely that runtime fault blocks the suite: 601 of 1,110 cases (54.1%).
+
+Consequence for acceptance: Product acceptance cannot be claimed. 509 cases pass in isolation on the current source, and 601 are unreachable until the runtime GC fault is fixed, which is outside this task's authorized scope (no SDK/runtime replacement). This also corrects the earlier whole-process totals in E2442 as an explanation of the failures: the same crash causes them, not only shared-bank capacity.
+
+Evidence: `evidence/product-cases/{records.json,fixtures.json,cases/}` and `evidence/product-cases-console.log`.

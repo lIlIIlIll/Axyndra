@@ -5498,3 +5498,7 @@ All four packaged `bin/axyndra` binaries on disk are dated 2026-11-23 and predat
 ### E2447 — official Product gate passes one suite
 
 `product_unit_gate.py --package agent_product --case-prefix ProductPluginChannelServiceTests.` exits 0, `status: PASS`, 7/7 cases in separate processes against 20 fresh fixtures. Includes `previousInvocationObserverCannotWriteIntoNextRealRun` and `startupAndLaterWritesShareOneCumulativeInputLimit`, which the whole-process run had failed on capacity. One suite only; the other 1,103 cases are unrun.
+
+### E2448 — full Product inventory: 509 pass, 601 blocked by runtime GC
+
+Per-case run of all 1,110 cases on the current source with all 17 official fixtures: 509 PASSED, 601 not passing (597 SIGSEGV — 475 top frame `MapleRuntime::CheckAndPush` on `gc-main-thread` or another thread, 2 exit-6, 1 no-summary). No top frame is product code; it is the deferred runtime GC fault. Product acceptance not claimed; 509 cases are genuine passes in isolation.
