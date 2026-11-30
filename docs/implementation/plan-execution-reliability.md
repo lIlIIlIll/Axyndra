@@ -13233,3 +13233,25 @@ So the startup hotspot is not the algorithm and not `canonicalize` (12 ms for al
 This does not authorize a global digest cache: E2408/E2029 tie the repetitions to distinct validation stages that each exist to re-prove freshness, and the project decision limits result reuse to a single first-install transaction. What it establishes is the exact quantity to reduce — repeat traversals per stage — which is the maintainer decision named in E2455/E2456.
 
 Evidence: `evidence/print-reads.log` (strace), analysed above.
+
+### E2458: the digest work is fast; the product waits on futexes
+
+`plugin inspect` on one installed tree, measured with `getrusage` and with `/proc` sampling:
+
+| Measure | Value |
+|---|---|
+| wall clock (3 runs) | 3.33 / 3.42 / 3.40 s |
+| child CPU (user+sys) | 0.06 s each |
+| CPU/wall ratio | **0.02x** |
+| `/proc/<pid>/wchan` over 123 samples | `futex_do_wait` **117**, `R` 3, one stray |
+| threads during the wait | 6 |
+
+For scale, the same tree digested by a plain Python loop (`hashlib.sha256` over 65536-byte chunks, the product's own scratch size) takes **0.08 s** for `skills` (33.5 MiB, 22 files), 0.12 s for `model-providers` (53.3 MiB, 51 files), 0.10 s for `memory` (35.7 MiB, 22 files).
+
+So the product spends ~3.3 s of wall clock to do ~0.08 s of hashing, and it spends that time parked on `futex_do_wait`, not on reads or hashing — 95% of samples are `S` in `futex_do_wait`. That is waiting on a lock or condition variable inside the process, and it is consistent with E2457's shape: the same tree is traversed dozens of times because each validation stage re-enters an inspection while holding or contending a shared mutex (`registryLock` guards `inspectLocked`, and `withTransientInspection` builds and closes a per-call `PluginRegistryStateMemory`).
+
+This does not yet name the specific lock. What it rules out is the earlier assumption that hash throughput or `canonicalize` is the budget: both are one to two orders of magnitude below the observed wall time. Any fix that only changes hashing would not move the 6.5 s first-POST figure.
+
+The measurement to close it: sample `/proc/<pid>/task/*/wchan` and stack traces of the six threads during one `plugin inspect`, to identify which futex (registry lock, metadata payment, or process/channel join) the main thread waits on.
+
+Evidence: `evidence/print-reads.log` (E2457), the `getrusage` and `wchan` sampling above, and the Python sha256 baselines.

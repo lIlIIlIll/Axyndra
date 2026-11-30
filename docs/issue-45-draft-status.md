@@ -5538,3 +5538,7 @@ Dropping `skills` saves ~2.2 s; each other plugin 0.5-0.9 s. It declares only 2 
 ### E2457 — first request reads 3,857 MiB for a 319 MiB tree
 
 strace of one `--print`: 67,423 reads, 4,044,350,530 bytes over 458 files that total 334,116,374 bytes — 12.1x amplification. One `libcangjie-std-ast.so` is fully traversed 35 times, `axyndra.plugin.json` 63 times; 3,434 complete traversals in all. 60,436 reads are exactly 65,536 bytes, the `pluginPackageFileDigest` scratch. Hotspot is repeated tree digestion per validation stage, not the hash algorithm or canonicalize.
+
+### E2458 — digest work is fast; the product parks on futexes
+
+`plugin inspect` one tree: wall 3.33-3.40 s, child CPU 0.06 s (ratio 0.02x); 117 of 123 `/proc` samples are `S` in `futex_do_wait` with 6 threads. Python sha256 over the same trees: skills 0.08 s, model-providers 0.12 s, memory 0.10 s. So the 3.3 s is lock/condition waiting, not hashing or `canonicalize`. Rules out hash-throughput fixes for the 6.5 s first-POST figure.
