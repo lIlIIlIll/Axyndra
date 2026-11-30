@@ -13068,3 +13068,13 @@ On the daily SDK the official gate failed at dependency preparation with `exit_c
 That is a gate configuration limit, not a product defect or a compile error, and per the standing constraint the 900 s bound is not raised to make a gate pass. The practical consequence is narrow: the gate cannot prepare `agent_product` dependencies on this toolchain, but the same binary builds successfully when given the time, so the per-case collector — which reuses the built binary and the gate's own fixtures — remains usable and is used for the daily-SDK re-measurement.
 
 Evidence: `evidence/daily-gate/unit-tests/agent_product.dependency-build.log{,.process.json}`.
+
+### E2452: the LSP fixture failure was concurrency, not a defect
+
+During the first daily-SDK collector run, `prepare_language_plugin.py --plugin lsp` failed one protocol case: `check_payload.LspPayloadTests.test_three_mib_documents_and_real_backend_result_survive_repeated_consumers` returned `ok=False` on 3 MiB documents over three versions against a real backend. Re-running the same preparation alone gave `Ran 19 tests in 87.056s` / `OK`.
+
+The difference is that the failing run overlapped the official gate (E2451), which was itself compiling `agent_product`; the payload case is bound by real backend round trips and exceeded its allowance under that load. This is an environment contention artefact, not a product behaviour change, and it is recorded so the verdict is not read as a payload regression.
+
+Consequence for method: fixture preparation and case execution must not overlap another compilation. The remaining daily-SDK measurements are taken with the collector running alone.
+
+Evidence: `evidence/daily-cases/lsp-plugin-fixture.log` (failure) and `evidence/daily-cases/lsp-retry.log` (OK).
