@@ -5558,3 +5558,7 @@ Same tree, varying enabled count: 9→3,691 ms, 7→3,203, 5→2,837, 3→2,633,
 ### E2462 — 1,352 opens, each manifest read 8x, all nine installs touched
 
 `strace openat` on one `plugin inspect`: 1,352 opens under `plugins/packages/user` over 503 distinct files (2.69/file); each `axyndra.plugin.json` opened 8 times; inspecting one tree still touches all nine installs. Eight passes map to enumerable call sites (`registry_initialization.cj:156`, `registry_dependency_checks.cj:29`, `registry.cj:835/862/912`, hooks, acquisition, `vnext_control.cj:1439`). `verifyContent: false` already exists for the dependency stage.
+
+### E2463 — release contract PASS on the daily Coding package
+
+`coding_distribution_blackbox/check.py` exit 0, `status: PASS`, five checks (default-native-install, canonical-reads-before-model, actual-workspace-rebind, explicit-disable-no-legacy-fallback, operator-managed-opt-in). Package is the daily assembly: `source_binary_sha256 75cb626c` == daily `agent_app`; packaged `af4dbcbb`. No `.cj`/`.py` diff between `f128100` and HEAD, so the result covers the current tree. First attempt hit `hub.process_broker_socket_path_too_long` from long `TMPDIR`; short `TMPDIR` passes.

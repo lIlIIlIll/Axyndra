@@ -13376,3 +13376,23 @@ Where the eight passes come from is now enumerable from static call sites, all o
 `checkComponentDependencies(record, verifyContent:)` already accepts `verifyContent: false`, and the startup path passes it (E2455's note). So an in-code way to remove passes exists for the dependency stage; whether the remaining stages may share within the documented first-install boundary is the open maintainer question, not a measurement gap.
 
 Evidence: `evidence/openat-inspect.log`, `evidence/print-reads.log`, `perf2.data`.
+
+### E2463: the release contract passes on the daily-built Coding package
+
+`support_tests/coding_distribution_blackbox/check.py --app <daily Coding bin/axyndra> --evidence <fresh>` exited 0 and printed `Coding distribution actual App contract passed`, with `summary.json` `status: PASS`:
+
+| Check | Result |
+|---|---|
+| `default-native-install` | pass |
+| `canonical-reads-before-model` | pass |
+| `actual-workspace-rebind` | pass |
+| `explicit-disable-no-legacy-fallback` | pass |
+| `operator-managed-opt-in` | pass |
+
+The package under test is the daily-SDK assembly: `package-provenance.json` records `source_binary_sha256: 75cb626c...`, which equals `evidence/daily-bins/identity.json`'s `agent_app` hash (source `f128100c8995`, CJC `1.3.0-alpha.20261126001016`, CJPM `alpha.11`). Packaged binary `af4dbcbb...`; the harness re-hashes the app before and after and asserts both unchanged.
+
+`proves_actual_build: false` in the provenance is the wrapper's own limitation — it records the explicit input it was given, not a rebuild it performed — so it is not evidence against the package; the source-binary hash match is the binding.
+
+Source currency: `git diff --name-only f128100 HEAD -- '*.cj' '*.py' 'scripts/*.py' 'plugins/*/check.py' '*.json'` is empty, so every commit after `f128100` is documentation only and the measured package corresponds to the current tree. Evidence: `evidence/coding-release2/{run/summary.json,run/*.log}` and `evidence/coding-release2.log`.
+
+Environment note: the first attempt failed with `hub.process_broker_socket_path_too_long` because the harness inherits `TMPDIR`; with a short `TMPDIR` it passes. That is a fixture-path constraint of this host, not a product defect.
