@@ -13536,3 +13536,23 @@ The second row is the useful negative result: the serial branch is real but unre
 Consequence, stated as fact rather than preference: the 5-second gate cannot pass without either (a) reusing a completed verification across stages on the ordinary startup path, or (b) changing the product's fixed 5 s caps (`payload.cj:139` and the four sibling sites), both of which are semantic changes reserved to the maintainer.
 
 Nothing further is measured here: repeating the same probes does not add evidence. The three acceptance items remain unmet and are recorded as such.
+
+### E2471: registry *loading* costs the instructions, not plugin activation
+
+Three commands on the same nine-plugin home, measured with `perf stat -e task-clock,instructions`:
+
+| Command | Does it activate plugins? | task-clock | instructions | wall |
+|---|---|---|---|---|
+| `plugin list --json` | **no** — reads records only | 4,498 ms | **48,308,025,797** | 3.29 s |
+| `plugin inspect <one tree>` | no | 5,318 ms | 49,309,001,873 | 3.81 s |
+| `--print --model ...` (first request) | yes, then calls the model | — | (E2461) 49.31 G | 6.5 s to first POST |
+
+`plugin list` and `plugin inspect` differ by 2% in instruction count despite one being a plain record read and the other inspecting a tree, and both sit at ~48-49 G — the same order as the full `--print` startup. So the instruction volume is produced while **loading the registry**, before any plugin is activated.
+
+This corrects the attribution chain one more step. E2469 read the four whole-tree rounds as stages of *activation*; the `plugin list` figure shows they belong to *load*, which is why disabling plugins (E2460) reduced cost linearly: fewer enabled records means fewer records whose load-time verification runs, not fewer mounts.
+
+The practical consequence: a fix aimed at mount/activation cannot reach this cost. It has to reduce work inside registry load, where `pluginLoadRegistryPrivateRow78` calls `inspectPluginPackage` once per lock row (`registry_initialization.cj:156`) and the batch startup path loads the same rows again (`beginStartupOwnedFrame`, `registry.cj:413`) — the two load passes visible as rounds 0/1 (0.83 s, 0.68 s) in E2469.
+
+No code change. This narrows the maintainer decision to a specific pair of load passes rather than "the plugin system".
+
+Evidence: the three `perf stat` runs above; `evidence/print-reads.log`; `evidence/openat-time.log`.

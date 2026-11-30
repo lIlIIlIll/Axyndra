@@ -5590,3 +5590,7 @@ Rounds (all nine installs touched) = 4, not 12: 0.83 s/250 events, 0.68 s/200, *
 ### E2470 — no boundary-safe shortcut remains
 
 Three candidates: reuse across stages (crosses the first-install reuse boundary; saves 0.68-2.30 s/round), parallelise the serial digest branch (unreachable — every startup call site passes accounting; the three `None` call sites are per-invocation), speed up SHA-256 (bounded to ~10% since libcrypto is already 90.30%). Gate cannot pass without a semantic change reserved to the maintainer.
+
+### E2471 — cost is registry *loading*, not activation
+
+`plugin list --json` (reads records, activates nothing): 48,308,025,797 instructions / 3.29 s. `plugin inspect` one tree: 49,309,001,873 / 3.81 s. Same order as full `--print` startup (49.31 G). So instruction volume is produced while loading the registry. Corrects E2469's "activation rounds" framing: the rounds are load passes — `registry_initialization.cj:156` per lock row, then `registry.cj:413` batch reload. Decision narrows to that pair.
