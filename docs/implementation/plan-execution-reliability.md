@@ -13641,3 +13641,22 @@ This also pins the collector's defect precisely: it copied only the package vari
 Net effect on the counts: 36/36 of this group still fail; 598 runtime-crash failures (597 SIGSEGV + the one reclassified in E2473), 2 runtime assertions, 1 deadline.
 
 Evidence: `evidence/native-suites-result.json`, the three re-runs in this entry.
+
+### E2475: one sampled case *passes* once the environment is complete
+
+E2474 showed the collector's missing fixture variables. Re-running E2467's 18-case sample with the complete environment (22 variables: 17 packages, 3 native fixture paths, the MCP HTTP peer, `AXYNDRA_REPO_ROOT`) changes one verdict in the *other* direction:
+
+| Case | Partial env | Complete env |
+|---|---|---|
+| `ProductPluginChannelServiceTests.actualRootDeadlineInterruptsBlockedWriteAndPreservesUnknownReceipt` | ERROR | **PASSED** |
+| the other 11 formerly-crashing | ERROR | ERROR (9 SIGSEGV) |
+| 5 formerly-passing | PASSED | PASSED |
+| `ModelProviderPayloadTests.actualClaimPinsOneImmutableArtifact...` | ERROR | ERROR |
+
+So a case can fail for environment reasons and pass when the environment is right, which means the 601 figure is a lower bound on passes, not a fixed product verdict. This does not license re-crediting 1,110 cases: only this sample has been re-run under the complete environment, and the remaining cases would need the same treatment to move any verdict.
+
+Scope, stated precisely: 1 case moved ERROR→PASSED; 11 unchanged failures; the MCP-adjacent case stays failing. Of the 12 originally-crashing, 9 still log SIGSEGV and 2 more fail as ERROR without a signal line.
+
+Consequence for my own evidence: the E2448/E2467 verdict tables were produced by a collector that under-supplied the environment, so any suite that constructs fixtures from the native or HTTP paths is suspect until re-run. E2474 re-ran the ten native-fixture suites (36 cases, all still failing); this entry shows one non-native case also benefits. The corrected statement of the Product result is: **at least 510 cases pass, 601 fail with the complete environment for the sampled subset** — and the full 1,110 has not been re-collected.
+
+Evidence: `evidence/daily-sample-result-full.json`, `evidence/full-env.json`.

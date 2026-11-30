@@ -5606,3 +5606,7 @@ Three candidates: reuse across stages (crosses the first-install reuse boundary;
 ### E2474 — the 36 native-fixture failures are all SIGSEGV with a complete env
 
 Re-ran all 36 non-passing cases in the ten native-fixture suites with the full env (17 packages + 3 native fixture paths + `AXYNDRA_MCP_HTTP_TEST_SERVER` from `native_plugin_fixture/mcp_http_peer.py`). The 11 MCP HTTP cases returned from `NoneValueException` to **SIGSEGV**; the other 25 unchanged. Collector only copied package vars, so native/HTTP-fixture cases were mis-recorded — my harness's limitation. Group totals unchanged: 36/36 still fail.
+
+### E2475 — one sampled case passes with a complete environment
+
+Re-ran the 18-case sample with all 22 fixture variables: `ProductPluginChannelServiceTests.actualRootDeadlineInterruptsBlockedWriteAndPreservesUnknownReceipt` moves ERROR→**PASSED**. So the 601 figure is a lower bound, not a fixed product verdict; the full 1,110 has not been re-collected under the complete environment. 11 sampled failures unchanged (9 SIGSEGV).
