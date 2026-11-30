@@ -5542,3 +5542,7 @@ strace of one `--print`: 67,423 reads, 4,044,350,530 bytes over 458 files that t
 ### E2458 — digest work is fast; the product parks on futexes
 
 `plugin inspect` one tree: wall 3.33-3.40 s, child CPU 0.06 s (ratio 0.02x); 117 of 123 `/proc` samples are `S` in `futex_do_wait` with 6 threads. Python sha256 over the same trees: skills 0.08 s, model-providers 0.12 s, memory 0.10 s. So the 3.3 s is lock/condition waiting, not hashing or `canonicalize`. Rules out hash-throughput fixes for the 6.5 s first-POST figure.
+
+### E2459 — the 3.6 s is registry load, not the inspected tree
+
+`plugin inspect`: 33.0/33.5/53.3 MiB targets all cost ~3.5-3.8 s (size-independent), while the identical tree in an **empty home** costs 0.50 s — same as `--help`. `plugin list` costs 3.2-3.5 s; `models` 0.68 s. Supersedes the "mount-dominated" framing of E2455/E2456: fixed registry load is the larger, size-independent term. Lock identity still unknown (ptrace blocked).

@@ -13255,3 +13255,29 @@ This does not yet name the specific lock. What it rules out is the earlier assum
 The measurement to close it: sample `/proc/<pid>/task/*/wchan` and stack traces of the six threads during one `plugin inspect`, to identify which futex (registry lock, metadata payment, or process/channel join) the main thread waits on.
 
 Evidence: `evidence/print-reads.log` (E2457), the `getrusage` and `wchan` sampling above, and the Python sha256 baselines.
+
+### E2459: the 3.6 s is registry loading, not the inspected tree
+
+`plugin inspect <path> --json` timed across targets and homes on the same binary:
+
+| Command | Target size | Wall clock |
+|---|---|---|
+| `inspect plugins/skills` (9 installed) | 33.5 MiB | 3,623 / 3,744 ms |
+| `inspect plugins/shell_readonly` (9 installed) | 33.0 MiB | 3,801 / 3,749 ms |
+| `inspect plugins/model-providers` (9 installed) | **53.3 MiB** | 3,531 / 3,590 ms |
+| `inspect plugins/skills` in an **empty home** | 33.5 MiB | **500 / 502 ms** |
+| `inspect` a user package root inside the same home | 33.5 MiB | 3,425 / 3,596 ms |
+| `--help` (9 installed) | — | 500 / 501 ms |
+| `models` (9 installed) | — | 688 / 664 ms |
+| `plugin list --json` (9 installed) | — | 3,246 / 3,526 ms |
+
+Two facts close the question:
+
+1. **Size does not matter.** 33.0, 33.5 and 53.3 MiB targets all cost ~3.5-3.8 s. A digest-bound cost would scale with 53.3/33.0 = 1.6x; it does not move.
+2. **The home does.** The identical inspect on the identical tree costs 3.6 s with nine installed records and 0.5 s with none — the same 0.5 s as `--help`, i.e. bare process start.
+
+So the cost is opening the registry and loading its nine records, not digesting the tree being inspected. That is consistent with E2458's `futex_do_wait` profile (0.06 s CPU against 3.4 s wall) and with E2457 (each load re-digests trees for the stages it validates). `plugin list`, which only reads records, pays 3.2-3.5 s of the same work, while `models` — which needs one provider binding — pays 0.7 s.
+
+This supersedes the framing in E2455/E2456 that per-plugin *mount* is the dominant term. Mount cost is real, but the fixed registry-load term explains a larger, size-independent share of the 6.5 s first-POST figure, and it is the term a fix must target first.
+
+Not a fix. Which lock or condition the load waits on is still unidentified (gdb attach is blocked by `ptrace_scope=1`), so the next measurement is a wchan/stack sample of the six threads during `plugin list`, or an in-process phase timer around registry open.
