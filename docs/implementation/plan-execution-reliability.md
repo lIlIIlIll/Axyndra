@@ -13281,3 +13281,34 @@ So the cost is opening the registry and loading its nine records, not digesting 
 This supersedes the framing in E2455/E2456 that per-plugin *mount* is the dominant term. Mount cost is real, but the fixed registry-load term explains a larger, size-independent share of the 6.5 s first-POST figure, and it is the term a fix must target first.
 
 Not a fix. Which lock or condition the load waits on is still unidentified (gdb attach is blocked by `ptrace_scope=1`), so the next measurement is a wchan/stack sample of the six threads during `plugin list`, or an in-process phase timer around registry open.
+
+### E2460: the cost is linear in enabled plugins, and none of it is CPU
+
+Using the same binary, same inspected tree (`plugins/skills`, 33.5 MiB), varying only how many of the nine installed records are enabled:
+
+| Enabled plugins | `inspect` wall clock |
+|---|---|
+| 9 | 3,691 ms |
+| 7 | 3,203 ms |
+| 5 | 2,837 ms |
+| 3 | 2,633 ms |
+| 1 | 1,856 ms |
+| 0 | 1,341-1,361 ms |
+
+That is ~230-260 ms per enabled record, and it is close to linear. `bash time` on the same invocations gives:
+
+| Home | real | user | sys |
+|---|---|---|---|
+| 9 enabled | 3.860 s | 0.322 s | 0.092 s |
+| 9 enabled (repeat) | 4.373 s | 0.778 s | 0.059 s |
+| **0 enabled** | **1.431 s** | 0.138 s | 0.032 s |
+| 0 enabled (repeat) | 1.559 s | 0.222 s | 0.073 s |
+| empty home (no records at all) | 0.189 s | 0.102 s | 0.022 s |
+
+So the total CPU across nine enabled records is under half a second while wall clock is 3.9-4.4 s. The per-record cost is therefore **not** hashing, not `canonicalize`, and not the package bytes: it is waiting, at ~250 ms per record, that scales with how many records the registry loads.
+
+This corrects E2456's plugin ranking. Disabling `skills` looked like the largest single saving because it was measured one-plugin-at-a-time against a fixed nine-plugin home; on a level comparison every enabled record costs about the same, and `skills` is not special. What is special is being *enabled* at all.
+
+The 250 ms/record figure also explains the empty-home 0.19 s floor: with no records there is no registry load to wait on, so the process start dominates.
+
+Not a fix. Which wait produces a fixed ~250 ms per record is still unidentified — gdb attach is blocked (`ptrace_scope=1`) — so the next measurement is an in-process phase timer around registry open, or a `wchan` sample taken specifically while records load.
