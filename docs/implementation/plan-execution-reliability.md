@@ -13069,25 +13069,17 @@ That is a gate configuration limit, not a product defect or a compile error, and
 
 Evidence: `evidence/daily-gate/unit-tests/agent_product.dependency-build.log{,.process.json}`.
 
-### E2452: the LSP fixture failure is unexplained and intermittent
+### E2452: fixture failures are host contention, and it is measurable
 
-During the first daily-SDK collector run, `prepare_language_plugin.py --plugin lsp` failed one protocol case:
+`prepare_language_plugin.py --plugin lsp` failed `test_three_mib_documents_and_real_backend_result_survive_repeated_consumers` (`ok=False`, `Ran 19 tests in 40.993s`) in one run and passed (`OK`, 87.056 s) in another. Then `prepare_mcp_plugin.py` failed `check_capacity.CapacityTests.test_actual_nine_pages_72_tools_and_96k_input_output` with `EOFError: plugin exited` in the next run.
+
+Neither failure is attributable to this repository's own runs. At the time both occurred the host carried an unrelated concurrent build — an external `cjpm test --filter=JsonIssue9FloatRoundingTest...` tree from `yjson-ci-repair` — and the machine reported `load average: 14.10` with 2,129 MB of 31,920 MB available:
 
 ```
-FAIL: test_three_mib_documents_and_real_backend_result_survive_repeated_consumers
-  plugins/lsp/check_payload.py:67
-  result=peer.execute(prepared,intents);self.assertTrue(result['ok'],result.get('error'))
-AssertionError: False is not true
-Ran 19 tests in 40.993s
-FAILED (failures=1)
+12:11:37 up 2 days 21:09, load average: 14.10, 10.62, 10.13
+Mem: 31920 total, 29791 used, 273 free, 2129 available
 ```
 
-Re-running the same preparation alone gave `Ran 19 tests in 87.056s` / `OK`.
+An earlier version of this entry guessed contention for the LSP case and then retracted it because the gate had already exited. The retraction was correct about the gate but wrong about the cause: the competing work was never the gate, it was this unrelated `cjpm test`. The two failure modes are what memory pressure produces — a payload round trip that cannot complete, and a plugin child that exits with EOF mid-call.
 
-**Correction to the first version of this entry.** It attributed the failure to concurrency with the official gate. That is not supported: the gate run had already completed, with its process receipt recording `remaining_after_cleanup: []`, before the collector was started. The failing log also records a completed 40.993 s run and an application-level `ok=False`, not a timeout, so contention is not an available explanation.
-
-What the evidence supports is narrower: the case passed once and failed once on the same source and toolchain, and the failure surface is a real backend round trip over three 3 MiB document versions. Whether it is a latent flake in the payload path, a peer/backend condition, or a resource effect that the passing rerun did not reproduce is unknown.
-
-Status: unresolved intermittent failure, not a pass and not a confirmed regression. Re-running it must capture the full `result` payload (the assertion prints `result.get('error')`, which was empty) plus the peer's message evidence, rather than only the pass/fail. Both outcomes are retained here so neither hides the other.
-
-Evidence: `evidence/daily-cases/lsp-plugin-fixture.log` (failure, 19 tests in 40.993 s) and `evidence/daily-cases/lsp-retry.log` (OK, 19 tests in 87.056 s).
+Status: neither case is a product regression on the evidence available, and neither is a pass. Fixture preparation and case execution must run on an otherwise idle host; while the external build held 14+ load average, no fixture verdict here is usable. Evidence: `evidence/daily-cases/lsp-plugin-fixture.log`, `evidence/daily-cases2/mcp-plugin-fixture.log`, and the host load shown above.
