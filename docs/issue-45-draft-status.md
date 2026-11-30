@@ -5574,3 +5574,7 @@ Same instrument, same env, two packages: prior `0cb06a1c` p95 968,662 / 1,008,08
 ### E2466 — MCP failure is a product `payload_expired`
 
 Instrumented frame: `{"type":"result",...,"ok":false,"result":{"error":"mcp_server.payload_expired"}}`. The fixture's `KeyError: 'payload'` is a symptom. Deadline is `min(5000, limits.timeout)` (`payload.cj:139`) while the test's profile asks `call_timeout_ms=120000` — product grants 5 s. 1 MiB × 3 transfers does not finish in 5 s here; reproduced 3×. Same `min(5000,...)` ceiling appears in `main.cj:84`, `plugin_policy_provider.cj:145`, `plugin_pure_worker_loan.cj:51`, `plugin_view.cj:44`. Not raised to make a fixture pass.
+
+### E2467 — crash set reproduces on the daily SDK
+
+18-case stratified sample on the daily-built `agent_product`: 12/12 previously-crashing cases still fail (7 still log `unhandled SIGSEGV`); 5/6 previously-passing still pass; the one new error is adjacent to the `payload_expired` model-provider fixture and is unattributed. Not a full re-classification.

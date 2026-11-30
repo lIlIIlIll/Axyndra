@@ -13461,3 +13461,20 @@ Status: a real product/only-5-second interaction, reproduced three times (`daily
 It is also the same ceiling shape the five-second lane runs into: `min(5000, ...)` appears at `payload.cj:139`, `main.cj:84`, `plugin_policy_provider.cj:145`, `plugin_pure_worker_loan.cj:51` and `plugin_view.cj:44`. Whether those 5 s caps should scale with a host-declared timeout is a maintainer decision; raising them to make a fixture pass is not done here.
 
 Evidence: `evidence/mcp-diag.log` (the `DIAG part=...` line above), `evidence/daily-cases2/mcp-plugin-fixture.log`, `evidence/mcp-retry/run1.log`, and `target/plugin-contract-fixtures/mcp-plugin-*/package-validation/server-protocol.log`.
+
+### E2467: the crash set reproduces on the daily toolchain
+
+E2450 required re-measuring on the daily SDK before carrying any earlier verdict. A stratified sample of 18 cases (12 previously `exit code 11`, 6 previously passing) was re-run on the daily-built `agent_product` (`9920ab37b4b6`, source `f128100`, CJC `20261126001016`) with the 17 official fixture variables:
+
+| Previously | Now | Count |
+|---|---|---|
+| crash (exit 11) | ERROR, SIGSEGV still present | 7 |
+| crash (exit 11) | ERROR, no SIGSEGV line | 5 |
+| passing | PASSED | 5 |
+| passing | ERROR | 1 |
+
+Every previously crashing case still fails, and 7 of the 12 still log `unhandled SIGSEGV`. Five of six previously passing cases still pass; the sixth, `ModelProviderPayloadTests.actualClaimPinsOneImmutableArtifactWithItsName`, errors — that case is adjacent to the model-provider fixture whose server protocol fails with `payload_expired` (E2466), so its error is not yet attributable and is not counted as a toolchain regression.
+
+Scope: this is a sample, not the full 1,110, and it does not re-classify the 601. What it establishes is that the crash population is not an artefact of the pinned `20261104001050` SDK — the same cases fail on the daily toolchain the project now uses.
+
+Evidence: `evidence/daily-sample.json` (selection), `evidence/daily-sample-result.json` (verdicts).
