@@ -13614,3 +13614,30 @@ This corrects part of E2448: of the 601 non-passing cases, at least this one was
 Consequence for the remaining counts: the 601 figure stands as "not passing", but the split is now 598 runtime crashes (597 SIGSEGV + 1 that was a mis-recorded error of the same kind), 2 runtime assertions (`exit 6`), and 1 runner deadline. The single remaining non-crash, non-assertion entry is the 60 s timeout.
 
 Evidence: `evidence/product-cases/cases/1041-*.log` and the three manual runs above.
+
+### E2474: the 36 native-fixture failures are all runtime crashes once the environment is complete
+
+E2473 found that one collector verdict was a fixture artefact. The same question applies to every case whose suite needs the native fixtures, so all 36 non-passing cases in those ten suites were re-run with the complete environment the official gate constructs:
+
+| Variable set | Source |
+|---|---|
+| 17 plugin package paths | `prepare_bundled_plugin` |
+| `AXYNDRA_NATIVE_PLUGIN_FIXTURE`, `..._TOOL_...`, `..._SERVICE_...` | set inside `run_isolated_agent_product`, not by the `configure_*` helpers |
+| `AXYNDRA_MCP_HTTP_TEST_SERVER` | `configure_http_fixture_environment` → `support_tests/native_plugin_fixture/mcp_http_peer.py` |
+
+Results:
+
+| Suite group | First run (partial env) | Complete env |
+|---|---|---|
+| `PluginMcpHttpServiceTests` (11) | ERROR, `NoneValueException` in `McpHttpProductFixture.init` | **ERROR, SIGSEGV** |
+| `PluginShellServiceTests` (9) | ERROR, SIGSEGV | unchanged |
+| `SelectedNativeReadonlyShellTests` (14) | ERROR, SIGSEGV / `policy.not_configured` | unchanged |
+| `PluginHttpServiceTests` (1) | ERROR, SIGSEGV | unchanged |
+
+So the incomplete-environment symptom is exactly reproducible and exactly reversible: remove the native/HTTP fixture variables and the MCP suite fails at fixture construction with `NoneValueException`; supply them and all eleven return to the same SIGSEGV as the rest. Nothing in this group is a fixture mis-attribution apart from the one case in E2473.
+
+This also pins the collector's defect precisely: it copied only the package variables, so any case whose fixture is constructed from the native/HTTP paths was mis-recorded. That is a limitation of my harness, not of the product, and it is why E2473's single correction was found rather than assumed.
+
+Net effect on the counts: 36/36 of this group still fail; 598 runtime-crash failures (597 SIGSEGV + the one reclassified in E2473), 2 runtime assertions, 1 deadline.
+
+Evidence: `evidence/native-suites-result.json`, the three re-runs in this entry.

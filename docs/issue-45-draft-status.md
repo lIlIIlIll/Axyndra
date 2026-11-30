@@ -5602,3 +5602,7 @@ Three candidates: reuse across stages (crosses the first-install reuse boundary;
 ### E2473 — one non-crash failure was a missing fixture
 
 `SelectedNativeReadonlyShellTests.planModeInspection...`: collector → `policy.not_configured`; without `AXYNDRA_NATIVE_PLUGIN_FIXTURE` → explicit fixture error; with all three native fixtures → **exit code 11**. So the original error was incomplete fixture env (collector lacked the native fixture vars the official gate sets), and the real failure is the same SIGSEGV. Classification corrected; case still fails.
+
+### E2474 — the 36 native-fixture failures are all SIGSEGV with a complete env
+
+Re-ran all 36 non-passing cases in the ten native-fixture suites with the full env (17 packages + 3 native fixture paths + `AXYNDRA_MCP_HTTP_TEST_SERVER` from `native_plugin_fixture/mcp_http_peer.py`). The 11 MCP HTTP cases returned from `NoneValueException` to **SIGSEGV**; the other 25 unchanged. Collector only copied package vars, so native/HTTP-fixture cases were mis-recorded — my harness's limitation. Group totals unchanged: 36/36 still fail.
