@@ -13025,6 +13025,8 @@ That makes this both the already-deferred runtime fault and a product-reachable 
 
 Consequence for acceptance: Product acceptance cannot be claimed. 509 cases pass in isolation on the current source, and 601 are unreachable until the runtime GC fault is fixed, which is outside this task's authorized scope (no SDK/runtime replacement). This also corrects the earlier whole-process totals in E2442 as an explanation of the failures: the same crash causes them, not only shared-bank capacity.
 
+**Identity binding.** The per-case records themselves carry only case name, counts and verdict — no binary or source identity — so their validity rests on the ELF they were produced with. That binary is `target/release/unittest_bin/agent_product`, SHA-256 `9920ab37b4b697b885b280cd92c41afcc71dc8bdaa22f59fdc71c065bd46f5aa` (80,833,832 bytes), rebuilt from source `f128100c8995` after the E2443 fix, and the same hash is preserved at `evidence/daily-bins/agent_product` with its identity in `evidence/daily-bins/identity.json`. Any later rebuild invalidates resume-by-name against these records.
+
 Evidence: `evidence/product-cases/{records.json,fixtures.json,cases/}` and `evidence/product-cases-console.log`.
 
 ### E2449: crash-set shape — truncation, the C2N boundary, and the digest path
