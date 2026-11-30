@@ -5550,3 +5550,7 @@ strace of one `--print`: 67,423 reads, 4,044,350,530 bytes over 458 files that t
 ### E2460 — cost is linear in enabled plugins and CPU-free
 
 Same tree, varying enabled count: 9→3,691 ms, 7→3,203, 5→2,837, 3→2,633, 1→1,856, 0→1,341-1,361 (~250 ms/record, near linear). `bash time` at 9 enabled: real 3.86-4.37 s, user 0.32-0.78 s, sys ~0.07 s; empty home 0.19 s. Corrects E2456: `skills` is not special, being enabled is. Wait, not CPU or hashing.
+
+### E2461 — it is SHA-256, 12x over
+
+`perf stat`: empty home 0.153 G instructions / 0.159 s; 9 enabled **49.31 G** / 3.813 s (322x). `perf report --sort dso`: `libcrypto.so.3` 90.30%. 12.2 instructions/byte = SHA-256 compression; re-read factor 12.1x (E2457). Corroborates E2408. E2458's futex reading was a /proc sampling artefact, not blocking. Remaining question: which stages cause the 12 passes and whether any may share within the first-install boundary.

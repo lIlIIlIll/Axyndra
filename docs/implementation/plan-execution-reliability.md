@@ -13312,3 +13312,33 @@ This corrects E2456's plugin ranking. Disabling `skills` looked like the largest
 The 250 ms/record figure also explains the empty-home 0.19 s floor: with no records there is no registry load to wait on, so the process start dominates.
 
 Not a fix. Which wait produces a fixed ~250 ms per record is still unidentified — gdb attach is blocked (`ptrace_scope=1`) — so the next measurement is an in-process phase timer around registry open, or a `wchan` sample taken specifically while records load.
+
+### E2461: the cost is SHA-256 instruction count multiplied by 12x re-reads
+
+`perf stat` on the same `plugin inspect`, two homes, same binary and same target:
+
+| Home | wall | task-clock | instructions | page-faults |
+|---|---|---|---|---|
+| empty (no records) | 0.159 s | 53.48 ms | 152,923,856 | 7,279 |
+| 9 enabled | 3.813 s | 5,318.01 ms | **49,309,001,873** | 71,057 |
+
+49.3 G instructions versus 0.153 G is a **322x** increase for the same inspected tree, and `perf report --sort dso` over a user-space sample allocates it:
+
+| Module | Overhead |
+|---|---|
+| `libcrypto.so.3` | **90.30%** |
+| `libcangjie-runtime.so` | 4.68% |
+| `libc.so.6` | 1.96% |
+| `ld-linux-x86-64.so.2` | 0.96% |
+| `libcangjie-std-core.so` | 0.58% |
+| `axyndra` | 0.26% |
+
+Cross-checking against E2457's byte trace: 4,044,350,530 bytes hashed gives 49.3e9 / 4.044e9 = **12.2 instructions per byte**, the signature of SHA-256 compression. The re-read factor is 12.1x (3,857 MiB hashed for a 319 MiB tree). 12.1 x 12.2 x 319 MiB ≈ 4.7e10 instructions, which is the measured value.
+
+So the earlier `futex_do_wait` reading (E2458) was a sampling artefact of `/proc` polling granularity against a CPU-bound loop: the process is not blocked, it is computing hashes. The authoritative figures are `task-clock` 5.3 s against 3.8 s wall (multi-threaded, ratio 1.39) and 90.3% of cycles in libcrypto.
+
+This closes the question opened in E2444: the five-second overrun is almost entirely SHA-256 over the same plugin tree digested about twelve times before the first request. E2444's 0.62 s single-pass figure stands as the per-pass cost; twelve of them plus mount and process start produce the observed 6.5 s first POST.
+
+What is still open is *why* twelve passes: which validation stages each re-enter `inspectPluginPackage`, and whether any of them may share a result within the documented single-first-install boundary. That is the remaining question, and a fix that only speeds up hashing would return at most ~8% (the non-libcrypto share).
+
+Evidence: `perf stat` output above, `perf2.data` (user-space sample), and `evidence/print-reads.log`.
