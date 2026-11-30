@@ -13004,7 +13004,21 @@ Top frames across the 597 SIGSEGV logs, by occurrence:
 | `Mutator::VisitStackRoots(...)` | 28 |
 | `Mutator::GcPhaseEnum(GCPhase)` | 28 |
 
-Not one top frame is product code. The dominant `CheckAndPush` signature is the same runtime GC path already deferred for `RegistrySessionCliRetirement161Tests`, so this inventory does not add a new product defect; it measures how widely that runtime fault blocks the suite: 601 of 1,110 cases (54.1%).
+**Corrected in place — the first version of this entry read the top frame as the whole story.** No *top* frame is product code, but that is not the same as the crash being unreachable from product code. Scanning all 597 SIGSEGV logs for any frame under the worktree found **256 with product frames**, and they concentrate in one path:
+
+| First product frame | Count |
+|---|---|
+| `agent_extension_runtime.pluginPackageFileDigest` | 152 |
+| `agent_extension_runtime.pluginPackageDigestPath` | 86 |
+| `agent_extension_runtime.pluginParallelContentDigest` | 5 |
+| `agent_extension_runtime.pluginCollectTreePaths` | 4 |
+| `agent_extension_runtime.pluginPackageDigestWorkRead` | 4 |
+| `agent_extension_runtime.pluginContentDigest` | 4 |
+| `agent_extension_runtime.inspectPluginPackage` | 1 |
+
+A full stack from `InstalledCompactionPolicyTests.installedAlgorithmUsesActualMaintenanceAttemptAndPreservesCanonicalHistory` shows the shape: `#0 CheckAndPush` -> `#1 CJ_MCC_C2NStub` -> `#2 std.fs.path.canonicalizePath` -> `#3 std.fs.canonicalize` -> `#4 pluginPackageDigestPath` -> `#5 pluginPackageFileDigest` -> ... -> `ProductRuntime.activateProductPluginVerified` -> `setPluginEnabled`. So the fault surfaces inside `CheckAndPush` while a C2N call from the package-digest path is on the stack. The runtime frame is where the signal is raised; the product frame is how execution reaches it.
+
+That makes this both the already-deferred runtime fault and a product-reachable one. Whether the fix belongs in the runtime (the `CheckAndPush`/C2N boundary) or in the product (fewer `canonicalize` crossings per inspected file) is a maintainer decision, and this task is not authorized to replace the SDK or runtime. It does mean the deferral cannot be described as "one Registry test": 601 of 1,110 cases (54.1%) are blocked, 256 of them through the digest path that the five-second lane also implicates.
 
 Consequence for acceptance: Product acceptance cannot be claimed. 509 cases pass in isolation on the current source, and 601 are unreachable until the runtime GC fault is fixed, which is outside this task's authorized scope (no SDK/runtime replacement). This also corrects the earlier whole-process totals in E2442 as an explanation of the failures: the same crash causes them, not only shared-bank capacity.
 
