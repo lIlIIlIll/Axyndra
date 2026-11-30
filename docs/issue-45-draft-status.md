@@ -5534,3 +5534,7 @@ Reproduced on daily-built Coding package: `--print` times out at 5 s; first POST
 ### E2456 — `skills` dominates because it is a context provider
 
 Dropping `skills` saves ~2.2 s; each other plugin 0.5-0.9 s. It declares only 2 contributions (1 `context_provider`, 1 `resource_provider`) versus `workflow`'s 20, so the cost is the work type: it binds a context provider that `plugin_initial_context_multiple.cj` enters on first-request preparation, re-validating `binding.digest` against the frozen `selection.packageDigest` per read. Not a fix.
+
+### E2457 — first request reads 3,857 MiB for a 319 MiB tree
+
+strace of one `--print`: 67,423 reads, 4,044,350,530 bytes over 458 files that total 334,116,374 bytes — 12.1x amplification. One `libcangjie-std-ast.so` is fully traversed 35 times, `axyndra.plugin.json` 63 times; 3,434 complete traversals in all. 60,436 reads are exactly 65,536 bytes, the `pluginPackageFileDigest` scratch. Hotspot is repeated tree digestion per validation stage, not the hash algorithm or canonicalize.

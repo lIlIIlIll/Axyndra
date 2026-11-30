@@ -13202,3 +13202,34 @@ The mechanism is the kind of work, not its count: `skills` binds a `context_prov
 So on the measured path the per-request cost is: plugin mount at startup (all nine) plus context-provider binding/validation for each context contribution before the POST. `skills` is expensive because its mount and its context binding are both on that path, which is consistent with `workflow` (also a context_provider) ranking second at 20 contributions but costing less when removed — workflow's own mount is cheaper, so the ranking is per-plugin work rather than a uniform per-plugin tax.
 
 Not a fix. Reducing this requires changing mount or context-binding work without dropping the digest comparisons the `validate()` loop exists to enforce, and that is a maintainer decision.
+
+### E2457: the first request reads 12x more plugin bytes than exist
+
+`strace -f -e trace=read` around one real `--print` on the installed nine-plugin home, then summed every read whose fd path is under `plugins/packages`:
+
+| Measure | Value |
+|---|---|
+| read calls on plugin packages | 67,423 |
+| bytes read | 4,044,350,530 (3,857 MiB) |
+| distinct files touched | 458 |
+| their on-disk size | 334,116,374 (319 MiB) |
+| **amplification** | **12.1x** |
+
+Per-file repetition, counted as "reached EOF" (one complete traversal per occurrence):
+
+| File | Full traversals |
+|---|---|
+| `axyndra.plugin.json` | 63 |
+| `libcangjie-std-ast.so` | 35 |
+| `libcangjie-std-collection.so` | 35 |
+| `libcangjie-std-crypto.digest.so` | 35 |
+| `libprocess4cj_native.so` | 35 |
+| `bin/skills-plugin` | 25 |
+
+Totals across the trace: 3,434 complete traversals over 450 files. The read sizes confirm the caller: 60,436 of the 67,423 reads are exactly 65,536 bytes, which is `pluginPackageFileDigest`'s scratch buffer, and no read exceeds 64 KiB.
+
+So the startup hotspot is not the algorithm and not `canonicalize` (12 ms for all nine trees, E2455) — it is that the same tree is digested dozens of times before the first request. That matches E2408's 511 libcrypto samples inside `SHA256_Update` from `pluginPackageFileDigest`, and it reconciles the two earlier observations: 0.62 s is the cost of *one* pass (E2444), and 12 passes plus process spawn make the observed 6.5 s.
+
+This does not authorize a global digest cache: E2408/E2029 tie the repetitions to distinct validation stages that each exist to re-prove freshness, and the project decision limits result reuse to a single first-install transaction. What it establishes is the exact quantity to reduce — repeat traversals per stage — which is the maintainer decision named in E2455/E2456.
+
+Evidence: `evidence/print-reads.log` (strace), analysed above.
