@@ -5530,3 +5530,7 @@ First: client-capacity case `test_actual_nine_pages_72_tools_and_96k_input_outpu
 ### E2455 — five-second gate: first POST lands at 6.5 s
 
 Reproduced on daily-built Coding package: `--print` times out at 5 s; first POST arrives at 6,545-6,739 ms across three runs. Enabled plugins cost 5.7-5.8 s vs 1.4-1.5 s with all disabled; disabling only `skills` saves ~2.2 s (to 3.5 s), while any other single plugin saves 0.5-0.9 s. Matches `product.cj:1487-1490`: activation is already parallel width 9 with `verifyContent: false`, and mount contention on the same disk keeps wall clock high. Hotspot is mount cost, not digest. Not fixed.
+
+### E2456 — `skills` dominates because it is a context provider
+
+Dropping `skills` saves ~2.2 s; each other plugin 0.5-0.9 s. It declares only 2 contributions (1 `context_provider`, 1 `resource_provider`) versus `workflow`'s 20, so the cost is the work type: it binds a context provider that `plugin_initial_context_multiple.cj` enters on first-request preparation, re-validating `binding.digest` against the frozen `selection.packageDigest` per read. Not a fix.

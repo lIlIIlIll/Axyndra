@@ -13182,3 +13182,23 @@ Dropping `skills` alone removes roughly 2.2 s; dropping any single other plugin 
 This matches the code's own measurement note in `agent_product/src/product.cj:1487-1490`: activation is already parallel (`width = 9`, `verifyContent: false` for the distribution path), and the comment records width 1 at 12.4 s, width 3 at 2.4-2.8 s per window, width 9 at 5.9 s for one window, concluding that "the mounts contend on the same disk" and wall clock stays 10.0-12.6 s. The startup hotspot is therefore subprocess mount cost plus disk contention across nine plugin trees, not the content digest.
 
 Not fixed here. A fix has to reduce mount work or contention without weakening verification, and the earlier candidate that removed 19 MiB of static symbols was explicitly not adopted. Evidence: `evidence/five-sec-run4.log`, `evidence/five-sec-measure.log`, and the enable/disable timings above.
+
+### E2456: `skills` is the largest single contributor because it is a context provider
+
+Removing one plugin at a time from the same nine-plugin home (median of repeated `--print` runs) made `skills` the outlier at ~2.2 s, against 0.5-0.9 s for each of the others. Contribution count does not explain it — `skills` declares only two contributions:
+
+| Plugin | Contributions |
+|---|---|
+| `workflow` | 20 (12 tool, 3 provider, 3 command, 1 context_provider, 1 view) |
+| `memory` | 13 (7 tool, 4 provider, 2 context_provider) |
+| `workspace` | 5 (tool) |
+| `model-providers` | 3 (model_provider) |
+| `compaction` | 3 (tool 2, provider 1) |
+| `skills` | **2 (1 `context_provider`, 1 `resource_provider`)** |
+| `shell`, `shell-readonly`, `program` | 1 each |
+
+The mechanism is the kind of work, not its count: `skills` binds a `context_provider`, which is entered on the first request's context preparation — `agent_product/src/plugin_initial_context_multiple.cj` builds `InitialContextPreparation` per selection, then `preflightInitialContextSelections` and the `ContextReadSequence` advance/validate loop run before any model call, each re-checking `contentProviderBinding(namespace, provider)` and comparing `binding.digest` against the frozen `selection.packageDigest` on every `validate()`.
+
+So on the measured path the per-request cost is: plugin mount at startup (all nine) plus context-provider binding/validation for each context contribution before the POST. `skills` is expensive because its mount and its context binding are both on that path, which is consistent with `workflow` (also a context_provider) ranking second at 20 contributions but costing less when removed — workflow's own mount is cheaper, so the ranking is per-plugin work rather than a uniform per-plugin tax.
+
+Not a fix. Reducing this requires changing mount or context-binding work without dropping the digest comparisons the `validate()` loop exists to enforce, and that is a maintainer decision.
