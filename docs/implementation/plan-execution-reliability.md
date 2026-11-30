@@ -13139,7 +13139,7 @@ Per-run truth, from each run's own `package-validation/protocol.log`:
 
 So the first run failed **inside the client suite** and stopped before any server test; the rerun cleared the client suite and then failed **one server case**. There is no changing inventory and no run in which the whole fixture passed: client 51-with-1-error, then client 51/51 plus server 19/20.
 
-So the mcp fixture is not a single known defect: two runs, two different cases, two different failure modes, and a varying test count. It is excluded from pass credit either way.
+So the mcp fixture is not a single known defect: two runs, two different suites failing at different stages. It is excluded from pass credit either way.
 
 The pattern now spans both fixtures measured here — LSP failing 3 of 4 runs in two signatures (E2452/E2453), MCP failing 2 of 2 runs in two different ways — and in every instance the failure surfaces in a payload round-trip helper rather than in an assertion about product state. That is a consistent indication that these fixtures are themselves unstable on this host and toolchain, but it is still an inference across cases, not a proven root cause.
 
