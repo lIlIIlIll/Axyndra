@@ -5510,3 +5510,7 @@ Of 597 SIGSEGV logs: 269 have only `#0` (truncated), 180 show `CJ_MCC_C2NStub` w
 ### E2450 — SDK is the daily install
 
 Project now uses `$HOME/cangjie_sdk/daily` (CJC `20261126001016`, CJPM `alpha.11`), not pinned `20261104001050`/`alpha.09`. `check_sdk.sh` treats pinned as a minimum and the daily tree satisfies its layout. All earlier verdicts (E2447–E2449) were produced on the pinned SDK and must be re-run on daily before they count; the runtime crash attribution also requires re-checking.
+
+### E2451 — gate 900 s dependency bound < daily build
+
+Official gate on daily SDK fails dependency preparation with `exit_code: 124`; the fixed 900 s per-package compilation is shorter than `agent_product`'s daily build, whose log holds only warnings. Not a compile error; the bound is not raised. The per-case collector is used instead.

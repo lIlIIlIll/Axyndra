@@ -13060,3 +13060,11 @@ Per the operator's instruction, this project builds against `$HOME/cangjie_sdk/d
 `scripts/check_sdk.sh` treats the pinned version as a minimum, and the daily tree already satisfies its layout expectations: `daily/cangjie/` holds `bin/cjc` and `tools/bin/cjpm`, and the complete dynamic stdx sits at `daily/linux_x86_64_cjnative/dynamic/stdx` with `libstdx.net.http.so` present. No compatibility link is needed for the daily tree, unlike the extracted pinned tree where `linux_x86_64_cjnative/dynamic/stdx` had to be linked under the SDK root.
 
 Scope of the earlier evidence: E2447-E2449 were produced with the pinned `20261104001050` SDK. Their verdicts describe that toolchain. Re-running the same collectors on the daily SDK is required before any of those numbers are claimed for the project's actual toolchain, and the runtime crashes in E2448/E2449 must be re-attributed rather than carried over, since a different compiler and runtime build is involved.
+
+### E2451: the gate's own 900-second dependency limit is shorter than a daily-SDK Product build
+
+On the daily SDK the official gate failed at dependency preparation with `exit_code: 124` and `timed_out: true` for `agent_product` — `scripts/product_unit_gate.py` bounds each dependency compilation at a fixed 900 s (`run_compilation(..., seconds=900)`), and a direct `cjpm test -m agent_product --incremental --no-run` under daily completed but took longer than that bound. The log itself contains only warnings (409) and no diagnostic, which is why the summary points at the log while the log looks clean.
+
+That is a gate configuration limit, not a product defect or a compile error, and per the standing constraint the 900 s bound is not raised to make a gate pass. The practical consequence is narrow: the gate cannot prepare `agent_product` dependencies on this toolchain, but the same binary builds successfully when given the time, so the per-case collector — which reuses the built binary and the gate's own fixtures — remains usable and is used for the daily-SDK re-measurement.
+
+Evidence: `evidence/daily-gate/unit-tests/agent_product.dependency-build.log{,.process.json}`.
