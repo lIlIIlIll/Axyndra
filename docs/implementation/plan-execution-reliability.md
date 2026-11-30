@@ -13128,14 +13128,16 @@ The clean rerun of `prepare_mcp_plugin.py` did **not** reproduce the first failu
 
 The rerun's traceback shows the harness reading a frame and indexing `part['payload']` after a 1 MiB result encoding, and the frame did not carry that key.
 
-**Correction:** an earlier sentence in this entry read a "19-count run and a 20-count run of the same preparation" as a varying MCP inventory. That was wrong — the 19 is the **LSP** fixture (`lsp-repeat`), a different fixture entirely. The MCP preparation runs two suites, both of which must be reported apart:
+**Corrections.** Two earlier sentences in this entry were wrong: one read a "19-count run and a 20-count run" as a varying MCP inventory (the 19 is the *LSP* fixture — a different fixture), and one said both MCP runs passed the client suite 51/51. Neither holds.
 
-| Suite | Both runs | Verdict |
-|---|---|---|
-| MCP client protocol (`Ran 51 tests`) | 51 passed, 0 failed, 0 errors, in each run | PASS |
-| Bundled MCP **server** protocol (`Ran 20 tests`) | 20 tests, 1 error on the rerun | FAIL |
+Per-run truth, from each run's own `package-validation/protocol.log`:
 
-Every `mcp-plugin-*/package-validation/summary.json` recorded `status: PASS` for the client shape (`protocol_counts.total: 51, passed: 51`) and the two newest revisions (`wgzpii1j`, `xu6bmdln`) are `status: FAIL` because the server suite is included in that verdict. There is no changing inventory; there is a passing client contract and a failing server contract.
+| Run | Client suite | Server suite | `summary.json` |
+|---|---|---|---|
+| `wgzpii1j` (first) | `Ran 51 tests in 92.522s`, `FAILED (errors=1)` — `EOFError: plugin exited` in the capacity case | never reached | `FAIL` |
+| `xu6bmdln` (rerun) | `Ran 51 tests in 92.349s`, `OK` | `Ran 20 tests in 66.530s`, `FAILED (errors=1)` — `KeyError: 'payload'` | `FAIL` |
+
+So the first run failed **inside the client suite** and stopped before any server test; the rerun cleared the client suite and then failed **one server case**. There is no changing inventory and no run in which the whole fixture passed: client 51-with-1-error, then client 51/51 plus server 19/20.
 
 So the mcp fixture is not a single known defect: two runs, two different cases, two different failure modes, and a varying test count. It is excluded from pass credit either way.
 
