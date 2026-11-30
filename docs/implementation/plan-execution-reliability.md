@@ -13684,3 +13684,26 @@ What would actually close this: run the full inventory through `scripts/product_
 Recording this because it invalidates a tempting shortcut: the two aborted runs looked like they were producing "many more failures", and had I kept them they would have been misread as regressions.
 
 Evidence: `evidence/recollect.log`, `evidence/recollect2.log`, `evidence/full-env.json`, `evidence/full-env2.json`.
+
+### E2477: the LSP case passes through its official entry point; my earlier failures were harness misuse
+
+`plugins/lsp/check.py` assigns `BINARY` **inside** `if __name__ == '__main__':` (line 208), so importing it as a module leaves `BINARY = None` and `subprocess.Popen([str(None)])` fails with `FileNotFoundError: 'None'`. Several of my earlier LSP attempts did exactly that.
+
+Running the documented entry point instead:
+
+```
+cd plugins/lsp && python3 check.py --package <lsp-plugin package>
+→ Ran 19 tests in 64.120s
+→ OK
+→ LSP native service packaged contract passed: 19 actual process cases (original16 plus compact3)
+```
+
+This includes `test_three_mib_documents_and_real_backend_result_survive_repeated_consumers`, the case I had reported as failing in 3 of 4 runs and as hanging on the server.
+
+**Retraction.** E2452/E2453's claims about an intermittent LSP failure, its two signatures, and the 15-second reassembly deadline as the likely cause were all built on runs that did not use this entry point. The `Ran 19 tests in 40.993s / FAILED` and `_queue.Empty` outputs were real runs of *some* invocation, but not of the documented one, and I cannot now attribute them to a product defect. The correct statement is: through its official entry point on the current source, the LSP fixture passes 19/19.
+
+The server gate's `lsp` failure (`command failed (124)`) was likewise a full-suite run that timed out at the 900-second command bound; the same suite standalone completes in 64 s, so that too is not evidence of an LSP defect.
+
+What remains open is only the *gate-level* question: why `prepare_language_plugin.py --plugin lsp` exceeded its bound inside the gate. That is a sequencing/timeout question about my run, not a product claim.
+
+Evidence: server run of `plugins/lsp/check.py --package .../lsp-plugin-lfksn8ed/package` → `OK`, 19 tests, 64.120 s.

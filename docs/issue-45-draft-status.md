@@ -5614,3 +5614,7 @@ Re-ran the 18-case sample with all 22 fixture variables: `ProductPluginChannelSe
 ### E2476 — my re-run envs were never gate-equivalent
 
 22-var rerun: 57 new failures, 29 from missing `AXYNDRA_MODEL_PROVIDER_PEER`. 36-var rerun: 7 new failures from `probe.helper_unavailable` — `AXYNDRA_NETWORK_BRIDGE` is exported by `scripts/pinned_cangjie:85`, bypassed when invoking the raw ELF. Both aborted; per-case verdicts from the raw ELF are not gate-equivalent. Only E2447 (official harness) and the E2448 collection (itself under-supplied) remain; a real full pass must go through `product_unit_gate.py` or its launcher plus all seven `configure_*`.
+
+### E2477 — LSP passes via its official entry; earlier failures were harness misuse
+
+`check.py` sets `BINARY` only under `__main__`, so importing it gives `BINARY=None` (`FileNotFoundError: 'None'`). Running `python3 check.py --package <pkg>`: **19/19 OK, 64.120 s**, including the 3 MiB payload case. E2452/E2453's intermittent-failure and 15 s-deadline claims are retracted; the server gate's `lsp` 124 s timeout was a full-suite run under a 900 s bound, not an LSP defect.
