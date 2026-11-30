@@ -5594,3 +5594,7 @@ Three candidates: reuse across stages (crosses the first-install reuse boundary;
 ### E2471 — cost is registry *loading*, not activation
 
 `plugin list --json` (reads records, activates nothing): 48,308,025,797 instructions / 3.29 s. `plugin inspect` one tree: 49,309,001,873 / 3.81 s. Same order as full `--print` startup (49.31 G). So instruction volume is produced while loading the registry. Corrects E2469's "activation rounds" framing: the rounds are load passes — `registry_initialization.cj:156` per lock row, then `registry.cj:413` batch reload. Decision narrows to that pair.
+
+### E2472 — the two exit-6 cases are a runtime check on the digest path
+
+`F Check failed: toRegion2Idx != INVALID_VALUE` → SIGABRT via `CJ_MCC_C2NStub` → `stdx.crypto.digest.sha256Update` → `pluginPackageFileDigest` → `inspectPluginPackage` → `PluginRegistry.inspect` → `ProductRuntime.importLocalPlugin`. Distinct from SIGSEGV (ABRT from a runtime `Check`), same path reachability. Non-GC groups now: 238 SIGSEGV w/ product frame, 2 SIGABRT, 1 deadline; 359 SIGSEGV unclassified (truncated logs).

@@ -13556,3 +13556,43 @@ The practical consequence: a fix aimed at mount/activation cannot reach this cos
 No code change. This narrows the maintainer decision to a specific pair of load passes rather than "the plugin system".
 
 Evidence: the three `perf stat` runs above; `evidence/print-reads.log`; `evidence/openat-time.log`.
+
+### E2472: the two `exit code 6` cases are a runtime assertion on the digest path
+
+Both non-SIGSEGV crashes were read rather than bucketed by signal:
+
+```
+F Check failed: toRegion2Idx != INVALID_VALUE
+E CJNative Handle signal: 6.
+E Thread "schd-worker"/"gc-main-thread" catched unhandled SIGABRT (Aborted) from native frame
+  #0 libc.so.6
+  #1 CJ_MCC_C2NStub            (libcangjie-runtime.so)
+  #2 stdx.crypto.digest.sha256Update  (stdx/crypto/digest/sha256.cj:76)
+  #3 agent_extension_runtime.pluginPackageFileDigest   (plugin_package.cj)
+  #4 pluginPackageDigestWorkRead (plugin_package_digest_work.cj:105)
+  #5 pluginParallelContentDigest (plugin_package_digest_work.cj:74)
+  #6 pluginContentDigest (plugin_package.cj:1132)
+  #7 inspectPluginPackage (plugin_package.cj:418)
+  #8 PluginRegistry.inspectCurrentPackage (registry.cj:623)
+  #9 PluginRegistry.inspect (registry.cj:600)
+ #10 ProductRuntime.importLocalPlugin (product.cj:1293)
+```
+
+| Case | Thread | Signature |
+|---|---|---|
+| `InstalledModelProviderTests.threeInstalledAdaptersUseActualAttemptHttpAndNoToolOperation` | `schd-worker` | SIGABRT, `Check failed: toRegion2Idx != INVALID_VALUE` |
+| `PluginContextUpdateTests.actualSkillsPackageReplacesOnlyItsOwnerAtTheSameRunContextVersion` | `gc-main-thread` | same assertion |
+
+This is a distinct failure mode from the 597 SIGSEGV entries and must not be merged into them: the signal is ABRT raised by a runtime `Check`, not an access fault. But it shares the same stack shape — the abort fires inside a C2N call from `pluginPackageFileDigest`, i.e. the digest path reaches it too.
+
+So the non-GC classification now has three separate groups, each with its own evidence:
+
+| Group | Count | Signature |
+|---|---|---|
+| runtime GC fault on a product digest frame | 238 | `SIGSEGV`, `CheckAndPush` under `CJ_MCC_C2NStub` |
+| runtime assertion on the same path | 2 | `SIGABRT`, `toRegion2Idx != INVALID_VALUE` |
+| runner deadline | 1 | `FAILED`, no crash |
+
+The remaining 359 SIGSEGV entries (597 - 238) carry no product frame in the log, consistent with E2449's truncation finding, and stay unclassified.
+
+Evidence: `evidence/product-cases/cases/0191-*.log`, `evidence/product-cases/cases/0381-*.log`.
