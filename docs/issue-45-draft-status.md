@@ -5554,3 +5554,7 @@ Same tree, varying enabled count: 9→3,691 ms, 7→3,203, 5→2,837, 3→2,633,
 ### E2461 — it is SHA-256, 12x over
 
 `perf stat`: empty home 0.153 G instructions / 0.159 s; 9 enabled **49.31 G** / 3.813 s (322x). `perf report --sort dso`: `libcrypto.so.3` 90.30%. 12.2 instructions/byte = SHA-256 compression; re-read factor 12.1x (E2457). Corroborates E2408. E2458's futex reading was a /proc sampling artefact, not blocking. Remaining question: which stages cause the 12 passes and whether any may share within the first-install boundary.
+
+### E2462 — 1,352 opens, each manifest read 8x, all nine installs touched
+
+`strace openat` on one `plugin inspect`: 1,352 opens under `plugins/packages/user` over 503 distinct files (2.69/file); each `axyndra.plugin.json` opened 8 times; inspecting one tree still touches all nine installs. Eight passes map to enumerable call sites (`registry_initialization.cj:156`, `registry_dependency_checks.cj:29`, `registry.cj:835/862/912`, hooks, acquisition, `vnext_control.cj:1439`). `verifyContent: false` already exists for the dependency stage.

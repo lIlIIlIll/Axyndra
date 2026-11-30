@@ -13342,3 +13342,37 @@ This closes the question opened in E2444: the five-second overrun is almost enti
 What is still open is *why* twelve passes: which validation stages each re-enter `inspectPluginPackage`, and whether any of them may share a result within the documented single-first-install boundary. That is the remaining question, and a fix that only speeds up hashing would return at most ~8% (the non-libcrypto share).
 
 Evidence: `perf stat` output above, `perf2.data` (user-space sample), and `evidence/print-reads.log`.
+
+### E2462: each install is opened ~150 times and each manifest 8 times per startup
+
+`strace -f -e trace=openat` around one `plugin inspect` on the nine-plugin home:
+
+| Measure | Value |
+|---|---|
+| `openat` calls under `plugins/packages/user` | 1,352 |
+| distinct files opened | 503 |
+| average opens per file | 2.69 |
+| opens of each `axyndra.plugin.json` | **8 per install**, in every one of the nine |
+| installs touched | 9, all of them, for an inspect of one unrelated tree |
+
+Two facts follow. First, inspecting one plugin opens files in *all nine* installs, so registry loading is not scoped to the target. Second, each manifest is re-read eight times, which is one manifestation per validation stage that re-enters `inspectPluginPackage`.
+
+Combined with E2461 (12.1x byte re-read, 90.3% cycles in libcrypto) the picture is consistent rather than contradictory: the manifest is small so its re-reads do not dominate bytes, while the large `.so` payloads are re-read about twelve times and drive the instruction count.
+
+Where the eight passes come from is now enumerable from static call sites, all of which use the installed descriptor's own root:
+
+| Site | File |
+|---|---|
+| registry row load | `registry_initialization.cj:156` |
+| component dependency check | `registry_dependency_checks.cj:29` |
+| cached-source lookup | `registry.cj:835` |
+| source descriptor | `registry.cj:862` |
+| activation | `registry.cj:912` |
+| install/update paths | `registry.cj:1936`, `1961`, `1974` |
+| Codex hooks | `codex_hooks.cj:914` |
+| acquisition | `plugin_acquisition.cj:650` |
+| isolated execution | `vnext_control.cj:1439` |
+
+`checkComponentDependencies(record, verifyContent:)` already accepts `verifyContent: false`, and the startup path passes it (E2455's note). So an in-code way to remove passes exists for the dependency stage; whether the remaining stages may share within the documented first-install boundary is the open maintainer question, not a measurement gap.
+
+Evidence: `evidence/openat-inspect.log`, `evidence/print-reads.log`, `perf2.data`.
