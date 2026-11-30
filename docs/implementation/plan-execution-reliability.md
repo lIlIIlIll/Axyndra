@@ -13144,3 +13144,36 @@ So the mcp fixture is not a single known defect: two runs, two different suites 
 The pattern now spans both fixtures measured here — LSP failing 3 of 4 runs in two signatures (E2452/E2453), MCP failing 2 of 2 runs in two different ways — and in every instance the failure surfaces in a payload round-trip helper rather than in an assertion about product state. That is a consistent indication that these fixtures are themselves unstable on this host and toolchain, but it is still an inference across cases, not a proven root cause.
 
 Not credited, not dismissed. A decisive run needs the plugin child's stderr, exit status, and the offending frame contents retained on failure; the current helpers discard all three. Evidence: `evidence/mcp-retry/run1.log`, `evidence/daily-cases2/mcp-plugin-fixture.log`.
+
+### E2455: the five-second gate fails on first-POST latency, and plugin activation is the cost
+
+The real gate was reproduced on the daily-built Coding package installed into a scratch home (short path, cheap home, fresh operator state), and it fails at exactly the point the historical record described:
+
+```
+Command '[.../bin/axyndra', '--print', '--model', 'profile-one/shared-model', 'profile smoke']'
+  timed out after 5 seconds
+```
+
+Instrumenting the local fixture's HTTP handler to stamp `do_POST` gave the number that matters:
+
+| Run | Total | First POST arrives |
+|---|---|---|
+| 1 | 7,425 ms | 6,565 ms |
+| 2 | 7,630 ms | 6,545 ms |
+| 3 | 7,736 ms | 6,739 ms |
+
+So the provider request is not slow — it is issued 1.5 s after the five-second budget expires. Nothing reaches the network in time; this matches the earlier arms that recorded "no POST at all".
+
+Where the time goes, measured on the same installed home by enabling/disabling one plugin at a time (median of repeated runs):
+
+| State | `--print` wall clock |
+|---|---|
+| all nine installed plugins enabled | 5,661-5,819 ms |
+| all nine disabled | 1,397-1,502 ms |
+| nine enabled, only `skills` disabled | 3,453-3,568 ms |
+
+Dropping `skills` alone removes roughly 2.2 s; dropping any single other plugin removes 0.5-0.9 s. The cost tracks enabled-plugin activation, not payload size: `skills` is 35.1 MB over 22 files, comparable to `model-providers` at 55.9 MB, which costs far less when removed.
+
+This matches the code's own measurement note in `agent_product/src/product.cj:1487-1490`: activation is already parallel (`width = 9`, `verifyContent: false` for the distribution path), and the comment records width 1 at 12.4 s, width 3 at 2.4-2.8 s per window, width 9 at 5.9 s for one window, concluding that "the mounts contend on the same disk" and wall clock stays 10.0-12.6 s. The startup hotspot is therefore subprocess mount cost plus disk contention across nine plugin trees, not the content digest.
+
+Not fixed here. A fix has to reduce mount work or contention without weakening verification, and the earlier candidate that removed 19 MiB of static symbols was explicitly not adopted. Evidence: `evidence/five-sec-run4.log`, `evidence/five-sec-measure.log`, and the enable/disable timings above.

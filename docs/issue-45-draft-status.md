@@ -5526,3 +5526,7 @@ Official gate on daily SDK fails dependency preparation with `exit_code: 124`; t
 ### E2454 — MCP second run fails a different case differently
 
 First: client-capacity case `test_actual_nine_pages_72_tools_and_96k_input_output` / `EOFError: plugin exited`. Rerun: bundled **server** `test_profile_one_mib_results_are_complete_and_use_same_logical_protocol` / `KeyError: 'payload'` at `mcp_server/check.py:75`, `Ran 20 tests`, `summary.json status: FAIL`. Client 51/51 passes separately and does not cover the server. Two runs: first failed the **client** suite (51 tests, 1 `EOFError`; server never reached); rerun passed client 51/51 then failed the **server** suite 19/20 (`KeyError: 'payload'`). No run passed the whole fixture. Not credited. Same shape as LSP: failures land in payload round-trip helpers, not product assertions — consistent with fixture instability, still an inference.
+
+### E2455 — five-second gate: first POST lands at 6.5 s
+
+Reproduced on daily-built Coding package: `--print` times out at 5 s; first POST arrives at 6,545-6,739 ms across three runs. Enabled plugins cost 5.7-5.8 s vs 1.4-1.5 s with all disabled; disabling only `skills` saves ~2.2 s (to 3.5 s), while any other single plugin saves 0.5-0.9 s. Matches `product.cj:1487-1490`: activation is already parallel width 9 with `verifyContent: false`, and mount contention on the same disk keeps wall clock high. Hotspot is mount cost, not digest. Not fixed.
