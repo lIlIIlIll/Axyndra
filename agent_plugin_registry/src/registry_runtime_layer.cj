@@ -31,7 +31,11 @@ func pluginRuntimeLayerObjectName(digest: String, executable: Bool): String {
 // always describe one install scope.
 func pluginRuntimeLayerStoreRoot(settingsRoot: String, workspaceRoot: String,
     scope: PluginInstallScope): String {
-    let base = settingsRoot + "/plugins/runtime-layer"
+    // Use the writer fence's physical spelling for native no-symlink opens.
+    // Resolve leading parents against the actual cwd, not the authored path's interior.
+    let settings = if (Path(settingsRoot).isAbsolute()) { settingsRoot }
+        else { pluginRegistryFencePath180(settingsRoot, canonicalize(Path(".")).toString()) }
+    let base = settings + "/plugins/runtime-layer"
     match (scope) {
         case PluginInstallScope.User => base + "/user"
         case PluginInstallScope.Workspace =>

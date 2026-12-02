@@ -241,7 +241,10 @@ class RegistryRuntimeLayerInstallTests {
             let fixture = RegistryLayerFixture(root, "layer-i", "1.0.0",
                 Array<Byte>(12000, { index => UInt8(index % 249) }),
                 Array<Byte>(7000, { index => UInt8((index * 3) % 247) }))
-            let registry = owners.openRegistry(settings, root)
+            // Full PTY starts the host in a workspace with a parent-relative settings root.
+            let cwd = canonicalize(Path("."))
+            let relativeSettings = "../" + cwd.fileName + "/" + Path(root).fileName + "/settings"
+            let registry = owners.openRegistry(relativeSettings, root)
             let record = layerTestRecord(registry.importLocal(fixture.root))
             let snapshot = registryLayerRecordRoot(record)
             @Expect(snapshot.startsWith(pluginSnapshotPackageRoot(settings, root,
@@ -389,7 +392,8 @@ class RegistryRuntimeLayerInstallTests {
                 .toArray())
             match (registry.importLocal(fixture.root)) {
                 case PluginRegistryResult.Ok(_) => @Expect(false)
-                case PluginRegistryResult.Err(_) => ()
+                case PluginRegistryResult.Err(error) =>
+                    try { @Expect(error.code, "plugin.runtime_layer_measure_failed") } finally { error.close() }
             }
             @Expect(registry.list().isEmpty(), true)
             let packages = pluginSnapshotPackageRoot(settings, root, PluginInstallScope.User)
