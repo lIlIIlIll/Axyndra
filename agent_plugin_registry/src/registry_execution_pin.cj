@@ -271,6 +271,31 @@ public class PluginRegistryExecutionPin {
             }
         } finally { lock.unlock() }
     }
+    // The writer fence spans both the comparison with the installed lock and
+    // the synchronous spawn. Descriptors are borrowed only by that callback.
+    public func withLaunchFiles<T>(root: String, reserveCopiedBytes: (Int64) -> Unit,
+        launch: (Array<PluginPackageLaunchFile>) -> T): PluginImportResult<T> {
+        let held = match (enter()) {
+            case PluginImportResult.Err(error) => return PluginImportResult.Err(error)
+            case PluginImportResult.Ok(value) => value
+        }
+        try {
+            let record = synchronized(lock) { installed.getOrThrow() }
+            if (root != record.descriptor.root) {
+                return pluginImportError("plugin.registry_execution_stale", "launch root differs from the installed package")
+            }
+            let inspection = generation.openLaunchInspection()
+            try {
+                PluginImportResult.Ok(withPluginPackageLaunchFiles<T>(root, record.contentLock, inspection, launch,
+                    reserveCopiedBytes: Some(reserveCopiedBytes)))
+            } finally { inspection.close() }
+        } catch (_: LogicalJsonPayloadError) {
+            pluginImportError("plugin.registry_metadata_capacity", "launch verification exceeds registry capacity")
+        } catch (_: Exception) {
+            pluginImportError("plugin.registry_execution_stale", "installed launch files could not be verified")
+        } finally { held.close() }
+    }
+
     public func current(): PluginImportResult<Unit> {
         match (enter()) {
             case PluginImportResult.Err(error) => PluginImportResult<Unit>.Err(error)

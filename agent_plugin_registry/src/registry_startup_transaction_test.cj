@@ -267,6 +267,57 @@ class RegistryStartupTransactionTests {
             pin.close(); transaction.close(); for (owner in pressure) { owner.close() }; fixture.close()
         }
     }
+    @TestCase
+    func startupReloadReusesMatchingIdentityButPinRehashesBytes(): Unit {
+        let fixture = RegistryGenerationFixture(1)
+        let reloaded = PluginRegistry(fixture.root + "/settings", fixture.root)
+        try {
+            // P005/T001: same-size, same-mode bytes may reuse only across the
+            // authorized constructor-load to first startup-fence reload gap.
+            registryTestWithRoot78(fixture.records[0], { root =>
+                let path = root + "/extensions/index.js"
+                let original = File.readFrom(path)
+                let source = String.fromUtf8(original)
+                let changed = source.replace(
+                    "MUST_NOT_EXECUTE_DURING_MANAGEMENT",
+                    "MUST_NOT_EXECUTE_DURING_MANAGEMENX")
+                @Expect(changed != source)
+                @Expect(changed.size, source.size)
+                try {
+                    File.writeTo(path, changed.toArray())
+                    let transaction = startupRequire(reloaded.beginStartupTransaction())
+                    try {
+                        @Expect(startupCaptureCode(reloaded.captureExecutionPin(
+                            fixture.records[0], startup: Some(transaction))),
+                            "plugin.component_dependency_changed")
+                    } finally { transaction.close() }
+                    // The reuse context is one-shot; the next startup load hashes
+                    // current bytes and rejects the stale installed lock digest.
+                    @Expect(startupBeginCode(reloaded.beginStartupTransaction()),
+                        "plugin.integrity_mismatch")
+                } finally { File.writeTo(path, original) }
+            })
+        } finally { reloaded.close(); fixture.close() }
+    }
+
+    @TestCase
+    func startupReloadRehashesWhenCheckedFileSizeChanges(): Unit {
+        let fixture = RegistryGenerationFixture(1)
+        let reloaded = PluginRegistry(fixture.root + "/settings", fixture.root)
+        try {
+            // P003/T002: changed checked identity invalidates reuse and falls
+            // through to the ordinary full-byte digest comparison.
+            registryTestWithRoot78(fixture.records[0], { root =>
+                let path = root + "/extensions/index.js"
+                let original = File.readFrom(path)
+                try {
+                    File.writeTo(path, (String.fromUtf8(original) + " ").toArray())
+                    @Expect(startupBeginCode(reloaded.beginStartupTransaction()),
+                        "plugin.integrity_mismatch")
+                } finally { File.writeTo(path, original) }
+            })
+        } finally { reloaded.close(); fixture.close() }
+    }
 }
 
 @Test

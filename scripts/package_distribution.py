@@ -4,60 +4,82 @@ import argparse
 import hashlib
 import json
 import os
-import re
 from pathlib import Path
+import re
 import shutil
 import stat
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'plugins'))
+from package_runtime_layer import RUNTIME_LAYER_MARKER, package_tree_files, runtime_layer_members
+
+PACKAGE_MAX_BYTES = 268435456
+
+
+def _stream_sha256(path, size):
+    digest = hashlib.sha256()
+    actual = 0
+    with path.open('rb') as stream:
+        while chunk := stream.read(65536):
+            actual += len(chunk)
+            if actual > size:
+                raise ValueError('package changed while hashing')
+            digest.update(chunk)
+    if actual != size or path.is_symlink() or path.stat().st_size != size:
+        raise ValueError('package changed while hashing')
+    return digest.hexdigest()
+
+
+def _runtime_layer_tree_digest(root, files):
+    """v3 framing: only marker-named members carry a verity leaf digest.
+
+    The marker is verified against the actual file set first, and every member
+    digest is recomputed from current bytes; a marker that disagrees with the
+    staged package is refused rather than published. All other files, the
+    marker included, keep their SHA-256 leaf.
+    """
+    members = runtime_layer_members(root, [relative for relative, _, _ in files])
+    framing = bytearray(b'axyndra-package-tree-v3\n')
+    total = 0
+    for relative, path, size in sorted(files, key=lambda row: row[0].encode()):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode) or info.st_size != size:
+            raise ValueError('package changed while hashing')
+        total += size
+        if total > PACKAGE_MAX_BYTES:
+            raise ValueError('package file or byte bound exceeded')
+        executable = os.access(path, os.X_OK)
+        member = members.get(relative)
+        if member is None:
+            leaf = _stream_sha256(path, size)
+        else:
+            if executable != member['executable'] or info.st_size != member['bytes'] or \
+                    (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != member['identity']:
+                raise ValueError('package changed while hashing')
+            leaf = 'verity-sha256:' + member['verity_sha256']
+        mode = 'true' if executable else 'false'
+        framing += f'{len(relative.encode())}:{relative}:{mode}:{size}:{leaf}\n'.encode()
+    return 'sha256:' + hashlib.sha256(framing).hexdigest()
 
 
 def package_digest(root):
-    """Exact axyndra-package-tree-v2 format used by inspectPluginPackage.
+    """Sealed package tree digest used by inspectPluginPackage.
 
-    Package bytes remain independently rechecked by Product before import.
-    Hashing is streamed and bounded, not a trust shortcut or mtime cache.
+    Packages without ``axyndra.runtime-layer.json`` keep the original
+    axyndra-package-tree-v2 framing byte for byte. Opt-in runtime-layer
+    packages use the v3 header and substitute the fs-verity file digest only
+    for the marker's declared members. This function is digest-only: it never
+    writes, chmods or renames anything in the package.
     """
     root = Path(root)
-    if root.is_symlink() or not root.is_dir():
-        raise ValueError('package root must be a real directory')
-    files = []
-    total = 0
-
-    def visit(directory, depth):
-        nonlocal total
-        if depth > 64:
-            raise ValueError('package depth exceeds the host bound')
-        for path in directory.iterdir():
-            relative = path.relative_to(root).as_posix()
-            if relative in {'.git', '.hg', '.svn'}:
-                continue
-            info = path.lstat()
-            if stat.S_ISLNK(info.st_mode):
-                raise ValueError('package symlink is forbidden')
-            if stat.S_ISDIR(info.st_mode):
-                visit(path, depth + 1)
-            elif stat.S_ISREG(info.st_mode):
-                total += info.st_size
-                if len(files) >= 10000 or total > 268435456:
-                    raise ValueError('package file or byte bound exceeded')
-                files.append((relative, path, info.st_size))
-            else:
-                raise ValueError('package special file is forbidden')
-
-    visit(root, 0)
+    files = package_tree_files(root)
+    if os.path.lexists(root / RUNTIME_LAYER_MARKER):
+        return _runtime_layer_tree_digest(root, files)
     framing = bytearray(b'axyndra-package-tree-v2\n')
     for relative, path, size in sorted(files, key=lambda row: row[0].encode()):
-        digest = hashlib.sha256()
-        actual = 0
-        with path.open('rb') as stream:
-            while chunk := stream.read(65536):
-                actual += len(chunk)
-                if actual > size:
-                    raise ValueError('package changed while hashing')
-                digest.update(chunk)
-        if actual != size or path.is_symlink() or path.stat().st_size != size:
-            raise ValueError('package changed while hashing')
+        digest = _stream_sha256(path, size)
         executable = 'true' if os.access(path, os.X_OK) else 'false'
-        framing += f'{len(relative.encode())}:{relative}:{executable}:{size}:{digest.hexdigest()}\n'.encode()
+        framing += f'{len(relative.encode())}:{relative}:{executable}:{size}:{digest}\n'.encode()
     return 'sha256:' + hashlib.sha256(framing).hexdigest()
 
 

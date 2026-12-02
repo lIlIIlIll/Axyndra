@@ -39,7 +39,8 @@ func pluginRegistryRetainedStateInvoice103(records: ArrayList<RawProductPluginRe
 }
 
 func pluginLoadRegistryInitialState(settingsRoot: String, workspaceRoot: String,
-    captured!: ?PluginRegistryExecutionPin = None, memory!: ?PluginRegistryStateMemory = None): PluginRegistryInitialState {
+    captured!: ?PluginRegistryExecutionPin = None, memory!: ?PluginRegistryStateMemory = None,
+    startupDigestReuse!: ?PluginRegistryStartupDigestReuse = None): PluginRegistryInitialState {
     let initial = PluginRegistryInitialState()
     if (settingsRoot.contains("\u{0000}") || workspaceRoot.contains("\u{0000}")) {
         initial.loadErrors.add(PluginImportError("plugin.registry_path_invalid", "registry paths contain NUL"))
@@ -57,7 +58,7 @@ func pluginLoadRegistryInitialState(settingsRoot: String, workspaceRoot: String,
                 continue
             }
         }
-        pluginLoadRegistryLockForScope(settingsRoot, workspaceRoot, initial.records, initial.history, initial.loadErrors, scope, captured: captured, memory: memory)
+        pluginLoadRegistryLockForScope(settingsRoot, workspaceRoot, initial.records, initial.history, initial.loadErrors, scope, captured: captured, memory: memory, startupDigestReuse: startupDigestReuse)
     }
     initial
 }
@@ -65,7 +66,8 @@ func pluginLoadRegistryInitialState(settingsRoot: String, workspaceRoot: String,
 func pluginLoadRegistryLockForScope(settingsRoot: String, workspaceRoot: String,
     records: ArrayList<RawProductPluginRecord>, history: HashMap<String, ArrayList<RawProductPluginRecord>>,
     loadErrors: ArrayList<PluginImportError>, scope: PluginInstallScope,
-    captured!: ?PluginRegistryExecutionPin = None, memory!: ?PluginRegistryStateMemory = None): Unit {
+    captured!: ?PluginRegistryExecutionPin = None, memory!: ?PluginRegistryStateMemory = None,
+    startupDigestReuse!: ?PluginRegistryStartupDigestReuse = None): Unit {
     let path = pluginScopeRoot(settingsRoot, workspaceRoot, scope) + "/plugins/lock.jsonl"
     if (pluginScopeEquals(scope, PluginInstallScope.Workspace)) {
         try {
@@ -92,7 +94,7 @@ func pluginLoadRegistryLockForScope(settingsRoot: String, workspaceRoot: String,
         }
         for (line in source.split("\n")) {
             if (line.trimAscii() == "") { continue }
-            pluginLoadRegistryPrivateRow78(settingsRoot, workspaceRoot, records, history, loadErrors, scope, line, captured, memory)
+            pluginLoadRegistryPrivateRow78(settingsRoot, workspaceRoot, records, history, loadErrors, scope, line, captured, memory, startupDigestReuse)
         }
     } catch (error: Exception) {
         loadErrors.add(PluginImportError("plugin.lock_unreadable", error.message))
@@ -102,9 +104,10 @@ func pluginLoadRegistryLockForScope(settingsRoot: String, workspaceRoot: String,
 func pluginLoadRegistryPrivateRow78(settingsRoot: String, workspaceRoot: String,
     records: ArrayList<RawProductPluginRecord>, history: HashMap<String, ArrayList<RawProductPluginRecord>>,
     loadErrors: ArrayList<PluginImportError>, scope: PluginInstallScope, line: String,
-    captured: ?PluginRegistryExecutionPin, memory: ?PluginRegistryStateMemory): Unit {
+    captured: ?PluginRegistryExecutionPin, memory: ?PluginRegistryStateMemory,
+    startupDigestReuse: ?PluginRegistryStartupDigestReuse): Unit {
     match (captured) { case Some(pin) => pin.beginRecordInspection103(); case None => () }
-    pluginLoadRegistryPrivateRowWorkingFrame103(settingsRoot, workspaceRoot, records, history, loadErrors, scope, line, captured, memory)
+    pluginLoadRegistryPrivateRowWorkingFrame103(settingsRoot, workspaceRoot, records, history, loadErrors, scope, line, captured, memory, startupDigestReuse)
     match (captured) {
         case Some(pin) => pin.finishRecordInspection103(records, history, loadErrors)
         case None => ()
@@ -113,7 +116,8 @@ func pluginLoadRegistryPrivateRow78(settingsRoot: String, workspaceRoot: String,
 private func pluginLoadRegistryPrivateRowWorkingFrame103(settingsRoot: String, workspaceRoot: String,
     records: ArrayList<RawProductPluginRecord>, history: HashMap<String, ArrayList<RawProductPluginRecord>>,
     loadErrors: ArrayList<PluginImportError>, scope: PluginInstallScope, line: String,
-    captured: ?PluginRegistryExecutionPin, memory: ?PluginRegistryStateMemory): Unit {
+    captured: ?PluginRegistryExecutionPin, memory: ?PluginRegistryStateMemory,
+    startupDigestReuse: ?PluginRegistryStartupDigestReuse): Unit {
     let accounting: PluginPackageMetadataAccounting = match (captured) {
         case Some(pin) => pin.inspectionMemory()
         case None => memory.getOrThrow()
@@ -122,7 +126,7 @@ private func pluginLoadRegistryPrivateRowWorkingFrame103(settingsRoot: String, w
     // Every node and exception local inside the frame has ended BEFORE this
     // outer function clears the actual holder and consumes its private token.
     let completed = pluginLoadRegistryPrivateRowFrame78(holder, settingsRoot, workspaceRoot,
-        records, history, loadErrors, scope, line, captured, memory)
+        records, history, loadErrors, scope, line, captured, memory, startupDigestReuse)
     pluginRegistryRetireRow78(holder)
     if (completed < 0) { loadErrors.add(PluginImportError("plugin.registry_metadata_capacity", "registry metadata cannot fit the original shared capacity")) }
     else if (completed == 0) { loadErrors.add(PluginImportError("plugin.lock_unreadable", "installed metadata could not be decoded")) }
@@ -130,16 +134,18 @@ private func pluginLoadRegistryPrivateRowWorkingFrame103(settingsRoot: String, w
 private func pluginLoadRegistryPrivateRowFrame78(holder: PluginRegistryPrivateRowHolder78,
     settingsRoot: String, workspaceRoot: String, records: ArrayList<RawProductPluginRecord>,
     history: HashMap<String, ArrayList<RawProductPluginRecord>>, loadErrors: ArrayList<PluginImportError>,
-    scope: PluginInstallScope, line: String, captured: ?PluginRegistryExecutionPin, memory: ?PluginRegistryStateMemory): Int64 {
+    scope: PluginInstallScope, line: String, captured: ?PluginRegistryExecutionPin, memory: ?PluginRegistryStateMemory,
+    startupDigestReuse: ?PluginRegistryStartupDigestReuse): Int64 {
     try {
         pluginLoadRegistryPrivateRowBody78(holder, settingsRoot, workspaceRoot, records, history,
-            loadErrors, scope, line, captured, memory); 1
+            loadErrors, scope, line, captured, memory, startupDigestReuse); 1
     } catch (_: LogicalJsonPayloadError) { -1 } catch (_: Exception) { 0 }
 }
 private func pluginLoadRegistryPrivateRowBody78(holder: PluginRegistryPrivateRowHolder78,
     settingsRoot: String, workspaceRoot: String, records: ArrayList<RawProductPluginRecord>,
     history: HashMap<String, ArrayList<RawProductPluginRecord>>, loadErrors: ArrayList<PluginImportError>,
-    scope: PluginInstallScope, line: String, captured: ?PluginRegistryExecutionPin, memory: ?PluginRegistryStateMemory): Unit {
+    scope: PluginInstallScope, line: String, captured: ?PluginRegistryExecutionPin, memory: ?PluginRegistryStateMemory,
+    startupDigestReuse: ?PluginRegistryStartupDigestReuse): Unit {
             if (line.trimAscii() == "") { return }
             holder.node = Some(parseUnifiedJson(line, maxBytes: 1048576, maxDepth: 16))
             let value = holder.node.getOrThrow()
@@ -153,7 +159,12 @@ private func pluginLoadRegistryPrivateRowBody78(holder: PluginRegistryPrivateRow
                 return
             }
             let accounting: ?PluginPackageMetadataAccounting = match (captured) { case Some(pin) => Some(pin.inspectionMemory()); case None => match (memory) { case Some(value) => Some(value); case None => None } }
-            let descriptor = match (inspectPluginPackage(root, metadataAccounting: accounting)) {
+            let inspected = match ((startupDigestReuse, accounting)) {
+                case (Some(reuse), Some(actual)) =>
+                    inspectPluginPackageForRegistryStartupDigestWindow(root, metadataAccounting: actual, digestReuse: reuse)
+                case _ => inspectPluginPackage(root, metadataAccounting: accounting)
+            }
+            let descriptor = match (inspected) {
                 case PluginPackageResult.Ok(item) => item
                 case PluginPackageResult.Err(error) => loadErrors.add(PluginImportError(error.code, error.message)); return
             }

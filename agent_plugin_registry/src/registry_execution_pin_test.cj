@@ -62,8 +62,39 @@ private class RegistryPinFixture {
     }
 }
 
+private class RegistryPinLaunchCounter {
+    var value: Int64 = 0
+}
+
 @Test
 class RegistryExecutionPinTests {
+    @TestCase
+    func launchUsesInstalledRootAndRejectsSameSizeMemberReplacementBeforeSpawn(): Unit {
+        let fixture = RegistryPinFixture()
+        let pin = fixture.pin()
+        try {
+            registryTestWithRoot78(fixture.record, { root =>
+                // The launch callback escapes this scope, so it cannot capture
+                // a mutable local; the counter is a small heap-owned holder.
+                let launches = RegistryPinLaunchCounter()
+                let reserve: (Int64) -> Unit = { _ => throw IllegalStateException("v2 launch cannot reserve a layer copy") }
+                let admitted = pin.withLaunchFiles<Int64>(root, reserve, { files =>
+                    launches.value += 1; files.size
+                })
+                @Expect(pinRequire(admitted), 0)
+                let other = pin.withLaunchFiles<Int64>(fixture.root, reserve, { _ => launches.value += 1; 0 })
+                @Expect(pinCode(other), "plugin.registry_execution_stale")
+                let entry = root + "/extensions/index.js"
+                let bytes = File.readFrom(entry)
+                bytes[0] = b'!'
+                File.writeTo(entry, bytes)
+                let replaced = pin.withLaunchFiles<Int64>(root, reserve, { _ => launches.value += 1; 0 })
+                @Expect(pinCode(replaced), "plugin.registry_execution_stale")
+                @Expect(launches.value, 1)
+            })
+        } finally { pin.close(); fixture.close() }
+    }
+
     @TestCase
     func secondRealRegistryDisableInvalidatesHeldPinAndCannotBeRearmedByRecordData():Unit {
         let f=RegistryPinFixture();let pin=f.pin()

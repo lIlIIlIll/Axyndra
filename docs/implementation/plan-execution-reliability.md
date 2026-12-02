@@ -8831,11 +8831,14 @@ samples, with the same aggregate digest. This does not establish a benefit
 from replacing SDK crypto. `startup1496-fresh-verification-analysis` retains
 the source chain, byte identities and measurements.
 
-The user explicitly approves extending verification reuse from first
-installation to one already-installed-plugin startup transaction. Reuse
-across startups remains prohibited. This supersedes the earlier first-install-only
-restriction for this bounded path; it does not waive current-byte inspection,
-Source/Registry identity, tamper rejection, resource accounting or five seconds.
+The user authorizes one digest-reuse window: the same `PluginRegistry` instance's
+constructor load and its immediate first startup-fence reload. The reload may
+reuse a digest only when sorted tree paths and each file's regular, non-symlink
+type, size, and executable mode match. This identity check cannot detect a
+same-size, same-mode byte change in that gap. Execution-pin target and dependency
+checks, ordinary inspections, and later startup reloads hash current bytes. No
+reuse crosses the first reload. The exception does not waive Registry generation
+checks, resource accounting, or the fixed five-second request gate.
 
 The candidate adds `PluginRegistryStartupTransaction`, created under the
 existing Registry mutex and shared writer fence. It owns the fully inspected,

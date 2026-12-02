@@ -156,6 +156,9 @@ public class PluginPackageDescriptor {
     public let contentDigest: String
     public let declaredContentDigest: String
     public let signature: String
+    // Present only for an opt-in v3 runtime-layer package whose complete
+    // member set was measured against actual bytes during this inspection.
+    public let runtimeLayer: ?PluginRuntimeLayerManifest
 
     public init(
         id: String,
@@ -180,7 +183,8 @@ public class PluginPackageDescriptor {
         declaredContentDigest!: String = "",
         signature!: String = "",
         entryKind!: PluginEntryKind = PluginEntryKind.LegacyProcess,
-        contributions!: Array<PluginContributionDefinition> = []
+        contributions!: Array<PluginContributionDefinition> = [],
+        runtimeLayer!: ?PluginRuntimeLayerManifest = None
     ) {
         this.id = id.trimAscii()
         this.namespace = pluginPackageNamespace(ecosystem, this.id)
@@ -212,6 +216,7 @@ public class PluginPackageDescriptor {
         this.contentDigest = contentDigest.trimAscii()
         this.declaredContentDigest = declaredContentDigest.trimAscii()
         this.signature = signature.trimAscii()
+        this.runtimeLayer = runtimeLayer
     }
 }
 public func pluginEntryKindName(kind: PluginEntryKind): String {
@@ -394,6 +399,31 @@ public func parsePluginPackageManifest(
 
 public func inspectPluginPackage(root: String,
     metadataAccounting!: ?PluginPackageMetadataAccounting = None): PluginPackageResult<PluginPackageDescriptor> {
+    inspectPluginPackageInternal(root, metadataAccounting, None, false)
+}
+
+// Staging and launch only: identical digest and identical row validation,
+// but the verified runtime-layer rows are also returned on the descriptor.
+// Ordinary inspection never retains those rows, so pre-existing stored copies
+// and their invoices are unchanged.
+public func inspectPluginPackageWithRuntimeLayer(root: String,
+    metadataAccounting!: ?PluginPackageMetadataAccounting = None): PluginPackageResult<PluginPackageDescriptor> {
+    inspectPluginPackageInternal(root, metadataAccounting, None, true)
+}
+
+// Registry-only bridge from constructor load to the immediate first shared
+// startup-fence reload. Matching path/type/size/mode facts do not detect
+// same-identity byte changes during that gap; do not use for execution pins.
+public func inspectPluginPackageForRegistryStartupDigestWindow(root: String,
+    metadataAccounting!: PluginPackageMetadataAccounting,
+    digestReuse!: PluginRegistryStartupDigestReuse): PluginPackageResult<PluginPackageDescriptor> {
+    inspectPluginPackageInternal(root, Some(metadataAccounting), Some(digestReuse), false)
+}
+
+private func inspectPluginPackageInternal(root: String,
+    metadataAccounting: ?PluginPackageMetadataAccounting,
+    digestReuse: ?PluginRegistryStartupDigestReuse,
+    exposeRuntimeLayer: Bool): PluginPackageResult<PluginPackageDescriptor> {
     let authored = Path(root).normalize()
     if (!exists(authored)) {
         return pluginPackageError("plugin.root_missing", "plugin package root does not exist", source: root)
@@ -415,10 +445,20 @@ public func inspectPluginPackage(root: String,
     } catch (_: Exception) {
         authored.toString()
     }
-    let digest = match (pluginContentDigest(canonical, metadataAccounting: metadataAccounting)) {
-        case PluginPackageResult.Ok(value) => value
-        case PluginPackageResult.Err(error) => return PluginPackageResult.Err(error)
+    match (pluginPackageTreeDigest(canonical, metadataAccounting, digestReuse)) {
+        case PluginPackageResult.Err(error) => PluginPackageResult.Err(error)
+        case PluginPackageResult.Ok(hashed) =>
+            inspectHashedPluginManifest(canonical, hashed.digest,
+                if (exposeRuntimeLayer) { hashed.runtimeLayer } else { None<PluginRuntimeLayerManifest> },
+                hashed.runtimeLayer, metadataAccounting)
     }
+}
+
+// Manifest parsing starts only after all package bytes have been verified.
+private func inspectHashedPluginManifest(canonical: String, digest: String,
+    exposedRuntimeLayer: ?PluginRuntimeLayerManifest,
+    runtimeLayer: ?PluginRuntimeLayerManifest,
+    metadataAccounting: ?PluginPackageMetadataAccounting): PluginPackageResult<PluginPackageDescriptor> {
     let rootPluginPath = Path(canonical).join("plugin.json")
     let hasRootPlugin = exists(rootPluginPath)
     var useRootCodex = false
@@ -540,6 +580,19 @@ public func inspectPluginPackage(root: String,
                 } else {
                     value.compatibilityProfile
                 }
+                let checkedLayer = match (runtimeLayer) {
+                    case Some(layer) =>
+                        // Exact equality: the marker row must be the native
+                        // manifest's entrypoint itself. No prefix coercion, so
+                        // an authored "worker" cannot silently become bin/worker.
+                        if (value.entrypoint != layer.entrypoint.path) {
+                            return pluginPackageError("plugin.runtime_layer_entrypoint_mismatch",
+                                "runtime layer entrypoint does not match the native manifest entrypoint",
+                                source: canonical, field: "entrypoint")
+                        }
+                        exposedRuntimeLayer
+                    case None => None<PluginRuntimeLayerManifest>
+                }
                 return PluginPackageResult.Ok(PluginPackageDescriptor(
                     value.id,
                     value.version,
@@ -563,10 +616,16 @@ public func inspectPluginPackage(root: String,
                     protocolRange: value.protocolRange,
                     contentDigest: digest,
                     declaredContentDigest: value.declaredContentDigest,
-                    signature: value.signature
+                    signature: value.signature,
+                    runtimeLayer: checkedLayer
                 ))
             case PluginPackageResult.Err(error) => return PluginPackageResult.Err(error)
         }
+    }
+    match (runtimeLayer) {
+        case Some(_) => return pluginPackageError("plugin.runtime_layer_manifest_missing",
+            "runtime layer package has no native Axyndra manifest", source: canonical)
+        case None => ()
     }
     if (exists(Path(canonical).join("SKILL.md"))) {
         let pieces = canonical.split("/")
@@ -1113,9 +1172,231 @@ func pluginCollectTreePaths(
         }
     })
 }
+private func pluginPackageDigestIdentityPayload(paths: ArrayList<String>,
+    metadataAccounting: ?PluginPackageMetadataAccounting): StringBuilder {
+    var invoice: Int64 = 8192
+    for (relativePath in paths) { invoice += relativePath.size * 2 + 128 }
+    match (metadataAccounting) {
+        case Some(value) => value.beforeDigestWork(invoice)
+        case None => ()
+    }
+    let payload = StringBuilder()
+    payload.append("axyndra-package-tree-identity-v1\n")
+    payload
+}
 
+private func pluginPackageTreeIdentityFingerprint(root: String, paths: ArrayList<String>,
+    metadataAccounting: ?PluginPackageMetadataAccounting): ?String {
+    let payload = pluginPackageDigestIdentityPayload(paths, metadataAccounting)
+    for (relativePath in paths) {
+        let path = Path(root).join(relativePath)
+        try { pluginPackageDigestPath(path, root) } catch (_: Exception) { return None<String> }
+        let info = try { FileInfo(path) } catch (_: Exception) { return None<String> }
+        if (!info.isRegular() || info.isSymbolicLink()) { return None<String> }
+        pluginAppendTreeDigestEntry(payload, relativePath, info.canExecute(), info.size, "")
+    }
+    Some(modelPolicySha256Text(payload.toString()))
+}
+
+private func pluginPackageRememberDigest(root: String, digest: String,
+    identityPayload: ?StringBuilder, digestReuse: ?PluginRegistryStartupDigestReuse,
+    metadataAccounting: ?PluginPackageMetadataAccounting): Unit {
+    match ((identityPayload, digestReuse, metadataAccounting)) {
+        case (Some(payload), Some(reuse), Some(accounting)) =>
+            reuse.remember(root, modelPolicySha256Text(payload.toString()), digest, accounting)
+        case _ => ()
+    }
+}
+
+// Internal result of the tree digest pass. `runtimeLayer` is present only for
+// a v3 opt-in package whose complete member set was proved against real bytes.
+class PluginPackageTreeDigest {
+    let digest: String
+    let runtimeLayer: ?PluginRuntimeLayerManifest
+
+    init(digest: String, runtimeLayer: ?PluginRuntimeLayerManifest) {
+        this.digest = digest; this.runtimeLayer = runtimeLayer
+    }
+}
+
+// Digest-only convenience wrapper. v3 packages still hash their actual bytes;
+// callers that launch must use inspectPluginPackage's runtimeLayer instead.
 func pluginContentDigest(root: String,
-    metadataAccounting!: ?PluginPackageMetadataAccounting = None): PluginPackageResult<String> {
+    metadataAccounting!: ?PluginPackageMetadataAccounting = None,
+    digestReuse!: ?PluginRegistryStartupDigestReuse = None): PluginPackageResult<String> {
+    match (pluginPackageTreeDigest(root, metadataAccounting, digestReuse)) {
+        case PluginPackageResult.Ok(value) => PluginPackageResult.Ok(value.digest)
+        case PluginPackageResult.Err(error) => PluginPackageResult.Err(error)
+    }
+}
+
+// A marker exists at the package root: this package is a v3 runtime layer.
+// The marker is read under the same 1 MiB bound as any manifest, and the
+// declared member rows are then ignored for trust purposes: each is proved
+// against the actual file set and real bytes below.
+private func pluginPackageLayerDigest(root: String, state: PluginTreeDigestState,
+    metadataAccounting: ?PluginPackageMetadataAccounting,
+    digestReuse: ?PluginRegistryStartupDigestReuse): PluginPackageResult<PluginPackageTreeDigest> {
+    // v3 never reuses a captured digest: installation/execution must measure
+    // current bytes and current kernel verity roots every time.
+    match (digestReuse) { case Some(value) => value.invalidate(root); case None => () }
+    let markerPath = Path(root).join(PLUGIN_RUNTIME_LAYER_MARKER)
+    let declaredBytes = try {
+        match (metadataAccounting) {
+            case Some(_) => pluginReadBoundedInspectionManifest(markerPath)
+            case None => File.readFrom(markerPath)
+        }
+    } catch (error: Exception) {
+        return pluginPackageError("plugin.runtime_layer_unreadable", error.message, source: root,
+            field: PLUGIN_RUNTIME_LAYER_MARKER)
+    }
+    if (declaredBytes.size > 1048576) {
+        return pluginPackageError("plugin.runtime_layer_marker_too_large",
+            "runtime layer marker exceeds the 1 MiB limit", source: root,
+            field: PLUGIN_RUNTIME_LAYER_MARKER)
+    }
+    // The exact bytes that are parsed are also the bytes whose digest this
+    // digest frames. A marker rewritten after this read produces a different
+    // current leaf and is rejected, so rows can never come from other bytes.
+    let declaredMarkerDigest = modelPolicySha256(declaredBytes)
+    let declaredDocument = String.fromUtf8(declaredBytes)
+    let layer = match (pluginRuntimeLayerParse(root, declaredDocument, metadataAccounting)) {
+        case PluginPackageResult.Ok(value) => value
+        case PluginPackageResult.Err(error) => return PluginPackageResult.Err(error)
+    }
+    match (pluginRuntimeLayerValidateTree(root, layer, state.paths)) {
+        case Some(error) => return PluginPackageResult.Err(error)
+        case None => ()
+    }
+    // The declared rows must first equal the walked size and mode facts, so a
+    // stale marker reports its own mismatch instead of a measure failure.
+    let declared = HashMap<String, PluginRuntimeLayerFile>()
+    for (library in layer.libraries) { declared[library.path] = library }
+    declared[layer.entrypoint.path] = layer.entrypoint
+    for (relativePath in state.paths) {
+        match (declared.get(relativePath)) {
+            case Some(member) =>
+                let info = try { FileInfo(Path(root).join(relativePath)) } catch (error: Exception) {
+                    return pluginPackageError("plugin.package_tree_unreadable", error.message,
+                        source: root, field: relativePath)
+                }
+                if (info.size != member.bytes || info.canExecute() != member.executable) {
+                    return pluginPackageError("plugin.runtime_layer_marker_mismatch",
+                        "runtime layer member size or mode differs from the declared row",
+                        source: root, field: relativePath)
+                }
+            case None => ()
+        }
+    }
+    // Prove every declared member against its actual descriptor. This runs
+    // before framing so a mismatched marker can never contribute a digest.
+    let members = ArrayList<PluginPackageLayerMember>()
+    for (library in layer.libraries) {
+        members.add(PluginPackageLayerMember(library.path, library.bytes, library.executable,
+            library.veritySha256))
+    }
+    members.add(PluginPackageLayerMember(layer.entrypoint.path, layer.entrypoint.bytes,
+        layer.entrypoint.executable, layer.entrypoint.veritySha256))
+    match (pluginMeasureRuntimeLayer(root, members.toArray(), metadataAccounting)) {
+        case PluginPackageResult.Err(error) => return PluginPackageResult.Err(error)
+        case PluginPackageResult.Ok(_) => ()
+    }
+    let memberPaths = HashMap<String, PluginRuntimeLayerFile>()
+    for (library in layer.libraries) { memberPaths[library.path] = library }
+    memberPaths[layer.entrypoint.path] = layer.entrypoint
+    let payload = StringBuilder()
+    payload.append("axyndra-package-tree-v3\n")
+    var verifiedBytes: Int64 = 0
+    let digestScratch = Array<Byte>(65536, repeat: 0)
+    for (relativePath in state.paths) {
+        let path = Path(root).join(relativePath)
+        let info = try { FileInfo(path) } catch (error: Exception) {
+            return pluginPackageError("plugin.package_tree_unreadable", error.message, source: root,
+                field: relativePath)
+        }
+        if (!info.isRegular() || info.isSymbolicLink()) {
+            return pluginPackageError("plugin.package_tree_changed",
+                "package file changed while its content digest was being computed",
+                source: root, field: relativePath)
+        }
+        if (info.size < 0 || info.size > 268435456 - verifiedBytes) {
+            return pluginPackageError("plugin.package_tree_limit",
+                "package contents exceed the 256 MiB digest limit", source: root, field: relativePath)
+        }
+        verifiedBytes += info.size
+        if (relativePath == PLUGIN_RUNTIME_LAYER_MARKER) {
+            let current = try { pluginPackageFileDigest(path, info.size, root, digestScratch) }
+                catch (_: Exception) {
+                    return pluginPackageError("plugin.runtime_layer_marker_changed",
+                        "runtime layer marker could not be read within its recorded size",
+                        source: root, field: PLUGIN_RUNTIME_LAYER_MARKER)
+                }
+            if (current != declaredMarkerDigest) {
+                return pluginPackageError("plugin.runtime_layer_marker_changed",
+                    "runtime layer marker changed while the package digest was computed",
+                    source: root, field: PLUGIN_RUNTIME_LAYER_MARKER)
+            }
+        }
+        match (memberPaths.get(relativePath)) {
+            case Some(member) =>
+                if (info.size != member.bytes || info.canExecute() != member.executable) {
+                    return pluginPackageError("plugin.runtime_layer_marker_mismatch",
+                        "runtime layer member size or mode differs from the declared row",
+                        source: root, field: relativePath)
+                }
+                pluginAppendTreeDigestEntry(payload, relativePath, member.executable, member.bytes,
+                    "verity-sha256:" + member.veritySha256)
+            case None =>
+                let fileDigest = try { pluginPackageFileDigest(path, info.size, root, digestScratch) }
+                    catch (_: Exception) {
+                        return pluginPackageError("plugin.package_tree_changed",
+                            "package file changed or could not be read within its recorded size",
+                            source: root, field: relativePath)
+                    }
+                let after = try { FileInfo(path) } catch (_: Exception) {
+                    return pluginPackageError("plugin.package_tree_changed",
+                        "package file disappeared during verification", source: root, field: relativePath)
+                }
+                if (!after.isRegular() || after.isSymbolicLink() || after.size != info.size ||
+                    after.canExecute() != info.canExecute()) {
+                    return pluginPackageError("plugin.package_tree_changed",
+                        "package file metadata changed during verification", source: root,
+                        field: relativePath)
+                }
+                pluginAppendTreeDigestEntry(payload, relativePath, info.canExecute(), info.size, fileDigest)
+        }
+    }
+    // A member added or removed after the walk would otherwise be invisible to
+    // this digest. Re-walk and require the identical path set before framing.
+    let rewalked = PluginTreeDigestState()
+    try {
+        pluginCollectTreePaths(Path(root), "", rewalked, 0, metadataAccounting: metadataAccounting)
+    } catch (error: Exception) {
+        return pluginPackageError("plugin.package_tree_unreadable", error.message, source: root)
+    }
+    match (rewalked.error) {
+        case Some(error) => return PluginPackageResult.Err(error)
+        case None => ()
+    }
+    sort(rewalked.paths)
+    if (rewalked.paths.size != state.paths.size) {
+        return pluginPackageError("plugin.package_tree_changed",
+            "runtime layer package member set changed during verification", source: root)
+    }
+    for (index in 0..state.paths.size) {
+        if (rewalked.paths[index] != state.paths[index]) {
+            return pluginPackageError("plugin.package_tree_changed",
+                "runtime layer package member set changed during verification",
+                source: root, field: state.paths[index])
+        }
+    }
+    PluginPackageResult.Ok(PluginPackageTreeDigest("sha256:" + modelPolicySha256Text(payload.toString()),
+        Some(layer)))
+}
+
+func pluginPackageTreeDigest(root: String,
+    metadataAccounting: ?PluginPackageMetadataAccounting,
+    digestReuse: ?PluginRegistryStartupDigestReuse): PluginPackageResult<PluginPackageTreeDigest> {
     let state = PluginTreeDigestState()
     try {
         pluginCollectTreePaths(Path(root), "", state, 0, metadataAccounting: metadataAccounting)
@@ -1127,9 +1408,42 @@ func pluginContentDigest(root: String,
         case None => ()
     }
     sort(state.paths)
+    if (exists(Path(root).join(PLUGIN_RUNTIME_LAYER_MARKER))) {
+        return pluginPackageLayerDigest(root, state, metadataAccounting, digestReuse)
+    }
+    match (digestReuse) {
+        case Some(reuse) =>
+            if (reuse.checksIdentity(root)) {
+                match (pluginPackageTreeIdentityFingerprint(root, state.paths, metadataAccounting)) {
+                    case Some(identity) =>
+                        match (reuse.cachedDigest(root, identity)) {
+                            case Some(value) => return PluginPackageResult.Ok(PluginPackageTreeDigest(value, None))
+                            case None => ()
+                        }
+                    case None => reuse.invalidate(root)
+                }
+            }
+        case None => ()
+    }
+    var identityPayload: ?StringBuilder = None<StringBuilder>
+    match (digestReuse) {
+        case Some(reuse) =>
+            if (reuse.capturesDigest()) {
+                identityPayload = Some(pluginPackageDigestIdentityPayload(state.paths, metadataAccounting))
+            }
+        case None => ()
+    }
     if (state.largestBytes >= 1048576 && state.totalBytes - state.largestBytes >= 1048576) {
         match (metadataAccounting) {
-            case Some(value) => return pluginParallelContentDigest(root, state.paths, state.largestPath, value)
+            case Some(value) =>
+                match (pluginParallelContentDigest(
+                    root, state.paths, state.largestPath, value, identityPayload: identityPayload
+                )) {
+                    case PluginPackageResult.Ok(digest) =>
+                        pluginPackageRememberDigest(root, digest, identityPayload, digestReuse, metadataAccounting)
+                        return PluginPackageResult.Ok(PluginPackageTreeDigest(digest, None))
+                    case PluginPackageResult.Err(error) => return PluginPackageResult.Err(error)
+                }
             case None => ()
         }
     }
@@ -1154,8 +1468,6 @@ func pluginContentDigest(root: String,
             return pluginPackageError("plugin.package_tree_limit", "package contents exceed the 256 MiB digest limit", source: root, field: relativePath)
         }
         verifiedBytes += info.size
-        // Preserve the exact v2 tree format, but do not allocate each native
-        // library or run the small canonical-value SHA implementation over it.
         let fileDigest = try { pluginPackageFileDigest(path, info.size, root, digestScratch) } catch (_: Exception) {
             return pluginPackageError("plugin.package_tree_changed",
                 "package file changed or could not be read within its recorded size", source: root, field: relativePath)
@@ -1166,15 +1478,22 @@ func pluginContentDigest(root: String,
         if (!after.isRegular() || after.isSymbolicLink() || after.size != info.size || after.canExecute() != info.canExecute()) {
             return pluginPackageError("plugin.package_tree_changed", "package file metadata changed during verification", source: root, field: relativePath)
         }
+        match (identityPayload) {
+            case Some(identity) => pluginAppendTreeDigestEntry(identity, relativePath, info.canExecute(), info.size, "")
+            case None => ()
+        }
         pluginAppendTreeDigestEntry(payload, relativePath, info.canExecute(), info.size, fileDigest)
     }
-    PluginPackageResult.Ok("sha256:" + modelPolicySha256Text(payload.toString()))
+    let digest = "sha256:" + modelPolicySha256Text(payload.toString())
+    pluginPackageRememberDigest(root, digest, identityPayload, digestReuse, metadataAccounting)
+    PluginPackageResult.Ok(PluginPackageTreeDigest(digest, None))
 }
 
-
-// The caller supplies the size from its bounded file inspection. Contents are
-// still re-read on every inspection; this is neither a cache nor an mtime trust
-// shortcut. The canonical tree digest and installed lock format stay v2.
+// This reader hashes current bytes whenever normal inspection reaches it.
+// The Registry-only constructor-load to first startup-fence bridge may reuse a
+// prior digest after checking path/type/size/executable identity; that bounded
+// gap does not detect same-identity byte changes. Execution-pin checks do not
+// use the reuse path. The canonical tree digest and installed lock format stay v2.
 func pluginPackageFileDigest(path: Path, expectedSize: Int64, root: String, scratch: Array<Byte>): String {
     if (expectedSize < 0 || expectedSize > 268435456) {
         throw IllegalArgumentException("package file size exceeds digest bounds")
@@ -1203,12 +1522,25 @@ func pluginPackageFileDigest(path: Path, expectedSize: Int64, root: String, scra
 }
 
 // Reject symlink traversal even when a directory changed after the tree walk.
-// These are path/metadata checks, not an atomic inode snapshot: every caller
-// must still compare the resulting digest with its mounted content binding.
+// This is path/metadata validation, not an atomic inode snapshot. The scoped
+// Registry startup reuse compares these facts but can miss same-size, same-mode
+// byte changes; execution-pin verification continues to read current bytes.
+foreign func axyndra_check_link_free_path(path: CString): Int32
+
 func pluginPackageDigestPath(path: Path, root: String): Unit {
     let authored = path.normalize().toString()
-    if (root == "/" || canonicalize(Path(root)).toString() != root ||
-        FileInfo(root).isSymbolicLink() || !authored.startsWith(root + "/") ||
+    if (!root.startsWith("/") || root == "/" || !authored.startsWith(root + "/") || authored.contains("\u{0000}")) {
+        throw IllegalArgumentException("package path changed or escaped its root")
+    }
+    if (authored == path.toString()) {
+        let checked = unsafe {
+            let name = LibC.mallocCString(authored)
+            try { axyndra_check_link_free_path(name) } finally { LibC.free(name) }
+        }
+        if (checked > 0) { return }
+        if (checked < 0) { throw IllegalArgumentException("package path changed or traverses a symbolic link") }
+    }
+    if (canonicalize(Path(root)).toString() != root || FileInfo(root).isSymbolicLink() ||
         canonicalize(path).toString() != authored) {
         throw IllegalArgumentException("package path changed or escaped its root")
     }

@@ -5,10 +5,26 @@ import agent_extension_runtime.{reserveNativeControlMetadata, nativeControlMetad
 import std.unittest.*
 import std.unittest.testmacro.*
 
-// These two controls exercise the exact production DATA holder with the real
+// These controls exercise the exact production DATA holder with the real
 // Native bank. They do not replace an actual process/Future/Registry test.
 @Test
 class HostRegistryMountData159Tests {
+    @TestCase
+    func frozenRuntimeCopiesStayChargedUntilTheHostRetires(): Unit {
+        let root = reserveNativeControlMetadata(65536)
+        try {
+            let baseline = root.retainedCustodyUsage113()[0]
+            let data = hostRetainRegistryMountData159(root.deriveRetainedLease())
+            let mount = root.retainedCustodyUsage113()[0]
+            data.reserveCopiedRuntimeBytes(4096)
+            data.reserveCopiedRuntimeBytes(16384)
+            data.returnedLaunch159()
+            @Expect(root.retainedCustodyUsage113()[0], mount + 2 * (4096 + 16384))
+            data.retiredDispatch159()
+            @Expect(root.retainedCustodyUsage113()[0], baseline)
+        } finally { root.close() }
+    }
+
     @TestCase
     func launchReturnAloneKeepsDispatchShareAndTheOriginalPhysicalFloor159(): Unit {
         let before = nativeControlMetadataUsage113()

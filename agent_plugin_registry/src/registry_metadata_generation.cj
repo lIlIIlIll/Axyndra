@@ -64,6 +64,10 @@ class PluginRegistryMetadataGeneration {
         } catch (error: Exception) { closeLocked(); throw error }
     }
 
+    func openLaunchInspection(): PluginRegistryStateMemory {
+        PluginRegistryStateMemory(openScratch103())
+    }
+
     func openDataPayment78(): PluginRegistryMetadataPayment {
         lock.lock()
         try {

@@ -86,6 +86,20 @@ class PluginPackageStreamDigestTests {
                 try { let _ = pluginPackageFileDigest(path, size, root, scratch) } catch (_: Exception) { rejected = true }
                 @Expect(rejected)
             }
+            let hard = Path(root).join("hard")
+            HardLink.create(hard, to: path)
+            @Expect(pluginPackageFileDigest(hard, 3, root, scratch), modelPolicySha256([0u8, 255u8, 1u8]))
+            let directory = Path(root).join("data")
+            Directory.create(directory)
+            File.writeTo(directory.join("item"), [1u8])
+            let alias = Path(root).join("data-link")
+            SymbolicLink.create(alias, to: directory)
+            for (claimedRoot in [root, alias.toString()]) {
+                var rejected = false
+                try { let _ = pluginPackageFileDigest(alias.join("item"), 1, claimedRoot, scratch) }
+                catch (_: IllegalArgumentException) { rejected = true }
+                @Expect(rejected)
+            }
             SymbolicLink.create(Path(root).join("link"), to: path)
             var escaped = false
             try { let _ = pluginPackageFileDigest(Path(root).join("link"), 3, root, scratch) } catch (_: Exception) { escaped = true }

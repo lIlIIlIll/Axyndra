@@ -7,8 +7,10 @@
     "agent_plugin_registry/src/registry_digest_work_test.cj",
     "agent_plugin_registry/src/registry_execution_pin_test.cj",
     "agent_plugin_registry/src/registry_metadata_generation_test.cj",
+    "agent_plugin_registry/src/registry_runtime_layer_test.cj",
     "agent_plugin_registry/src/registry_startup_transaction_test.cj",
     "agent_plugin_registry/src/registry_state_custody_test.cj",
+    "agent_plugin_registry/src/registry_static_error_categories78_test.cj",
     "agent_plugin_registry/src/registry_test.cj",
     "agent_plugin_registry/src/registry_writer_test.cj"
   ],
@@ -353,6 +355,7 @@
     "agent_extension_runtime/src/ordinary_tool_payload_test.cj",
     "agent_extension_runtime/src/plugin_content_provider_test.cj",
     "agent_extension_runtime/src/plugin_dependencies_test.cj",
+    "agent_extension_runtime/src/plugin_package_runtime_layer_test.cj",
     "agent_extension_runtime/src/plugin_package_stream_digest_test.cj",
     "agent_extension_runtime/src/plugin_package_test.cj",
     "agent_extension_runtime/src/policy_provider_test.cj",

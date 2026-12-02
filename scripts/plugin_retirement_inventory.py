@@ -40,7 +40,7 @@ TEST_SUFFIXES = ('_test.cj', '_test.py')
 
 def source_files():
     for path in ROOT.rglob('*.cj'):
-        if any(part in SKIP_DIRS for part in path.parts):
+        if any(part in SKIP_DIRS for part in path.relative_to(ROOT).parts):
             continue
         yield path
 
@@ -86,7 +86,7 @@ def external_refs(path, names):
 def build_report():
     rows = []
     for path in sorted(ROOT.rglob('*.cj')):
-        if any(part in SKIP_DIRS for part in path.parts) or not is_candidate(path):
+        if any(part in SKIP_DIRS for part in path.relative_to(ROOT).parts) or not is_candidate(path):
             continue
         names = distinctive_exported_names(path)
         refs = external_refs(path, names)

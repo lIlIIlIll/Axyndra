@@ -26,7 +26,8 @@ func pluginAppendTreeDigestEntry(payload: StringBuilder, relativePath: String,
 // One inspection owns one additional worker, never a cache or background pool.
 // Its payer remains owned by the caller until this entire helper has returned.
 func pluginParallelContentDigest(root: String, paths: ArrayList<String>, largestPath: String,
-    accounting: PluginPackageMetadataAccounting): PluginPackageResult<String> {
+    accounting: PluginPackageMetadataAccounting,
+    identityPayload!: ?StringBuilder = None): PluginPackageResult<String> {
     // This inspection owns both readers. Fund both buffers before allocating
     // either one; callers need not supply an implicit parent scratch reserve.
     let scratchBytes: Int64 = 65536
@@ -51,6 +52,10 @@ func pluginParallelContentDigest(root: String, paths: ArrayList<String>, largest
         verifiedBytes += info.size
         if (relativePath == largestPath) { selected = entries.size }
         entries.add(PluginPackageDigestWorkEntry(relativePath, info.size, info.canExecute()))
+        match (identityPayload) {
+            case Some(payload) => pluginAppendTreeDigestEntry(payload, relativePath, info.canExecute(), info.size, "")
+            case None => ()
+        }
     }
     if (selected < 0) {
         return pluginPackageError("plugin.package_tree_changed", "package file disappeared during verification", source: root)

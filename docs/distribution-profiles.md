@@ -22,6 +22,18 @@ Coding/Full package each native plugin independently, validate its content diges
 and keep existing operator settings and explicit disable choices. Bundling supplies
 no credentials, network grant, workspace permission, approval or service startup.
 
+New native packages include `axyndra.runtime-layer.json`. Each package carries
+its own executable and libraries, so you can install it without another plugin.
+Its v3 content digest binds the actual executable and each library by their
+fs-verity SHA-256 digest. The marker, manifests, licenses and other files still
+use ordinary SHA-256. Packages without a marker keep their v2 digest.
+
+On Linux filesystems with fs-verity, the installer can share verified library
+files between snapshots in the same install scope. It keeps each version's
+executable separate. Without fs-verity, the host must read the files and fund
+private immutable copies before launch. A rollback selects the retained
+package digest; it does not transfer grants to the updated or restored version.
+
 ```sh
 AXYNDRA_DISTRIBUTION=minimal scripts/package_candidate.sh
 AXYNDRA_DISTRIBUTION=coding scripts/package_candidate.sh

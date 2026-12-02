@@ -8,10 +8,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
 REPOSITORY = ROOT.parents[1]
+sys.path.insert(0, str(ROOT.parent))
+from package_runtime_layer import prepare_runtime_layer
 
 
 def digest(path):
@@ -113,6 +116,7 @@ def package(arguments):
             'bundled_licenses_sha256': {path.name: digest(path) for path in sorted((stage / 'licenses').iterdir())},
         }
         (stage / 'package-provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
+        prepare_runtime_layer(stage)
         if sum(path.stat().st_size for path in stage.rglob('*') if path.is_file()) > 268435456:
             raise ValueError('package exceeds the host package byte limit')
         if output.exists():

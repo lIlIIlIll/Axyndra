@@ -79,11 +79,20 @@ class HostRegistryProcessLauncher <: JavaScriptHostProcessLauncher {
         this.inner = inner; this.pin = pin; this.data = data
     }
     public func launch(command: ProcessCommand): JavaScriptHostResult<ManagedProcess> {
-        let held = match (pin.enter()) {
-            case PluginImportResult.Err(error) => return JavaScriptHostResult.Err(hostRegistryFenceJavaScriptError159(data, error))
-            case PluginImportResult.Ok(value) => value
+        match (pin.withLaunchFiles<JavaScriptHostResult<ManagedProcess>>(command.workingDirectory,
+            { bytes => data.reserveCopiedRuntimeBytes(bytes) }, { files =>
+            if (files.isEmpty()) { inner.launch(command) }
+            else {
+                match (inner as HostSandboxedJavaScriptHostLauncher) {
+                    case Some(sandbox) => sandbox.launchVerified(command, files)
+                    case None => JavaScriptHostResult.Err(JavaScriptHostError(
+                        "plugin.runtime_layer_sandbox_required", "launcher cannot bind verified runtime files"))
+                }
+            }
+        })) {
+            case PluginImportResult.Ok(result) => result
+            case PluginImportResult.Err(error) => JavaScriptHostResult.Err(hostRegistryFenceJavaScriptError159(data, error))
         }
-        try { inner.launch(command) } finally { held.close() }
     }
 }
 

@@ -315,6 +315,64 @@ class DistributionExistingNativeRecordTests {
     }
 
     @TestCase
+    func freshStartupActivatesEveryParallelRecord(): Unit {
+        let root = pluginContractTemp("distribution-parallel-startup")
+        let bundle = root + "/bundle"
+        try {
+            let firstSource = nativePluginTestSource(bundle + "/first", command: "echo", tool: true)
+            let firstPath = firstSource + "/axyndra.plugin.json"
+            let firstManifest = parseUnifiedJson(String.fromUtf8(File.readFrom(firstPath)))
+            firstManifest.put("id", textValue("native-command-fixture-first"))
+            File.writeTo(firstPath, stringifyUnifiedJson(firstManifest).toArray())
+            let firstDescriptor = match (inspectPluginPackage(firstSource)) {
+                case PluginPackageResult.Ok(value) => value
+                case PluginPackageResult.Err(error) => throw IllegalStateException(error.code)
+            }
+            let secondSource = nativePluginTestSource(bundle + "/second", command: "echo", tool: true)
+            let secondPath = secondSource + "/axyndra.plugin.json"
+            let secondManifest = parseUnifiedJson(String.fromUtf8(File.readFrom(secondPath)))
+            secondManifest.put("id", textValue("native-command-fixture-second"))
+            File.writeTo(secondPath, stringifyUnifiedJson(secondManifest).toArray())
+            let secondDescriptor = match (inspectPluginPackage(secondSource)) {
+                case PluginPackageResult.Ok(value) => value
+                case PluginPackageResult.Err(error) => throw IllegalStateException(error.code)
+            }
+            File.writeTo(bundle + "/distribution.json", stringifyUnifiedJson(objectValue([
+                ValueField("schema", textValue("axyndra.distribution/v1")),
+                ValueField("id", textValue("native-parallel-startup")),
+                ValueField("plugins", listValue([
+                    objectValue([
+                        ValueField("path", textValue("first/source")),
+                        ValueField("namespace", textValue(firstDescriptor.namespace)),
+                        ValueField("version", textValue(firstDescriptor.version)),
+                        ValueField("package_digest", textValue(firstDescriptor.contentDigest)),
+                        ValueField("enabled", boolValue(true))]),
+                    objectValue([
+                        ValueField("path", textValue("second/source")),
+                        ValueField("namespace", textValue(secondDescriptor.namespace)),
+                        ValueField("version", textValue(secondDescriptor.version)),
+                        ValueField("package_digest", textValue(secondDescriptor.contentDigest)),
+                        ValueField("enabled", boolValue(true))])])),
+                ValueField("context", nullValue())])).toArray())
+            let product = lifecycleTestRequire(openProduct(config: ProductConfig(
+                workspaceRoot: root + "/workspace", settingsRoot: root + "/settings",
+                stateRoot: root + "/state", fixture: true, asyncEnabled: false,
+                approvalMode: ApprovalMode.Yolo, distributionRoot: bundle)))
+            try {
+                let records = productRegistryRecords83(product.pluginSnapshots())
+                @Assert(records.size, 2)
+                for (record in records) { @Assert(record.enabled) }
+                let firstResult = lifecycleTestRequire(product.invokeLocalTool(SessionId("fresh-parallel-distribution"),
+                    "plugin." + firstDescriptor.namespace + ".echo", objectValue([])))
+                @Expect(firstResult.output.field("calls").getOrThrow().asNumberText(), "1")
+                let secondResult = lifecycleTestRequire(product.invokeLocalTool(SessionId("fresh-parallel-distribution"),
+                    "plugin." + secondDescriptor.namespace + ".echo", objectValue([])))
+                @Expect(secondResult.output.field("calls").getOrThrow().asNumberText(), "1")
+            } finally { product.close().value().getOrThrow() }
+        } finally { remove(root, recursive: true) }
+    }
+
+    @TestCase
     func reapplyingInstalledDefaultsDoesNotAccumulateRegistryCustody(): Unit {
         let root = pluginContractTemp("distribution-returned-defaults")
         try {

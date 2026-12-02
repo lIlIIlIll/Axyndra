@@ -18,9 +18,24 @@ class HostRegistryMountData159 {
     private var launchReturned = false
     private var dispatchRetired = false
     private var opaqueFailure = false
+    private var copiedRuntimeBytes: Int64 = 0
     var nextRetained159: ?HostRegistryMountData159 = None
 
     init(payment: LogicalJsonOwnerReservation) { this.payment = Some(payment) }
+
+    // Only unsealed files need a frozen copy and bubblewrap's private data
+    // mount. Reserve both before copying, on the owner that spans spawn,
+    // handshake and dispatch retirement, not on transient inspection scratch.
+    func reserveCopiedRuntimeBytes(bytes: Int64): Unit {
+        synchronized(lock) {
+            if (bytes < 0 || bytes > 268435456 - copiedRuntimeBytes || launchReturned || payment.isNone()) {
+                throw LogicalJsonPayloadError("runtime copy exceeds the active package bound")
+            }
+            let next = copiedRuntimeBytes + bytes
+            payment.getOrThrow().ensureRetainedPeak(16384 + 2 * next)
+            copiedRuntimeBytes = next
+        }
+    }
 
     func deriveError159(invoice: Int64): LogicalJsonOwnerReservation {
         lock.lock()

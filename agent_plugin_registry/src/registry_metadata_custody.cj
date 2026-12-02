@@ -167,6 +167,9 @@ class PluginRegistryStateMemory <: PluginPackagePrivateDocumentAccounting78 {
         payment = custody.openPayment()
         try { payment.ensureRetainedPeak(retained) } catch (error: Exception) { payment.close(); throw error }
     }
+    // The execution pin may outlive its Registry. Its generation has already
+    // paid this same 4 MiB inspection floor on a child of its own allocation.
+    init(prepaidLaunchScratch: PluginRegistryMetadataPayment) { payment = prepaidLaunchScratch }
     func charge(bytes: Int64): Unit {
         if (closed || bytes < 0 || bytes > 134217728 - retained) {
             throw LogicalJsonPayloadError("registry state metadata exceeds its retained owner")

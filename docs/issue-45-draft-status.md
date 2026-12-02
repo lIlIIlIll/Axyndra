@@ -5629,3 +5629,236 @@ The no-bwrap run exited 1 without a signal and returned `distribution.invalid`. 
 
 This closes only the error-classification gap. E2469–E2470 remain open: the 5 s request and 750 ms cold-start limits still fail, and cross-stage package-verification reuse remains unauthorized.
 
+### E2480 — Scoped digest reuse implemented; release acceptance remains incomplete
+
+The approved digest reuse is implemented only across the Registry constructor load and its immediate first startup-fence reload. Reuse requires matching sorted paths, regular non-symlink file types, sizes, and executable modes; a same-size/mode byte change in that gap can go undetected. Later inspection and execution pinning hash current bytes. Approval and its limitation are recorded at `docs/implementation/plan-execution-reliability.md:8834-8841`.
+
+The focused `agent_plugin_registry` suite was recorded as 57 passed, 0 skipped/errors/failures. Its exact invocation was not recovered, so this result is not a command-auditable release gate. Toolchain: CJC `1.3.0-alpha.20261104001050`, CJPM `1.3.0-alpha.09`, SDK SHA-256 `3128c819ee9f580ff065c457ef1d38b4be2a08ae0f8da6fbf596d9d315f04a5a`, STDX SHA-256 `823b20e95a8d3a24bfdf913947b859337446b370e15d4aca868a22b40bfa7fa8`. Baseline/candidate app source hashes: `096afd1cebfab02d29135dea24f17dc159ba4386cb89ddf3310b295d006bfc0d` / `59ddd1afffad50662e74d3c79c8848b8638e3bbd871584ed5f9bfa6f4fa69e99`; packaged binary hashes: `29eea5748803c673df16a518e3ef4916c10635df176447c4497e3e259a0414c1` / `54f614f6b231a0ad555be508db46616ab7714ae9b3b4327613092f56d19da741`.
+
+The fixed 20-sample performance checker passed both arms at the unchanged P95 750 ms and RSS 256 MiB budgets only with `--fixture` and empty state homes. It does not exercise the nine installed package digests; the populated-registry startup hotspot remains unverified. Baseline/candidate P95 microseconds: extension cold start 67,358/67,308; first call 1,804/1,549; steady IPC 1,242/1,270; cancellation 129,002/127,397; plugins-disabled CLI 301,091/297,031; declarative inspect 334,196/331,187. RSS bytes: 35,921,920/35,893,248.
+
+The original Provider checker retains its fixed 5 s request timeout. Baseline timed out on its first model request with zero HTTP POSTs. Candidate failed during Provider package setup (`owner.peer_disconnected`) before reaching a model request. The gate did not pass.
+
+An untraced candidate `plugin inspect` core shows SIGSEGV in GC traversal (`GCTib::ForEachBitmapWord` / `WCollector::TraceHeap`) while the main Cangjie thread hashed package content during first-distribution import (`PluginRegistry.importLocalLocked` / `installFirstDistribution`). A separate baseline core also shows a GC traversal SIGSEGV. This identifies the observed failure location, not its root cause or a causal link to digest reuse. GC remains shelved and unchanged.
+
+**Status:** no full release acceptance. The seeded populated-registry performance gate and the original 5 s Provider request gate remain incomplete; default distribution setup currently encounters the GC failure. Keep both acceptance tasks open. Evidence logs and core summaries remain private and are not committed.
+
+
+### E2481 — Digest-mode comparison and final fixture-gate results
+
+Temporary constructor and digest-threshold diagnostics were restored to the committed implementation in `0ea73f1`. After restoration, `../scripts/pinned_cangjie cjpm test` from `agent_plugin_registry/` passed 57 tests. There were no skipped tests, errors, or failures. The registry lock file was unchanged.
+
+The same fresh-home `plugin inspect <model-providers> --json` reproducer was run against two temporary Coding packages with the same nine default-enabled plugins and refreshed package provenance. Both builds disabled `PluginRegistryStartupDigestReuse`. Each package tree met the original 1 MiB largest-file and remainder thresholds. The serial build made the parallel-digest condition unreachable and bypassed `pluginParallelContentDigest`. The parallel build retained the original 1 MiB trigger. Serial source SHA-256: `c5d71eda71dbeea92b843b6bc451923e1e7d05bfb697977a5e79a85ac7f3f0ed`. Serial package SHA-256: `cb3059fe74aa0c59bdfd24d53aa2054b0fcd69f4a596aa3898819f8308a9f8ff`. Parallel source SHA-256: `77b475a6d43e5a75b50f52c5f6ab7927c42e919ad4faba86fb75ace57c0b32bc`. Parallel package SHA-256: `0e6bb3557e6c4d30078b4e2e42abe720702bc8d181cceb91abbd6bef8701a1d3`. Both exited 1 with `owner.peer_disconnected`. The broker child exited `-11` and was reaped, with no remaining children. The serial run took 3.165 s and the parallel run took 2.367 s. The previously recorded cache-enabled candidate also fails this startup path. The serial arm reproduced the crash with `pluginParallelContentDigest` bypassed, so parallel digest computation is not necessary for this crash. This comparison does not test `PluginRegistryStartupDigestReuse`: the first-distribution import path (`importLocalLocked` → `pluginMaterializeLocalSnapshot` → `inspectPluginPackage`) does not consult that cache. No conclusion about cache reuse follows. The prior cores locate SIGSEGV in GC traversal during first-distribution import. That location does not establish root cause. GC remains shelved and unchanged.
+
+Both diagnostic builds used `scripts/pinned_cangjie cjpm build -m agent_app -o agent_app` from the repository root, with cache reuse disabled and the pinned SDK. The serial build passed in 1,153.70 s with 41 warnings. The parallel build passed in 1,144.77 s with 41 warnings. An earlier parallel-on build timed out at 900 s and produced no artifact. The inspections used `env -i` with fresh short `HOME` and `TMPDIR`, `PATH=/usr/bin:/bin`, the same short `XDG_RUNTIME_DIR`, and `ulimit -c 0`.
+
+The current-source official fixture checker, `support_tests/plugin_performance_baseline/check.py`, passed both packaged arms with `PLUGIN_PERFORMANCE_BASELINE_READY` and seven records per arm. Each CLI profile used 20 samples. The checker ran with `AXYNDRA_SDK_ROOT` set to the pinned SDK, fresh empty `HOME` and `TMPDIR` directories, and `--fixture` commands.
+
+Baseline package path: `<task-evidence-root>/baseline/package-final/bin/axyndra`. Its source binary SHA-256 was `096afd1cebfab02d29135dea24f17dc159ba4386cb89ddf3310b295d006bfc0d`. Its packaged executable SHA-256 was `29eea5748803c673df16a518e3ef4916c10635df176447c4497e3e259a0414c1`. Current package path: `<task-evidence-root>/current-candidate/bin/axyndra`. Its source binary SHA-256 was `12f676f59db8eb6985260d33a1daa92591a7a6f6b2fe0aaaa60c6b3c24d91fb1`. Its packaged executable SHA-256 was `e415ff35357ad2105ebdd2938d3675c3e9fdd27e58c81909f5b0fd71500414e7`. The earlier `candidate/package-final/bin/axyndra` artifact, with packaged executable SHA-256 `54f614f6b231a0ad555be508db46616ab7714ae9b3b4327613092f56d19da741`, was not used in this run.
+
+The first checker invocation omitted `AXYNDRA_SDK_ROOT` and stopped before measurement. The rerun supplied the pinned SDK. P95 results:
+
+| Metric | Baseline P95 | Current P95 | Limit |
+| --- | ---: | ---: | ---: |
+| Extension cold start (µs) | 100,082 | 64,411 | 250,000 |
+| Extension first call (µs) | 787 | 928 | 75,000 |
+| Extension steady IPC (µs) | 282 | 295 | 20,000 |
+| Extension host RSS (bytes) | 22,695,936 | 22,654,976 | 134,217,728 |
+| Extension cancellation (µs) | 127,429 | 127,680 | 250,000 |
+| Plugins-disabled CLI latency (µs) | 315,852 | 302,489 | 750,000 |
+| Plugins-disabled CLI RSS (bytes) | 55,128,064 | 55,173,120 | 268,435,456 |
+| Declarative inspect CLI latency (µs) | 333,796 | 325,455 | 750,000 |
+| Declarative inspect CLI RSS (bytes) | 55,218,176 | 55,128,064 | 268,435,456 |
+
+These fixture results do not exercise default-distribution import or the nine installed package digests. The populated-registry candidate measurement and original 5 s Provider request gate remain incomplete. The candidate still disconnects during package setup before a model request. The baseline times out before its first POST. Release acceptance remains incomplete. Private evidence is retained in task-local logs and is not committed.
+
+### E2482 — Product test compilation timed out before case execution
+
+The official focused command was `python3 scripts/product_unit_gate.py --package agent_product --case-prefix DistributionExistingNativeRecordTests.freshStartupInstallsDefaultAndReopenPreservesOperatorDisable --output-dir <task-cache>/product-unit-first-assembly`. The first inventory preflight identified the omitted `agent_plugin_registry/src/registry_static_error_categories78_test.cj` test. That inventory entry was added, and `tracked_artifact_gate.py` passed with 3,000 tracked paths. `docs_gate.py` passed with 72 Markdown files and 39 packages.
+The selected case's `nativeDistributionTestBundle` creates one native plugin record, so it would not exercise transaction sharing across multiple parallel records even if it ran.
+The new `freshStartupActivatesEveryParallelRecord` case constructs two uniquely named native records, asserts both are enabled, and invokes both tools. It has not been compiled or run; the 900 s timeout predates this test. It does not replace validation against the full default distribution.
+
+On the rerun, dependency preparation passed for `agent_runtime`, `tool_runtime`, `agent_store`, `agent_core`, and `agent_host_runtime`. The fixed `agent_product` preparation command, `cjpm test --incremental --no-run -m agent_product`, timed out at 900 s with exit code 124. The gate stopped before executing the requested case and awarded zero unit-test credit. The watcher reaped all owned processes, with no remaining children. The summary and compiler logs are retained under `<task-cache>/product-unit-first-assembly`.
+
+The exact release build did not start because `check_sdk.sh` rejected the canonical active daily compiler version `1.3.0-alpha.20261126001016`; the repository requires `1.3.0-alpha.20261104001050`. The separate development command `scripts/pinned_cangjie cjpm build -m agent_app -o agent_app` passed with the active daily SDK and produced `target/release/bin/agent_app` (SHA-256 `46cada8cc12ca6a9e19278caf6aa9d45844d356e0e2143e24861e32e7a498e30`). This is build evidence only, not a release-qualified artifact. No timeout was increased. GC remains shelved, and no external provider call was made.
+
+### E2483 — Architecture gate blocked by vendored CjTUI provenance
+
+`bash scripts/architecture_gate.sh` passed the tracked-artifact gate, documentation gate, 15 architecture tests, plugin-boundary ratchet, workspace dependency graph, and dependency-pin gate. It then failed in `check_cjtui_contract.py`: `vendor/cj_tui/PROVENANCE.json` expects 81 vendored files, while the current tree contains 96 under the checker's exclusions. The expected and observed manifest SHA-256 values are `2d43a4580f81b7de712629c6f4d7f9be57f6527283c129a8bafba0906af6a601` and `656caa8aa8cbddde9aaa8dceeb16b19163955227e922e33ecc03c05fe293a998`.
+
+This change does not modify `vendor/cj_tui`. I left the vendored sources and provenance untouched. The architecture gate and final release acceptance remain incomplete.
+
+### E2484 — generated CjTUI Core outputs explained the manifest mismatch
+
+The 15 extra files were all under `vendor/cj_tui/packages/core/target/` (CjPM caches, logs, compiler outputs, and test-runner files); their mtimes are 2026-09-21, before this run. Excluding that generated directory yields exactly 81 files and the existing provenance manifest SHA-256 `2d43a4580f81b7de712629c6f4d7f9be57f6527283c129a8bafba0906af6a601`. No vendored file or provenance record was changed or removed.
+
+`scripts/check_cjtui_contract.py` now excludes `packages/core/target/` as generated output. Its direct run passed with the existing API digest. The final architecture gate passed after the retirement inventory path fix in E2486.
+
+### E2485 — The daily candidate still exits before the Provider request
+
+The exact SDK gate rejected the active daily compiler `1.3.0-alpha.20261126001016`; the repository requires `1.3.0-alpha.20261104001050`. A search of the installed SDK tree found no complete candidate that passes the exact compiler and package-manager checks.
+
+The development app build passed with the active daily SDK. Its executable SHA-256 is `46cada8cc12ca6a9e19278caf6aa9d45844d356e0e2143e24861e32e7a498e30`. `scripts/package_candidate.sh` passed with that executable and its matching native root. The package executable SHA-256 is `673b25f79556279216079ca0f2dd19fea09449f847b9ab0016f40fd43c031aaf`; its native library SHA-256 is `8284c6468adb25a76d940e630cf510a4766c48504625e3b14320931afce7a1c9`. This daily-SDK package is not release-qualified.
+
+The official Provider checker kept its fixed 5 s request timeout. With a short, disk-backed `TMPDIR`, it failed during `plugin inspect <model-providers> --json` with `owner.peer_disconnected`, before any model request. Longer temporary paths hit the process-broker socket path limit. A symlink alias failed the no-follow input check, so it was not used.
+
+A direct fresh-home `plugin inspect` through `run_host_case` reproduced exit code 1 with the same error. It did not time out. The watcher observed two processes and reaped the full tree, with no surviving, unknown, or unreaped process. One adopted child exited with status `-11` and `core_dumped=true`; the current core was not inspected. A read-only analysis copy of the retained SQLite files passed `PRAGMA quick_check`. The `runs`, `operations`, `operation_receipts`, and `model_attempts` tables had zero rows. Hashes of the original database, WAL, and SHM files remained unchanged. No canonical model attempt or provider request occurred. Provider fixtures used loopback endpoints and dummy credentials; no external provider call occurred.
+
+The child failure's component and root cause remain unknown. GC remains shelved. The Provider request gate and exact-SDK release build remain incomplete.
+
+### E2486 — The architecture gate passes from this worktree
+
+The first full rerun passed the CjTUI contract, then failed because `plugin_retirement_inventory.py` compared `SKIP_DIRS` with absolute path components. This worktree's `.omp` parent caused both source scans to skip every Cangjie file. The script now compares paths relative to `ROOT` in both scans.
+
+`python3 scripts/plugin_retirement_inventory.py --check` passed with 22 candidates: 20 live, 2 test-only, and 0 dead. The final `bash scripts/architecture_gate.sh` passed. It checked 3,000 tracked paths, 72 Markdown files, 15 architecture tests, 61 plugin packages, 39 workspace packages, the CjTUI API digest, 10 reusable library boundaries, SDK compatibility, and package inventory. No vendored source or provenance file changed.
+
+### E2487 — The parallel-startup test gate timed out during dependency preparation
+
+After adding `DistributionExistingNativeRecordTests.freshStartupActivatesEveryParallelRecord`, I ran `python3 scripts/product_unit_gate.py --package agent_product --case-prefix DistributionExistingNativeRecordTests.freshStartupActivatesEveryParallelRecord --output-dir <task-cache>/product-unit-parallel-startup`. The outer command deadline expired at 960 seconds during dependency preparation. `dependency-preparation.json` records passes for `agent_runtime`, `tool_runtime`, and `agent_store`; the separate `agent_core` process receipt and log record exit 0, `timed_out=false`, complete process cleanup, and `cjpm test success`. No `agent_product` build or test-case result was recorded. The new test remains uncompiled and unexecuted.
+
+### E2488 — Clean-environment Provider comparison remains red
+
+I reran `python3 support_tests/provider_profiles_blackbox/check.py` against the recorded baseline and daily candidate packages. Both runs used `env -i`, a short disk-backed `TMPDIR`, fresh `HOME` and `XDG_RUNTIME_DIR`, and disabled core dumps. Clearing inherited `AXYNDRA_*` overrides was necessary: `provider_operator.install_provider` otherwise honors `AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE` instead of each binary's bundled package.
+
+The baseline run used `<task-evidence-root>/baseline/package-final/bin/axyndra` (binary SHA-256 `29eea5748803c673df16a518e3ef4916c10635df176447c4497e3e259a0414c1`) and its bundled `share/axyndra/plugins/model-providers` package (digest `sha256:d0ae8d82946ebfa5fa8533d3140bdd04e051b27ed9dd556a811331308ab3475d`). Installation and grant setup succeeded; the fixed 5 s `invoke` timed out before the fixture observed successful model output. This run did not record an HTTP POST count.
+
+The daily candidate run used `<task-evidence-root>/coding-provider-gate-daily-sdk/bin/axyndra` (binary SHA-256 `673b25f79556279216079ca0f2dd19fea09449f847b9ab0016f40fd43c031aaf`) and its bundled provider package (digest `sha256:fdde049923691f160bc8903732a016a73ae8c1519336d1238b7e124ea6b348d6`). It failed during `plugin inspect` with `owner.peer_disconnected`, before the model request. Both fixture runs reported zero surviving children after cleanup. The baseline and candidate used different toolchain builds; neither result is final release acceptance.
+
+A direct clean-environment `run_host_case` of the same candidate `plugin inspect` observed two processes and an adopted child wait status of `exit_code=-11`, `core_dumped=true`. It did not time out; no unknown processes or survivors remained, and process-tree reaping and custody closure were confirmed. The command set `ulimit -c 0`; no core was inspected. This confirms a child signal, not its component or root cause; GC remains shelved.
+
+### E2489 — The warmed-cache Product gate still did not reach the case
+
+The second `python3 scripts/product_unit_gate.py --package agent_product --case-prefix DistributionExistingNativeRecordTests.freshStartupActivatesEveryParallelRecord --output-dir <task-cache>/product-unit-parallel-startup-cache-retry` run expired at the outer 960 s deadline. Its `dependency-preparation.json` records passes for `agent_runtime`, `tool_runtime`, `agent_store`, and `agent_core`; the `agent_core` receipt records `cjpm test success` with complete process cleanup. A separate `agent_host_runtime` receipt later recorded exit code 0, no timeout, and complete process cleanup (720.32 s); it is not in the top-level preparation summary. No `agent_product` build or isolated case result was recorded; the new case remains uncompiled and unexecuted.
+
+Separately, `python3 support_tests/native_plugin_fixture/check.py` passed and built the native tool fixture required by the isolated case. This fixture result is not unit-test credit.
+
+### E2490 — The staged Product test build timed out before execution
+
+After staged dependency preparation, I ran `scripts/pinned_cangjie cjpm test --incremental --no-run -m agent_product` with the original 900-second process-watcher limit. I moved the previous `agent_product$test.cjo` aside before the build. The watcher timed out after 900 seconds; wall time was 901.48 seconds. The preparation receipt records `status=FAIL`, `unit_test_credit=0`, `physical_leader_returned=false`, and `watcher_timed_out=true`. It also records `missing_or_malformed_actual_worker_receipt`. Parent cleanup found no surviving, unreaped, or unknown processes.
+
+The build log ends with `409 warnings generated, 409 warnings printed` and has no completion line. A search found no `error:` or `fatal error:` compiler diagnostic. The new parallel-startup case remains uncompiled and unexecuted. Evidence: `<task-cache>/product-unit-parallel-startup-staged/agent_product-preparation.json` and `agent_product.dependency-build.log`.
+
+### E2491 — GDB did not capture the sandboxed child signal
+
+I traced the daily candidate's `plugin inspect` under `run_host_case` and GDB with a short task path, a clean environment, and core dumps disabled. GDB followed the worker through `timeout`, `bwrap`, and `prlimit`, then warned that the target and debugger were in different PID namespaces. It captured no SIGSEGV or backtrace. The invocation returned exit code 1 after 5.74 seconds with two surviving owned processes; watcher cleanup reaped both, with no remaining, unreaped, or unknown processes.
+
+The fresh plugin lock contains nine enabled bundled-package records. That proves registry state, not successful activation. The child signal's component and cause remain unknown; GC stays shelved. Evidence: `<task-cache>/g.qWledp/owner-peer-gdb-inspect.log`, its process receipt, and `app/plugins/lock.jsonl`.
+
+### E2492 — The worker faults in GC root tracing during first-distribution startup
+
+A fresh `run_host_case` traced the daily candidate's `plugin inspect` with `strace -ff -ttt -s 160 -e trace=process,signal`, a clean environment, and a 30-second watcher. It reproduced `owner.peer_disconnected`. The `__process-broker-worker` exited with signal 11; the watcher reaped the process tree with no survivors or unknown processes.
+
+The captured core places the faulting thread (`gc-main-thread`) in `MapleRuntime::CheckAndPush`, during GC root traversal. GDB shows `rax=1` at `movzbl 0x8(%rax),%ecx`; `strace` records the original `SEGV_MAPERR` at address `0x9`. The caller thread was in `canonicalizePath` inside `pluginPackageDigestWorkRead` and `pluginParallelContentDigest`, reached through `inspectPluginPackage` and `PluginRegistry.installFirstDistribution` during `openProductAssembly`.
+
+The core identifies the faulting instruction and call path. It does not show why the runtime dereferenced address `0x9`. The root cause remains unknown. GC work stays shelved, so I made no Product or runtime code change. The daily-SDK candidate remains unqualified, and the Provider request did not occur. Evidence: `<task-cache>/s.nnPjM4/owner-peer-strace-inspect.log`, its process receipt, `trace.*`, and `worker.core` (41M).
+
+### E2493 — The supplied SDK bundle does not match the pinned toolchain
+
+I checked the supplied SDK bundle with `AXYNDRA_REQUIRE_EXACT_TOOLCHAIN=1 scripts/check_sdk.sh`. The gate rejected its CJC version `1.3.0-alpha.20261201001009`; `scripts/ci_toolchain.env` pins CJC `1.3.0-alpha.20261104001050`. A direct `cjpm --version` probe reported `1.3.0-alpha.12`; the same file pins CJPM `1.3.0-alpha.09`. No build or test ran against this bundle.
+
+The release pin remains unchanged. Qualification still needs one complete SDK bundle with both pinned executables. Evidence: the exact-toolchain check, the direct `cjpm --version` output, and `scripts/ci_toolchain.env`.
+
+### E2494 — Current host and Coding package built with the release pin
+
+The build worktree's HEAD was `8f244b868dfd`. The official Linux x86-64 SDK and STDX archives matched the baseline SHA-256 values in E2480. `AXYNDRA_REQUIRE_EXACT_TOOLCHAIN=1 scripts/check_sdk.sh` passed with CJC `1.3.0-alpha.20261104001050` and CJPM `1.3.0-alpha.09`. The supplied bundle in E2493 was not used; neither repository pin changed.
+
+An initial filtered `cjpm test --dry-run` rejected an existing `yjson_support.cjo` built with the November 26 compiler and ran no test. With a fresh target directory, `scripts/pinned_cangjie cjpm build -m agent_app -o agent_app --target-dir <host-target>` then succeeded in 1,098 s. Its executable SHA-256 was `2001a2b020f532b2b00ed1291fd88debbbd242ffac7c352a3d7739099bfd5f26`. `scripts/package_candidate.sh` took that executable and its matched native input, built the nine Coding plugins, and exited 0 in 465 s. Packaged executable SHA-256: `48130fa9591f433e57ee3ffd63ec7e9d843bd2698d3c8e999f72801b1e0f10dd`. Evidence: `<pinned-evidence>/toolchain-host.json`, `host-build.log`, `package.log`, and `candidate.identity.json`.
+
+The worktree was not frozen at build entry. After the host build, during packaging, status showed eleven modified `cjpm.lock` files: the workspace root, `agent_plugin_registry`, `agent_product`, and eight plugin packages listed in `toolchain-host.json`. No pre-build snapshot records which lockfile bytes the compiler consumed. Package provenance reports `explicit_source_input=true` and `proves_actual_build=false`: it binds the input executable to the packaged executable, not the source tree to a clean commit. The following results apply to the identified binaries.
+
+### E2495 — Neither release package reached the five-second model call
+
+Both arms used the unchanged `support_tests/provider_profiles_blackbox/check.py`, fresh operator directories, cleared inherited package overrides, and each package's own Provider. An initial nested temporary path exceeded the broker's 100-byte limit; it provided no Provider evidence. Letting the checker create its unique directories directly under the disk-backed cache kept the socket path at or below 99 bytes. No symlink, larger timeout, or external endpoint was used.
+
+| Release arm | Packaged executable (SHA-256 prefix) | First failing operation | Children at worker exit / after cleanup |
+| --- | --- | --- | --- |
+| Baseline | `29eea5748803` | `plugin inspect` timed out at the fixture's 20 s setup deadline | 1 / 0 |
+| Current | `48130fa9591f` | `plugin inspect` returned `owner.peer_disconnected` | 0 / 0 |
+
+Both checkers exited 1 before their first `invoke`. The 5 s deadline therefore did not expire in this comparison; neither arm produced a model reply. These runs recorded no HTTP count or current signal trace. The disconnect alone does not establish the cause. Evidence: `<pinned-evidence>/{baseline,candidate}.identity.json` and `{baseline,candidate}.pinned-profiles.log`. GC remains shelved.
+
+### E2496 — Two Native tools work; fresh Coding registry publication differs
+
+With each release host and the same two independently named Native fixture packages, both `tools invoke` commands returned `runtime=native, calls=1`. Each operator started without a lock file. After each invocation its lock contained exactly both enabled namespaces and their expected content digests. All four CLI processes exited 0 with clean custody and a reaped process tree. These are separate CLI invocations against a two-package distribution, not a run of `DistributionExistingNativeRecordTests.freshStartupActivatesEveryParallelRecord` or proof that nine plugins started.
+
+A fresh `plugin list --json` against each unmodified Coding distribution exited 1 with `owner.peer_disconnected`. Neither timed out; both process trees were reaped. On the baseline, all nine enabled records had already been published and every installed tree matched its package digest. Twenty subsequent baseline `plugin list --json` samples gave a latency P95 of 8,845,142 µs (limit 750,000) and a CLI RSS P95 of 55,357,440 bytes (limit 268,435,456). On the candidate, no `plugins/lock.jsonl` existed after that first command. No candidate timing or percentile was taken from the empty operator. Evidence: `<pinned-evidence>/{baseline,candidate}.populated.log`, `candidate.two-native.log`, and the per-invocation watcher receipts.
+
+For each fresh Coding `plugin list` above, the retained watcher receipt has an `adopted_wait_statuses` entry with `exit_code=-11` (SIGSEGV) and `core_dumped=true`. No core was examined for either run. These statuses belong to the separate list probes, not to the Provider checker; they do not identify the faulting component.
+
+### E2497 — The candidate disconnects even with nine verified installed packages
+
+To separate registry loading from first installation, I built the actual `agent_minimal` target with the E2494 toolchain and packaged it with the Minimal profile (executable SHA-256 `26cc55023697eb79084b36b1988b97fd148a29e8836ad74741b579df05f83e28`). In a new operator directory for each arm, its public `plugin install <package> user` and `plugin enable <namespace> user` commands installed all nine packages from that arm's Coding distribution. No lock rows or package digests were written by the fixture. Before starting Coding, all nine installed trees hashed to the digests in their own distribution manifest and all nine records were enabled.
+
+| Unmodified Coding host | First `plugin list --json` | Completed timing samples | Latency P95 (µs; limit 750,000) | CLI RSS P95 (bytes; limit 268,435,456) |
+| --- | --- | ---: | ---: | ---: |
+| Baseline | Exit 0; returned all nine expected digests | 20 | 6,431,956 | 55,025,664 |
+| Candidate | Exit 1; `owner.peer_disconnected` | 0 | Not measured | Not measured |
+
+The candidate's first list did not time out. Its receipt records an adopted child at `exit_code=-11`, with no survivors or unknown process observations after cleanup. Both first-list process trees were reaped. A missing lock or missing package bytes therefore do not explain this failure; the receipt does not identify the faulting instruction. The baseline exceeded the latency ceiling, and the candidate has no valid percentile. This installed-state comparison does not replace the failed fresh-install Provider gate. Evidence: `<pinned-evidence>/{baseline,candidate}.seeded.log` and the corresponding operator `seed.receipt.json` files.
+
+As a read-only control, the packaged `agent_minimal` later opened that same candidate operator and workspace with `--settings-root <operator> --workspace-root <workspace> plugin list`. It exited 0 with clean process custody, returned all nine expected user namespaces, enabled flags, and digests, and left the lock file byte-identical. `minimalPlugins` constructs `PluginRegistry`, calls `list()`, then closes the registry. This proves that the standalone registry path can read these records. It does not identify which step fails in Coding's broker-backed startup. Evidence: `<pinned-evidence>/candidate.minimal-list.status.json`.
+
+### E2498 — Exact-toolchain Product gate stopped before case enumeration
+
+`python3 scripts/product_unit_gate.py --package agent_product --case-prefix DistributionExistingNativeRecordTests.freshStartupActivatesEveryParallelRecord --output-dir <pinned-evidence>/unit-evidence` used the E2494 SDK, a fresh canonical test target, and the original 900 s limit per compilation stage. There was no 960 s outer cutoff. The gate exited 1 after 2,034 s. `agent_runtime`, `tool_runtime`, `agent_store`, and `agent_core` finished dependency preparation; none of those stages executes tests.
+
+At `agent_host_runtime`, the parent recorded `watcher_timed_out=true`, `physical_leader_returned=false`, and `missing_or_malformed_actual_worker_receipt`. Parent cleanup found no remaining, unreaped, or unknown processes. The log ended with 87 warnings and no compiler error or success line. The target contained `agent_host_runtime.cjo` but not the Host archive or unit executable. `agent_product` never started: no case was enumerated or run, and the gate awarded no unit-test credit. Evidence: `<pinned-evidence>/unit-evidence/{summary.json,dependency-preparation.json,agent_host_runtime.dependency-build.log}`.
+
+### E2499 — Staged preparation reached Product but produced no unit executable
+
+The E2498 target retained all 14 direct Host dependency archives from the fixed SDK. After hashing those inputs, I ran the original `cjpm test --incremental --no-run` preparation command for `agent_host_runtime`, then `agent_product`, with the same 900 s process bound. Host completed in 846.05 s with clean custody. Its fresh unit executable SHA-256 was `a27a65806eb7a257fbe17712f674ea4961f2f1e5656b62360927569735f6747b`; no Host test ran.
+
+Product preparation exited 124 after 900.51 s. The actual worker recorded `timed_out=true`, unlike the missing worker receipt in E2498. Three surviving processes needed cleanup; the watcher reaped the tree. `libagent_product.a` existed about 300 s before the cutoff, and `agent_product$test.cjo` existed about 216 s before it. No `agent_product` unit executable or compiler error was recorded. Neither the archive nor the interface constitutes a test result. Evidence: `<pinned-evidence>/test-role-continuation/{verified-test-role-inputs.json,agent_host_runtime.json,agent_product.json,agent_product.log}`.
+
+### E2500 — Both tools passed in the same Product instance
+
+With all 26 Product test-profile archives present (Product plus its direct dependencies), the gate's preservation helper moved the incomplete E2499 test interface aside. `scripts/pinned_cangjie cjpm test --incremental --no-run -m agent_product` then built a fresh unit executable in 724.41 s, within the original 900 s limit, with clean process custody. Its SHA-256 was `6e48d4245cd53090a15609daf479c596b5685c6c199edfed052e31c4ba9a14c1`, unchanged after case execution. The selected test source matched the blob in `8f244b868dfd`; E2494's worktree qualification still applies to the overall build.
+
+`run_isolated_agent_product` from `scripts/product_unit_gate.py` enumerated 1,111 cases with `--dry-run`. It selected only `DistributionExistingNativeRecordTests.freshStartupActivatesEveryParallelRecord` and ran it with the original `--parallel 1 --timeout-each=60s` and 90 s process limit. The unit runner reported **1 passed, 1,110 skipped by filter, 0 failed, 0 errors**. This case opened one Product instance against a fresh two-plugin distribution, found both records enabled, and invoked each separately named Native tool on that same instance; each returned `calls=1`. Unlike E2496's CLI runs, this exercises the shared startup lifetime. It does not qualify the nine-plugin Coding package, the 5 s Provider request, or the other 1,110 cases. The earlier top-level gate attempt remains recorded as failed in E2498.
+
+Evidence: `<pinned-evidence>/product-compiled-deps-case/{build.json,test-profile-inputs.json,case.json,agent_product.case.log}`.
+
+### E2501 — The top-level focused gate did not execute a case
+
+I reran the E2498 top-level command on the staged target, with a fresh output directory. `agent_runtime`, `tool_runtime`, `agent_store`, `agent_core`, and `agent_host_runtime` completed preparation. Before rebuilding Product, the gate preserved the E2500 passing unit executable; its recorded SHA-256 matches E2500 exactly. The Product preparation worker then timed out at 900.25 s (exit 124), leaving three processes for the watcher to clean up. No processes remained and no compiler error was recorded. The top-level command exited 1 after 2,661 s without enumerating or running a case. All 118 tracked lockfile digests matched their values at the start of this check; that observation is not a snapshot of the earlier host build.
+
+E2500 is a pass for the selected case on its identified executable. This top-level invocation is a failure during fresh preparation, not a failed assertion or a second case result. Evidence: `<pinned-evidence>/final-scoped-gates/official-unit/{summary.json,dependency-preparation.json,agent_product.dependency-build.log}`.
+
+### E2502 — Both pinned packages passed the empty-state fixture budgets
+
+The first benchmark build failed before measurement when the `yjson` fetch ended early. The fixed SDK then built the benchmark from the verified local checkout at the lock's revision `54b4965dee0f0b96710cbc678ec5ec9a126b055c`. After the top-level Product job ended, I ran the unmodified `support_tests/plugin_performance_baseline/check.py` sequentially against the E2495 binaries. Each arm started with empty operator state and the same compiler cache inputs, without provider overrides. Both exited 0 and emitted `PLUGIN_PERFORMANCE_BASELINE_READY records=7`. Five records per arm came from the extension benchmark; the following two were measured on the packaged CLI, with 20 samples per profile.
+
+| Fixture CLI profile | Baseline P95 (µs) | Candidate P95 (µs) | Baseline CLI RSS P95 (bytes) | Candidate CLI RSS P95 (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| Plugins disabled | 302,283 | 294,370 | 58,388,480 | 56,569,856 |
+| Declarative inspection | 329,218 | 303,326 | 58,163,200 | 56,926,208 |
+
+The limits remain 750,000 µs and 268,435,456 bytes. These `--fixture` profiles neither load the nine enabled packages from E2497 nor call the local Provider. The populated-registry and five-second request gates remain unqualified; GC remains shelved. Evidence: `<pinned-evidence>/final-scoped-gates/{baseline,candidate}.pinned-fixture.{jsonl,log,status.json}`.
+
+### E2503 — Nine registrations are readable with fewer plugins enabled
+
+The E2494 Coding executable was unchanged. In a new task-owned operator, the Minimal CLI installed all nine packages from that distribution. The installed trees matched all nine manifest digests. The public `plugin enable` and `plugin disable` commands changed the selection; no registry rows were hand-written. Each successful Coding `plugin list --json` returned all nine expected namespace/digest pairs with exactly the enabled set shown below. The durable lock records explicit disables; Coding's list output exposes only `enabled`.
+
+| Enabled set | Coding `plugin list --json` | Local Provider profile worker |
+| --- | --- | --- |
+| None | Exit 0; nine disabled | Not run |
+| `axyndra:model-providers` | Exit 0; one enabled | Setup succeeded. The first `--print` exited with `context.provider_missing`; no reply. |
+| `axyndra:model-providers` and `axyndra:skills` | Exit 0; two enabled | Setup succeeded. The first `--print` timed out at 5 s; the second profile was not invoked. |
+
+Skills is the content provider selected by the packaged `coding-context.json`, not an extra grant. In the two-plugin run, the retained SQLite store passed `quick_check` on an analysis copy. A single Run joined to a committed `host.context.read` with a completed Receipt and to one Model Attempt: dispatch claimed, then cancelled, with no Provider terminal timestamp and no model decision. That claim is not evidence of HTTP arrival. The worker exited 1; the watcher reaped the tree, including children with signal exits. No child was left running.
+
+E2497 remains the all-nine-enabled result: the same Coding executable disconnected and an adopted child exited on SIGSEGV. These controls show that Coding can list the same nine installed packages with fewer enabled. They do not establish which enabled set triggers a crash or which component faulted. Evidence: `<activation-control>/disabled-state.json`, `provider-only.status.json`, `provider-skills.status.json`, `provider-skills.store-projection.json`, and the corresponding `log/*.log.process.json` receipts.
+
+### E2504 — The local server received the first POST 4.915 s into the five-second call
+
+To distinguish dispatch from network arrival, a diagnostic ran the same two-plugin selection with a fresh session store. It timed entry and return around the original fixture's `invoke` and `do_POST`. The CLI arguments, grants, handler body, reply assertions and five-second timeout were unchanged. The clock starts at entry to `invoke`, not at process creation.
+
+| First profile event | Elapsed from `invoke` entry |
+| --- | ---: |
+| Local server entered `do_POST` | 4,915.207 ms |
+| Handler returned after checking the request and flushing the SSE reply | 4,915.788 ms |
+| CLI timeout observed | 5,003.412 ms |
+
+The server returned about 84 ms before the nominal deadline; the CLI had produced zero stdout and stderr bytes at timeout. The first reply assertion did not pass and the second profile was never invoked. This locates the first request on this run; it does not attribute the pre-POST time to hashing or establish that the client consumed the response. The prior run's raw SQLite files were retained unchanged. Evidence: `<activation-control>/http-boundary.json`, `http-boundary.status.json`, `log/http-boundary.log.process.json`, and `skills-provider-db.hashes.json`.
+
+**Release status: incomplete.** The unmodified fresh default-profile checker still fails at `plugin inspect` (E2495); it must return both `profile-one-ok` and `profile-two-ok` under its original per-call 5 s deadline. The populated default registry still needs 20 successful candidate samples at P95 ≤750,000 µs and CLI RSS P95 ≤268,435,456 bytes. Neither reduced-plugin run qualifies. Investigating E2497 at the runtime/GC boundary requires explicit authorization to reopen crash diagnosis for this pinned candidate. The older GC stack does not establish this artifact's root cause. Diagnostic authorization would not expand digest reuse, permit a collector change, or change either release gate.

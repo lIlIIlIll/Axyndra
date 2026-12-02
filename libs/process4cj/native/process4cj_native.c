@@ -30,6 +30,15 @@
 #include <sys/syscall.h>
 #include <sys/random.h>
 
+/* Runtime-layer object store: sealing, verified publication, inspection and
+ * removal. The single translation unit includes this header exactly once. */
+#include "layer_store.h"
+
+/* Runtime-layer measurement: fs-verity kernel measure for sealed members and
+ * a local 4096-byte Merkle/descriptor recomputation for unsealed ones. Also
+ * owns the read-only launch descriptor retention used by the extension runtime. */
+#include "layer_measure.h"
+
 extern char **environ;
 
 static void p4_close_if_open(int fd) {
@@ -2310,6 +2319,18 @@ static int p4_read_view_open(const char *path) {
 #else
     return -ENOTSUP;
 #endif
+}
+
+/* Check the entire physical path in a single kernel walk. The caller
+ * validates package membership separately and still hashes the file bytes. */
+int32_t axyndra_check_link_free_path(const char *path) {
+    int fd = p4_read_view_open(path);
+    if (fd >= 0) {
+        close(fd);
+        return 1;
+    }
+    /* A kernel or sandbox without openat2 uses the existing component walk. */
+    return fd == -ENOSYS || fd == -ENOTSUP || fd == -EPERM ? 0 : -1;
 }
 
 static int p4_read_view_witness(const struct stat *st, char *buffer, int64_t capacity) {

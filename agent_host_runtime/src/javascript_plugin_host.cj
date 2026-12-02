@@ -2052,6 +2052,11 @@ public class HostSandboxedJavaScriptHostLauncher <: JavaScriptHostProcessLaunche
     public func launch(
         command: process.ProcessCommand
     ): JavaScriptHostResult<process.ManagedProcess> {
+        launchVerified(command, [])
+    }
+
+    func launchVerified(command: process.ProcessCommand,
+        files: Array<PluginPackageLaunchFile>): JavaScriptHostResult<process.ManagedProcess> {
         let sandbox = try {
             WorkspaceSandbox(WorkspaceSandboxPolicy(
                 command.workingDirectory,
@@ -2086,11 +2091,12 @@ public class HostSandboxedJavaScriptHostLauncher <: JavaScriptHostProcessLaunche
         try {
             JavaScriptHostResult.Ok(process.startProcess(process.ProcessCommand(
                 plan.sandboxExecutable,
-                arguments: plan.sandboxArguments,
+                arguments: hostVerifiedRuntimeMounts(plan, files),
                 workingDirectory: plan.workingDirectory,
                 environment: HashMap<String, String>(),
                 maxOutputBytes: command.maxOutputBytes,
-                terminateProcessTree: true
+                terminateProcessTree: true,
+                passedFileDescriptors: files.map { file => file.descriptor }
             )))
         } catch (error: Exception) {
             JavaScriptHostResult.Err(JavaScriptHostError(
@@ -2098,6 +2104,48 @@ public class HostSandboxedJavaScriptHostLauncher <: JavaScriptHostProcessLaunche
             ))
         }
     }
+}
+
+// This plan is exclusively the package-root, read-only sandbox above. Hide
+// the original lib directory: replacing a name or adding a library after
+// verification must not change what the dynamic loader can find there.
+private func hostVerifiedRuntimeMounts(plan: SandboxLaunchPlan,
+    files: Array<PluginPackageLaunchFile>): Array<String> {
+    if (files.isEmpty()) { return plan.sandboxArguments }
+    let root = plan.workingDirectory
+    let arguments = ArrayList<String>()
+    var index: Int64 = 0
+    // The sandbox builder emits only fixed switches and absolute mount paths
+    // before --chdir. Insert after its workspace mount, never in payload argv.
+    while (index < plan.sandboxArguments.size && plan.sandboxArguments[index] != "--chdir") {
+        arguments.add(plan.sandboxArguments[index]); index++
+    }
+    if (index + 1 >= plan.sandboxArguments.size || plan.sandboxArguments[index + 1] != root) {
+        throw IllegalStateException("package sandbox has no matching working directory")
+    }
+    let lib = root + "/lib"
+    arguments.add("--tmpfs"); arguments.add(lib)
+    var executableBound = false
+    for (file in files) {
+        let destination = root + "/" + file.relativePath
+        if (!file.relativePath.startsWith("lib/")) {
+            if (destination != plan.resolvedExecutable || !file.executable || executableBound) {
+                throw IllegalArgumentException("verified file is not the selected plugin executable")
+            }
+            executableBound = true
+        }
+        if (file.copied) {
+            arguments.add("--perms"); arguments.add(if (file.executable) { "0555" } else { "0444" })
+            arguments.add("--ro-bind-data")
+        } else {
+            arguments.add("--ro-bind-fd")
+        }
+        arguments.add(file.descriptor.toString()); arguments.add(destination)
+    }
+    if (!executableBound) { throw IllegalArgumentException("runtime layer did not bind the selected executable") }
+    arguments.add("--remount-ro"); arguments.add(lib)
+    arguments.add(all: plan.sandboxArguments[index..])
+    arguments.toArray()
 }
 
 public func hostJavaScriptHostResourceLimits(maxOutputBytes: Int64): SandboxResourceLimits {

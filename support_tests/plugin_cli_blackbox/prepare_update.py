@@ -56,6 +56,11 @@ def main():
                     ignore=shutil.ignore_patterns("target", ".git", "__pycache__", "*.pyc"))
     shutil.copytree(args.repo / "libs/yjson_support", args.work_root / "libs/yjson_support",
                     ignore=shutil.ignore_patterns("target", ".git", "__pycache__", "*.pyc"))
+    # The copied packager imports its runtime-layer helper from the adjacent
+    # plugins directory; a relocated source tree must carry it explicitly
+    # instead of reaching back into the repository scripts.
+    shutil.copy2(args.repo / "plugins/package_runtime_layer.py",
+                 args.work_root / "plugins/package_runtime_layer.py")
     for name in ("LICENSE", "NOTICE"):
         if (args.repo / name).is_file():
             shutil.copy2(args.repo / name, args.work_root / name)

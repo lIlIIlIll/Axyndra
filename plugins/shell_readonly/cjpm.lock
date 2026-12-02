@@ -5,8 +5,3 @@ version = "0.1.0"
 source = "git+https://github.com/lIlIIlIll/yjson.git?tag=0.1.0#54b4965dee0f0b96710cbc678ec5ec9a126b055c"
 output-type = "static"
 dependencies = []
-
-[requires."yjson_macros"]
-version = "0.1.0"
-source = "git+https://github.com/lIlIIlIll/yjson_macros.git#fec0adce41f73d037d876cbac7a28aee8108bb5c"
-dependencies = []

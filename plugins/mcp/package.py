@@ -8,10 +8,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
 REPOSITORY = ROOT.parents[1]
+sys.path.insert(0, str(ROOT.parent))
+from package_runtime_layer import (RUNTIME_LAYER_MARKER, package_tree_files,
+                                   prepare_runtime_layer, runtime_layer_members)
 
 
 def digest(path):
@@ -111,6 +115,8 @@ def verify_clone_source(source):
     if not re.fullmatch(r'[0-9a-f]{64}', provenance.get('source_binary_sha256', '')):
         raise ValueError('clone source has no valid compiled-source digest')
     expected = {'axyndra.plugin.json', 'package-provenance.json', 'bin/mcp-client-plugin'}
+    if (source / RUNTIME_LAYER_MARKER).is_file():
+        expected.add(RUNTIME_LAYER_MARKER)
     plugin = source / 'bin/mcp-client-plugin'
     if digest(plugin) != provenance.get('plugin_sha256') or not os.access(plugin, os.X_OK):
         raise ValueError('clone source executable differs from its provenance')
@@ -129,6 +135,9 @@ def verify_clone_source(source):
             expected.add(directory + '/' + name)
     if {str(path.relative_to(source)) for path in files} != expected:
         raise ValueError('clone source contains undeclared or missing package files')
+    if RUNTIME_LAYER_MARKER in expected:
+        runtime_layer_members(source,
+            [str(path.relative_to(source)) for path in files])
     if provenance.get('required_system_libraries') != sorted(verify_runtime_closure(source)):
         raise ValueError('clone source system runtime inventory differs from its provenance')
     return provenance
@@ -209,6 +218,7 @@ def package(arguments):
             'bundled_licenses_sha256': {path.name: digest(path) for path in sorted((stage / 'licenses').iterdir())},
         }
         (stage / 'package-provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
+        prepare_runtime_layer(stage)
         if sum(path.stat().st_size for path in stage.rglob('*') if path.is_file()) > 268435456:
             raise ValueError('package exceeds the host package byte limit')
         if output.exists():

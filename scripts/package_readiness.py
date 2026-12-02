@@ -315,6 +315,8 @@ def stage(destination: Path) -> None:
             native_root.mkdir()
             shutil.copy2(source_root / "native" / "process4cj_native.c", native_root / "process4cj_native.c")
             shutil.copy2(source_root / "native" / "sandbox_net_bridge.c", native_root / "sandbox_net_bridge.c")
+            for header in sorted((source_root / "native").glob("*.h")):
+                shutil.copy2(header, native_root / header.name)
             compiler_value = native_tool("AXYNDRA_NATIVE_CC", "clang")
             archiver_value = native_tool("AXYNDRA_NATIVE_AR", "llvm-ar")
             compiler = Path(compiler_value) if compiler_value else Path()

@@ -56,8 +56,9 @@ def verify_vendored_provenance(contract: dict[str, object]) -> None:
         if path == provenance_path:
             continue
         relative = path.relative_to(CJ_TUI_ROOT).as_posix()
-        # Only the native build output and fixture's generated lock are omitted.
+        # Build outputs and the fixture's generated lock are omitted.
         if (relative.startswith("packages/core/native/target/") or
+                relative.startswith("packages/core/target/") or
                 relative == "packages/core/tests/terminal_signal/cjpm.lock"):
             continue
         payload = path.read_bytes()

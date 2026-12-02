@@ -81,6 +81,18 @@ public func pluginScopeRoot(settingsRoot: String, workspaceRoot: String, scope: 
     }
 }
 
+// Physical identity of one install scope. Both the snapshot root and the
+// runtime-layer store derive their layout from this single value, never from a
+// lexical path fragment.
+func pluginScopeStorageIdentity(workspaceRoot: String): String {
+    let identity = try {
+        canonicalize(Path(workspaceRoot)).toString()
+    } catch (_: Exception) {
+        workspaceRoot
+    }
+    modelPolicySha256Text(identity)
+}
+
 public func pluginSnapshotPackageRoot(
     settingsRoot: String,
     workspaceRoot: String,
@@ -90,12 +102,7 @@ public func pluginSnapshotPackageRoot(
     match (scope) {
         case PluginInstallScope.User => root + "/user"
         case PluginInstallScope.Workspace =>
-            let identity = try {
-                canonicalize(Path(workspaceRoot)).toString()
-            } catch (_: Exception) {
-                workspaceRoot
-            }
-            root + "/workspaces/" + modelPolicySha256Text(identity)
+            root + "/workspaces/" + pluginScopeStorageIdentity(workspaceRoot)
     }
 }
 
@@ -202,6 +209,16 @@ public open class PluginRegistry {
     // This lookup pointer never authorizes a pin. Actual current state also
     // explicitly retains its generation until records/history are replaced.
     private var executionMetadata: ?PluginRegistryMetadataGeneration = None
+    private var startupDigestReuse: ?PluginRegistryStartupDigestReuse = None
+
+    private func retireStartupDigestReuse(): Unit {
+        let reuse = startupDigestReuse
+        startupDigestReuse = None
+        match (reuse) {
+            case Some(value) => value.close()
+            case None => ()
+        }
+    }
 
     public init(settingsRoot: String, workspaceRoot: String) {
         this.settingsRoot = settingsRoot
@@ -209,8 +226,17 @@ public open class PluginRegistry {
         let custody = PluginRegistryMetadataCustody(); this.metadataCustody = custody
         let memory = try { PluginRegistryStateMemory(custody) }
             catch (error: Exception) { custody.close(); throw error }
-        let initial = try { pluginLoadRegistryInitialState(settingsRoot, workspaceRoot, memory: Some(memory)) }
-            catch (error: Exception) { memory.close(); custody.close(); throw error }
+        let reuse = PluginRegistryStartupDigestReuse()
+        let initial = try {
+            let loaded = pluginLoadRegistryInitialState(
+                settingsRoot, workspaceRoot, memory: Some(memory), startupDigestReuse: Some(reuse))
+            if (loaded.loadErrors.isEmpty()) { reuse.finishCapture() }
+            loaded
+        } catch (error: Exception) {
+            reuse.close(); memory.close(); custody.close(); throw error
+        }
+        if (initial.loadErrors.isEmpty()) { startupDigestReuse = Some(reuse) }
+        else { reuse.close() }
         this.records = initial.records
         this.history = initial.history
         this.loadErrors = initial.loadErrors
@@ -345,6 +371,7 @@ public open class PluginRegistry {
         registryLock.lock()
         try {
             if (closed) { return }; closed = true
+            retireStartupDigestReuse()
             let _ = contextSourceRevision.fetchAdd(1)
             records.clear(); history.clear(); loadErrors.clear(); executionMetadata = None
             for (list in ownedLists) { list.close() }; ownedLists.clear()
@@ -364,14 +391,21 @@ public open class PluginRegistry {
     }
 
     public func beginStartupTransaction(): PluginRegistryResult<PluginRegistryStartupTransaction> {
+        var digestReuse: ?PluginRegistryStartupDigestReuse = None
         registryLock.lock()
         try {
             requireOpenLocked()
+            digestReuse = startupDigestReuse
+            startupDigestReuse = None
+            match (digestReuse) {
+                case Some(value) => value.beginReuse()
+                case None => ()
+            }
             let memory = PluginRegistryStateMemory(metadataCustody)
             try {
                 memory.charge(8192)
                 let phase = PluginRegistryStartupOwnedPhase()
-                try { beginStartupOwnedFrame(memory, phase) }
+                try { beginStartupOwnedFrame(memory, phase, digestReuse) }
                 finally {
                     // The complete loader frame returned. A published startup
                     // transaction has its own full typed-state payment.
@@ -389,11 +423,17 @@ public open class PluginRegistry {
         } catch (_: Exception) {
             ownValueResult78(pluginImportError<PluginRegistryStartupTransaction>(
                 "plugin.registry_execution_stale", "startup installed state cannot be captured"))
-        } finally { registryLock.unlock() }
+        } finally {
+            match (digestReuse) {
+                case Some(value) => value.close()
+                case None => ()
+            }
+            registryLock.unlock()
+        }
     }
 
     private func beginStartupOwnedFrame(memory: PluginRegistryStateMemory,
-        phase: PluginRegistryStartupOwnedPhase): PluginRegistryResult<PluginRegistryStartupTransaction> {
+        phase: PluginRegistryStartupOwnedPhase, digestReuse: ?PluginRegistryStartupDigestReuse): PluginRegistryResult<PluginRegistryStartupTransaction> {
         let held = PluginRegistryWriterFence(settingsRoot, workspaceRoot, shared: true)
         try {
             held.validate(); pluginRequireRegistryPublicationComplete(settingsRoot, workspaceRoot)
@@ -413,13 +453,15 @@ public open class PluginRegistry {
             let admission = shared.reserveFence()
             try {
                 shared.validateAdmission103()
-                let initial = pluginLoadRegistryInitialState(settingsRoot, workspaceRoot, memory: Some(memory))
+                let initial = pluginLoadRegistryInitialState(
+                    settingsRoot, workspaceRoot, memory: Some(memory), startupDigestReuse: digestReuse)
                 if (!initial.loadErrors.isEmpty()) {
                     let error = initial.loadErrors[0]
                     return ownValueResult78(pluginImportError<PluginRegistryStartupTransaction>(error.code, error.message))
                 }
-                // Bind the complete fresh load to unchanged physical metadata,
-                // including same-byte rewrites, workspace grants and ABA.
+                // Bind lock/state admission to unchanged registry metadata,
+                // grants and ABA. Only this constructor-to-first-startup reload
+                // may reuse package digests; pin checks below hash current bytes.
                 shared.validateAdmission103(); held.validate()
                 let invoice = pluginRegistryRetainedStateInvoice103(initial.records, initial.history, initial.loadErrors)
                 if (initial.records.size > (134217728 - 8192) / 128) {
@@ -466,6 +508,7 @@ public open class PluginRegistry {
     private func captureInstalledLocked78(requested: ?RawProductPluginRecord, namespace: String, requestedScope: ?PluginInstallScope,
         startupState!: ?PluginRegistryStartupState = None): PluginRegistryResult<PluginRegistryExecutionPin> {
         requireOpenLocked()
+        if (startupState.isNone()) { retireStartupDigestReuse() }
             // One REAL original-custody phase, prepaid before fence paths,
             // generation construction, parser callbacks or source copying.
             let loading = try { metadataCustody.openPayment() }
@@ -615,7 +658,7 @@ public open class PluginRegistry {
     private func inspectCurrentPackage<T>(root: String, project: (PluginPackageDescriptor) -> T): PluginRegistryResult<T> {
         let memory = try {
             registryLock.lock()
-            try { requireOpenLocked(); PluginRegistryStateMemory(metadataCustody) }
+            try { requireOpenLocked(); retireStartupDigestReuse(); PluginRegistryStateMemory(metadataCustody) }
             finally { registryLock.unlock() }
         } catch (_: LogicalJsonPayloadError) {
             return pluginRegistryStaticFailure78("plugin.registry_metadata_capacity")
@@ -655,6 +698,7 @@ public open class PluginRegistry {
         throw IllegalStateException("registry inspection has no actual metadata payment")
     }
     private func withTransientInspection<T>(action: () -> T): T {
+        retireStartupDigestReuse()
         if (activeInspection.isSome() || writerFence.isSome()) { return action() }
         let memory = PluginRegistryStateMemory(metadataCustody); activeInspection = Some(memory)
         try { action() } finally { activeInspection = None; memory.close() }
@@ -1742,6 +1786,7 @@ public open class PluginRegistry {
     // cache/materialization/GC work, and spans all original rollback paths.
     private func withWriterFence<T, U>(action: () -> PluginImportResult<T>,
         adopt: (PluginImportResult<T>) -> PluginRegistryResult<U>): PluginRegistryResult<U> {
+        retireStartupDigestReuse()
         let fence = try { PluginRegistryWriterFence(settingsRoot, workspaceRoot) }
             catch (error: PluginRegistryWriteError) { return adopt(pluginImportError<T>(error.code, error.message)) }
             catch (error: Exception) { return adopt(pluginImportError<T>("plugin.registry_lock_failed", error.message)) }
@@ -1933,7 +1978,12 @@ func pluginMaterializeSnapshotRoot(
         try {
             staging = Directory.createTemp(packagesRoot).toString()
             copyVerifiedPluginSnapshot(sourceRoot, staging)
-            let stagedDescriptor = match (inspectPluginPackage(staging, metadataAccounting: metadataAccounting)) {
+            // Staging is the one place that needs the verified member rows:
+            // they address the sealed objects this snapshot will share. The
+            // descriptor handed back to the Registry is produced by ordinary
+            // inspection later and carries no rows.
+            let stagedDescriptor = match (inspectPluginPackageWithRuntimeLayer(staging,
+                metadataAccounting: metadataAccounting)) {
                 case PluginPackageResult.Ok(value) => value
                 case PluginPackageResult.Err(error) =>
                     try { remove(Path(staging), recursive: true) } catch (_: Exception) { () }
@@ -1947,6 +1997,20 @@ func pluginMaterializeSnapshotRoot(
                             "plugin.snapshot_changed",
                             "plugin package changed while its static snapshot was verified"
                         )
+                    }
+                case None => ()
+            }
+            // A v3 opt-in package must publish every runtime member as a
+            // sealed object before the snapshot becomes addressable. The rows
+            // come from the inspection that just measured the actual bytes.
+            match (stagedDescriptor.runtimeLayer) {
+                case Some(layer) =>
+                    match (pluginRuntimeLayerStageSnapshot(staging, settingsRoot,
+                        workspaceRoot, scope, layer, metadataAccounting)) {
+                        case PluginImportResult.Ok(_) => ()
+                        case PluginImportResult.Err(error) =>
+                            try { remove(Path(staging), recursive: true) } catch (_: Exception) { () }
+                            return PluginImportResult.Err(error)
                     }
                 case None => ()
             }
