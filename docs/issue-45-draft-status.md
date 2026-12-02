@@ -5862,3 +5862,18 @@ To distinguish dispatch from network arrival, a diagnostic ran the same two-plug
 The server returned about 84 ms before the nominal deadline; the CLI had produced zero stdout and stderr bytes at timeout. The first reply assertion did not pass and the second profile was never invoked. This locates the first request on this run; it does not attribute the pre-POST time to hashing or establish that the client consumed the response. The prior run's raw SQLite files were retained unchanged. Evidence: `<activation-control>/http-boundary.json`, `http-boundary.status.json`, `log/http-boundary.log.process.json`, and `skills-provider-db.hashes.json`.
 
 **Release status: incomplete.** The unmodified fresh default-profile checker still fails at `plugin inspect` (E2495); it must return both `profile-one-ok` and `profile-two-ok` under its original per-call 5 s deadline. The populated default registry still needs 20 successful candidate samples at P95 ≤750,000 µs and CLI RSS P95 ≤268,435,456 bytes. Neither reduced-plugin run qualifies. Investigating E2497 at the runtime/GC boundary requires explicit authorization to reopen crash diagnosis for this pinned candidate. The older GC stack does not establish this artifact's root cause. Diagnostic authorization would not expand digest reuse, permit a collector change, or change either release gate.
+
+### Populated Coding registry passes the 750 ms listing gate
+
+The Coding executable built from `9e9734922a` plus the inventory change has SHA-256 `f945296a3e117e0d124c4d6910d0811b832581d09f3a7c0be05347d087fdf710`. The independent Minimal installer installed and enabled all nine packages. The original `populated_registry_plugin_list` gate verified the installed tree digests against the Coding manifest before and after sampling.
+
+| `plugin list --json` (20 cold processes) | P50 | P95 | P95 limit |
+| --- | ---: | ---: | ---: |
+| Elapsed time (µs) | 279,040 | 376,786 | 750,000 |
+| CLI peak RSS (bytes) | 59,572,224 | 60,043,264 | 268,435,456 |
+
+In a separate process trace, listing the populated registry launched no plugin executables. `plugin doctor` launched all nine and reported no issues. On a fresh state root, the first list returned all nine enabled packages. Listing also restored a missing `workspace-tools.json` and preserved an explicit Skills disable.
+
+`support_tests/coding_distribution_blackbox/check.py` now traces both the first-use and populated lists. The test rejected the older launch-on-list Coding executable. All seven checks passed on the candidate using a short, non-symlink temporary root (`<nine-start>/retained-physical/summary.json`).
+
+This qualifies installed inventory listing, not model requests or plugin execution latency. Receipts: `<nine-start>/gate.json`, `controls.json`, and the original `populated-result.json` in the gate's operator directory. GC was unchanged.

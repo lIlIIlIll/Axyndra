@@ -22,6 +22,49 @@ public func applyProductDistributionDefaults(product: ProductRuntime, directory:
     finally { for (payment in cellPayments) { payment.close() } }
 }
 
+private func distributionManifest(root: String): Result<AgentValue> {
+    let manifest = parseUnifiedJson(distributionText(root, "distribution.json"), maxBytes: 65536, maxDepth: 16)
+    if (manifest.unifiedKind != ValueKind.Object || httpIntentText(manifest, "schema") != "axyndra.distribution/v1" ||
+        httpIntentText(manifest, "id") == "" || httpIntentText(manifest, "id").size > 64) {
+        return distributionError("distribution.manifest_invalid") }
+    for (name in ["schema", "id", "plugins", "context"] where manifest.field(name).isNone()) {
+        return distributionError("distribution.manifest_invalid") }
+    for (field in manifest.fields where !["schema", "id", "plugins", "context", "policies", "read_scopes", "workspace"].contains(field.name)) {
+        return distributionError("distribution.manifest_invalid") }
+    let entries = manifest.field("plugins").getOrThrow()
+    if (entries.unifiedKind != ValueKind.List || entries.items.size > 32) {
+        return distributionError("distribution.manifest_invalid") }
+    for (entry in entries.items) {
+        if (!httpIntentExactFields(entry, ["path", "namespace", "version", "package_digest", "enabled"]) ||
+            entry.field("enabled").getOrThrow().unifiedKind != ValueKind.Boolean) {
+            return distributionError("distribution.manifest_invalid") }
+    }
+    Result.Ok(manifest)
+}
+
+// Inventory is the installed Registry, not a projection of bundled descriptors.
+// The manifest tells us only whether anything still needs to be installed or
+// seeded. Never return an entry from it or use this observation for execution.
+func distributionInventoryPresent(product: ProductRuntime, directory: String): Result<Bool> {
+    try {
+        let root = canonicalize(Path(directory)).toString()
+        if (FileInfo(Path(directory)).isSymbolicLink() || !FileInfo(Path(root)).isDirectory()) {
+            return distributionError("distribution.root_invalid") }
+        let manifest = match (distributionManifest(root)) {
+            case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
+        for (entry in manifest.field("plugins").getOrThrow().items) {
+            if (!product.hasInstalledPlugin(namespace: Some(httpIntentText(entry, "namespace")))) { return Result.Ok(false) }
+        }
+        let settings = Path(product.settingsRoot).join("plugins")
+        let policies = manifest.field("policies") ?? objectValue([])
+        Result.Ok((manifest.field("workspace").isNone() || exists(settings.join("workspace-tools.json"))) &&
+            (manifest.field("read_scopes").isNone() || exists(settings.join("read-scopes.json"))) &&
+            (policies.fields.isEmpty() || exists(settings.join("policies.json"))) &&
+            (manifest.field("context").getOrThrow().unifiedKind == ValueKind.Null ||
+                hasInitialContextConfiguration(product.settingsRoot)))
+    } catch (_: Exception) { distributionError("distribution.invalid") }
+}
+
 private func applyDistributionDefaultsFrame(product: ProductRuntime, directory: String,
     cellPayments: ArrayList<LogicalJsonOwnerReservation>): Result<Unit> {
     let descriptors = ArrayList<OwnedPluginPackageDescriptor>()
@@ -29,27 +72,16 @@ private func applyDistributionDefaultsFrame(product: ProductRuntime, directory: 
         let root = canonicalize(Path(directory)).toString()
         if (FileInfo(Path(directory)).isSymbolicLink() || !FileInfo(Path(root)).isDirectory()) {
             return distributionError("distribution.root_invalid") }
-        let manifest = parseUnifiedJson(distributionText(root, "distribution.json"), maxBytes: 65536, maxDepth: 16)
-        if (manifest.unifiedKind != ValueKind.Object || httpIntentText(manifest, "schema") != "axyndra.distribution/v1" ||
-            httpIntentText(manifest, "id") == "" || httpIntentText(manifest, "id").size > 64) {
-            return distributionError("distribution.manifest_invalid") }
-        for (name in ["schema", "id", "plugins", "context"] where manifest.field(name).isNone()) {
-            return distributionError("distribution.manifest_invalid") }
-        for (field in manifest.fields where !["schema", "id", "plugins", "context", "policies", "read_scopes", "workspace"].contains(field.name)) {
-            return distributionError("distribution.manifest_invalid") }
+        let manifest = match (distributionManifest(root)) {
+            case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
         let readScopes = manifest.field("read_scopes")
         match (readScopes) { case Some(value) => if (!distributionReadScopesValid(value)) {
             return distributionError("distribution.read_scopes_invalid") }; case None => () }
         let entries = manifest.field("plugins").getOrThrow()
-        if (entries.unifiedKind != ValueKind.List || entries.items.size > 32) {
-            return distributionError("distribution.manifest_invalid") }
         let names = HashSet<String>()
         // Validate the complete manifest and actual packages before importing
         // any entry. Malformed defaults cannot partially install a prefix.
         for (entry in entries.items) {
-            if (!httpIntentExactFields(entry, ["path", "namespace", "version", "package_digest", "enabled"]) ||
-                entry.field("enabled").getOrThrow().unifiedKind != ValueKind.Boolean) {
-                return distributionError("distribution.manifest_invalid") }
             let descriptor = match (product.inspectPlugin(distributionMember(root, httpIntentText(entry, "path"), true))) {
                 case PluginRegistryResult.Ok(value) => value
                 case PluginRegistryResult.Err(error) => error.close(); return distributionError("distribution.package_invalid") }

@@ -5,12 +5,16 @@ No build or test-only import/config writer: --app must be the real Coding
 package produced by package_candidate.sh, including its neighboring manifest.
 The model is the existing explicit --fixture backend; the native Skills
 provider, registry, reads, policy and database are real.
+The installed inventory case uses Linux strace to distinguish reading a
+registry record from launching its native entrypoint.
 """
+import ast
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sqlite3
 import subprocess
@@ -29,6 +33,38 @@ def run(app, args, workspace, environment, log):
             raise
 
 
+def check_inventory(app, bundle, environment, evidence):
+    entries = json.loads((bundle / 'distribution.json').read_bytes())['plugins']
+    expected = {item['namespace']: item['package_digest'] for item in entries}
+    assert len(entries) == len(expected) == 9 and all(item['enabled'] is True for item in entries)
+    with tempfile.TemporaryDirectory(prefix='inv-') as name:
+        root = Path(name)
+        settings = root / 's'
+        env = {**environment, 'AXYNDRA_HOME': str(settings)}
+
+        def list_with_launches(label):
+            trace = root / f'{label}.exec'
+            output = evidence / f'{label}.json'
+            args = ['-f', '-qq', '-s', '4096', '-e', 'trace=execve', '-o', str(trace),
+                    str(app), 'plugin', 'list', '--json']
+            assert run('strace', args, root, env, output) == 0, output
+            rows = json.loads(output.read_bytes())
+            assert len(rows) == 9 and all(row['enabled'] is True for row in rows)
+            assert {row['namespace']: row['content_digest'] for row in rows} == expected
+            return [Path(ast.literal_eval(path)) for path in
+                    re.findall(r'\bexecve\(("(?:\\.|[^"\\])*")', trace.read_text())]
+
+        first = list_with_launches('inventory-first-use')
+        records = [json.loads(line) for line in (settings / 'plugins/lock.jsonl').read_text().splitlines()]
+        roots = {record['namespace']: Path(record['root']) for record in records}
+        executables = {roots[item['namespace']] / json.loads(
+            (bundle / item['path'] / 'axyndra.plugin.json').read_bytes())['entrypoint'] for item in entries}
+        assert len(executables) == 9 and executables.issubset(first), 'first-use list did not launch every default'
+        repeated = list_with_launches('inventory-populated')
+        assert app in repeated, 'missing CLI exec in populated trace'
+        assert executables.isdisjoint(repeated), 'populated list launched an installed plugin'
+
+
 def check(app, evidence):
     app = app.resolve(strict=True)
     bundle = app.parent.parent / 'share/axyndra'
@@ -38,6 +74,7 @@ def check(app, evidence):
     manifest_before = manifest.read_bytes()
     environment = os.environ.copy()
     environment.pop('LD_LIBRARY_PATH', None)
+    check_inventory(app, bundle, environment, evidence)
     with tempfile.TemporaryDirectory(prefix='axyndra-coding-') as temporary:
         root = Path(temporary)
         settings = root / 'settings'
@@ -107,7 +144,8 @@ def check(app, evidence):
     assert hashlib.sha256(app.read_bytes()).hexdigest() == package_before
     assert manifest.read_bytes() == manifest_before
     return {'status': 'PASS', 'app_sha256': package_before,
-            'checks': ['default-native-install', 'canonical-reads-before-model',
+            'checks': ['first-use-inventory-launches-defaults', 'populated-inventory-no-launch',
+                       'default-native-install', 'canonical-reads-before-model',
                        'actual-workspace-rebind', 'explicit-disable-no-legacy-fallback', 'operator-managed-opt-in']}
 
 

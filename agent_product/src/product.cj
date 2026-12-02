@@ -234,6 +234,7 @@ public class ProductRuntime {
     private let taskRuntime: ProductTaskRuntime
     private let askRuntime: AskRuntime
     private let pluginRuntime: ProductPluginRuntime
+    private let distributionRoot: String
     private let executionReadiness = ProductExecutionReadiness()
     private let nativeFrontendLock=Mutex()
     private let nativeFrontendInvocations=ArrayList<ProductNativeToolInvocation>()
@@ -322,6 +323,7 @@ public class ProductRuntime {
         vnextDatabase: SqliteDatabase,
         threadRuntimes: ThreadRuntimeRegistry,
         vnext: ProductVnextControl,
+        distributionRoot: String,
         fixtureProbe!: ?FixtureModelPort = None,
         unsafeDirectLaunchForTests!: Bool = false,
         installedModelInputOwner159!: ?HostInstalledModelPort = None
@@ -357,6 +359,7 @@ public class ProductRuntime {
         this.taskRuntime = taskRuntime
         this.askRuntime = askRuntime
         this.pluginRuntime = pluginRuntime
+        this.distributionRoot = distributionRoot
         this.compactionSummarizer = compactionSummarizer
         this.approvalReviewer = approvalReviewer
         this.vnextDatabase = vnextDatabase
@@ -373,6 +376,15 @@ public class ProductRuntime {
 
     public func ensureExecutionReady(cancellation!: ?domain.CancellationToken = None<domain.CancellationToken>): Result<Unit> {
         executionReadiness.ensure(cancellation)
+    }
+
+    public func ensurePluginInventory(): Result<Unit> {
+        if (distributionRoot == "") { return Result.Ok(()) }
+        match (distributionInventoryPresent(this, distributionRoot)) {
+            case Result.Err(error) => Result.Err(error)
+            case Result.Ok(true) => Result.Ok(())
+            case Result.Ok(false) => ensureExecutionReady()
+        }
     }
 
     func activateStartupPlugins(): Result<Unit> {
@@ -5328,6 +5340,7 @@ func openProductAssembly180(config: ProductConfig, ownerRoot180: ?ActualProcessB
             extensionSignatureVerifier: config.extensionSignatureVerifier, payloadArtifacts: Some(artifactStore),
             canonicalSummaryTimeout173: settings.compaction.summaryTimeoutMillis
         ),
+        config.distributionRoot,
         fixtureProbe: fixtureProbe,
         unsafeDirectLaunchForTests: config.unsafeDirectLaunchForTests,
             installedModelInputOwner159: match (configuredPort) {

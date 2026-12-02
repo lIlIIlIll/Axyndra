@@ -16,7 +16,10 @@ class AppProductOwnerFrontend180 <: ProductOwnerFrontend180 {
         // Commands that execute or mutate plugin state join real preparation.
         // Metadata-only controls and protocol initialization need no mount.
         if (frontend == "cli" && command != "models" && command != "config" && command != "token") {
-            match (product.ensureExecutionReady()) {
+            let args = if (command == "plugin") { ownerFrontendArguments180(request) } else { Array<String>() }
+            let readiness = if (!args.isEmpty() && args[0] == "list") { product.ensurePluginInventory() }
+                else { product.ensureExecutionReady() }
+            match (readiness) {
                 case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         }
         if (ownerFrontendText180(request, "frontend") == "tui") {
