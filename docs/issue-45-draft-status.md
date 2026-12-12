@@ -5877,3 +5877,11 @@ In a separate process trace, listing the populated registry launched no plugin e
 `support_tests/coding_distribution_blackbox/check.py` now traces both the first-use and populated lists. The test rejected the older launch-on-list Coding executable. All seven checks passed on the candidate using a short, non-symlink temporary root (`<nine-start>/retained-physical/summary.json`).
 
 This qualifies installed inventory listing, not model requests or plugin execution latency. Receipts: `<nine-start>/gate.json`, `controls.json`, and the original `populated-result.json` in the gate's operator directory. GC was unchanged.
+
+### E2505 — Sandbox prerequisites fail closed with an unregistered error code
+
+A fresh-home first-use run on the 5ea Server daily candidate wrote all nine plugin records, then returned `distribution.invalid`. A read-only diagnostic on a discarded copy traced the cause: the workspace sandbox's availability probe returned `sandbox.isolation_unsupported`, and the registry's owned-error constructor rejects any code absent from its fixed category table, so the specific sandbox refusal was replaced by `distribution.invalid`.
+
+On the Server, `/usr/bin/bwrap` is `0.6.1-1ubuntu0.3`; it rejects `--disable-userns` (`bwrap: Unknown option --disable-userns`). Ubuntu 22.04's configured repository offers only that version. The flag is added unconditionally in `libs/sandbox4cj/src/sandbox.cj:689` and the availability probe (`:499-572`) fails closed, so the current source requires a newer bubblewrap than the Server ships. A direct host probe with 0.13.1 succeeds. No flag, policy, or fail-closed behavior was changed.
+
+The fix here is limited to error reporting: `sandbox.isolation_unsupported` is added to the fixed registry category table so a caller sees the real refusal, with a public-API regression test (`PluginRegistryOwnedError(code, None)` round-trips). The Server prerequisite remains unmet; sandbox-dependent acceptance is still blocked and is not counted as passed. Local `cjpm test` for `agent_plugin_registry` passed 68/68, including both category cases. Evidence: `<sandbox-prereq>/bubblewrap-prereq.txt`.

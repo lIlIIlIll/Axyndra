@@ -175,7 +175,7 @@ persistence_runtime
 | --- | --- | --- |
 | Linux x86_64 + glibc；支持 C11/Linux headers 的 Clang | `process4cj` 运行时；所有使用本地 process backend 的产品/合同 | `packaging/public-packages.toml` 将 `process4cj` 标为 `linux-x86_64`、`glibc`；其 C shim 使用 `AXYNDRA_NATIVE_CC` 或从 `PATH` 发现的 `clang` 构建。 |
 | SQLite | `agent_store`、`agent_history`、`agent_minimal`、`agent_host_runtime`、`persistence_runtime`、`agent_product`、`agent_rpc`、`agent_app` 及相应聚合合同 | 这些成员 manifest 保留 `link-option = "-lsqlite3"`；静态依赖的链接选项不自动传递。 |
-| bubblewrap | `sandbox4cj` / `agent_product` 的 workspace sandbox | `libs/sandbox4cj/src/sandbox.cj` 默认使用 `/usr/bin/bwrap`，并验证 namespace 隔离；Linux 或 bubblewrap 不可用时返回 `Unsupported`，不退回裸执行。 |
+| bubblewrap | `sandbox4cj` / `agent_product` 的 workspace sandbox | `libs/sandbox4cj/src/sandbox.cj` 默认使用 `/usr/bin/bwrap`，要求其支持 `--disable-userns` 并验证 namespace 隔离；缺少可用 bubblewrap 或该选项时拒绝沙箱执行，不回退到裸执行。 |
 | `timeout` | sandbox command 的 deadline wrapper | 默认 executable 为 `/usr/bin/timeout`；缺失时 sandbox availability 失败。 |
 | `prlimit` | 仅当 `SandboxResourceLimits` 启用 address-space、file-size、open-files、processes 或 CPU limit | sandbox command 会在配置了 process limits 时加入 `/usr/bin/prlimit`；默认不因未配置资源上限而要求它。 |
 | `curl` | 通用插件 `network.http` 受控服务 | 固定 `/usr/bin/curl`，首参数 `-q`，通过只读隔离 ProcessPort 和 Mediated gateway 执行已批准意图，无自动重定向/重试；秘密只在宿主按 operator grant 注入。Brave/Tavily/SearxNG 算法属于独立 `plugins/web_search`，宿主不选择 provider，默认目录没有网页搜索工具。 |

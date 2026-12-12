@@ -2348,6 +2348,7 @@ func pluginRegistryStaticCode78(code: String): String {
         case "sandbox.environment_invalid" => "sandbox.environment_invalid"
         case "sandbox.environment_source_missing" => "sandbox.environment_source_missing"
         case "sandbox.hook_required" => "sandbox.hook_required"
+        case "sandbox.isolation_unsupported" => "sandbox.isolation_unsupported"
         case "sandbox.literal_secret_denied" => "sandbox.literal_secret_denied"
         case "sandbox.read_only_mount_unavailable" => "sandbox.read_only_mount_unavailable"
         case "sandbox.required" => "sandbox.required"

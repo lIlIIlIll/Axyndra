@@ -11,4 +11,10 @@ class RegistryStaticErrorCategoryTests {
         try { @Expect(error.code, "sandbox.bubblewrap_unavailable") }
         finally { error.close() }
     }
+    @TestCase
+    func sandboxIsolationUnsupportedRemainsAValidFixedRegistryCategory(): Unit {
+        let error = PluginRegistryOwnedError("sandbox.isolation_unsupported", None)
+        try { @Expect(error.code, "sandbox.isolation_unsupported") }
+        finally { error.close() }
+    }
 }
