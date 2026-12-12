@@ -1,0 +1,20 @@
+agent_plugin_registry/src/registry_static_error_categories78.cj
+  h_d540cebfe137af 2351
+agent_plugin_registry/src/registry_static_error_categories78_test.cj
+  h_d540cebfe137af 14-19
+docs/dependencies.md
+  h_d540cebfe137af 178
+docs/issue-45-draft-status.md
+  h_d540cebfe137af 5880-5887
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4916d865d685d045bd01ec9c601445ff0c7b700d",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
