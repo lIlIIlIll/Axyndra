@@ -5890,4 +5890,6 @@ The fix is limited to error reporting: all 17 sandbox codes raised in `sandbox.c
 
 A separate Server host limitation is recorded rather than repaired: `RegistryRuntimeLayerInstallTests` expects fs-verity sealing, but the Server's `/tmp` and `$HOME` are ext2/ext3 where `FS_IOC_ENABLE_VERITY` returns errno 95 (EOPNOTSUPP). `pluginRuntimeLayerStageSnapshot` then takes its documented private-copy branch (`registry_runtime_layer.cj:195-199`), so the object store never exists and the shared-inode expectations fail. Those five cases and their error exit are environmental; their sources are byte-identical to `5ea52c35` and no code or test was changed for them.
 
-Evidence: `<sandbox-prereq>/bubblewrap-prereq.txt`, `<sandbox-prereq>/server-fsverity.txt`.
+Verified on the Server with the daily SDK (`1.3.0-alpha.20261126001016`, cjpm `1.3.0-alpha.11`) and a freshly packaged nine-plugin Coding artifact ELF `710635fe7cb8…`: the same fresh-home `plugin list --json` path that previously produced `distribution.invalid` now exits with `sandbox.isolation_unsupported`, nine lock records, no timeout, and no surviving/remaining/unreaped/unknown owned process. The refusal is truthful but still a refusal — the sandbox prerequisite is unmet, so this gate remains unpassed and is not credited.
+
+Evidence: `<sandbox-prereq>/bubblewrap-prereq.txt`, `<sandbox-prereq>/server-fsverity.txt`, `<sandbox-prereq>/server-first-use/`.
