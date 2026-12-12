@@ -42,11 +42,11 @@ class LivePolicyActualCanonicalBacking301Tests {
             @Expect(session.livePolicyPrivateOutputRetained(),false)
             @Expect(owner.retainCanonicalBacking(lease).isError(),true)
             @Expect(physical.close().isOk(),true)
-            var stillPaid=false
-            try{let extra=reserveNativeDocumentPayload(8388608);extra.close()}
-            catch(_:LogicalJsonPayloadError){stillPaid=true}
-            @Expect(stillPaid,true)
+            // "Still paid" is proven by the charge that only the backing's own
+            // close releases; an exhaust point would merely restate pool size.
+            let heldCharge=nativeControlMetadataUsage113()[1]
             backing.getOrThrow().close();backing=None<LogicalJsonOwnerReservation>
+            @Expect(heldCharge-nativeControlMetadataUsage113()[1]>=16777216,true)
             let after=reserveNativeDocumentPayload(8388608);after.close()
             lease.close();foreignLease79.close()
         }finally{

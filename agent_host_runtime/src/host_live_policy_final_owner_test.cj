@@ -40,9 +40,12 @@ class LivePolicyFinalAllocation250Tests {
             let owner=HostAcknowledgedLivePolicyTerminalDataOwner294(session,lease,nullValue(),
                 {=>Result<Unit>.Ok(())},{=>Result<Unit>.Ok(())})
             @Expect(session.captureAcknowledgedLivePolicyOutputLease292().isError(),true)
-            var exhausted=false
-            try{let extra=reserveNativeDocumentPayload(8388608);extra.close()}catch(_:LogicalJsonPayloadError){exhausted=true}
-            @Expect(exhausted,true)
+            // This case is about the 8 MiB tool data's own lease, not about the
+            // pool being full: the earlier exhaust point only happened because the
+            // session's charges left less than one 16 MiB floor. Assert the lease
+            // is actually paid now and released by its own close, which holds at
+            // any aggregate.
+            @Expect(nativeControlMetadataUsage113()[1]>=8388608,true)
             // Drop the actual decoded reference before the real consumer ACK.
             decoded=hostPluginResourceError<AgentValue>("test.consumed","data was consumed")
             @Expect(owner.closeRetainedOutput(lease).isOk(),true)

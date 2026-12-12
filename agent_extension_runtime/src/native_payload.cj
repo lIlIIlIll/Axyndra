@@ -15,10 +15,16 @@ let NATIVE_PAYLOAD_CHUNK_BYTES: Int64 = 16384
 // allocation accounting, not an invocation, execution or artifact registry.
 // Eight times the declared wire bytes covers bounded input/UTF8/JSON/hex
 // copies; the 16 MiB floor and lexical node ceiling cover dense small JSON.
-// The shared host uses the 144 MiB product quota. Saturation tests either
-// express pressure against this capacity or pin their own 128 MiB pool.
-// Changing the product quota does not change charges or refusal semantics.
-let nativePayloadOwnerBudget = LogicalJsonOwnerBudget()
+// This pool declares its own need, per the pattern documented on
+// `LogicalJsonOwnerBudget`: 144 MiB was sized for a nested canonical-projection
+// run (E449: 140,234,456 bytes), but the live-policy journal commit path peaks
+// higher. Measured there: 135,562,656 charged with eight logical leases plus one
+// fixed buffer, so the next floor-priced reservation (16,777,216) needed 1,344,928
+// bytes more than 144 MiB offered. 160 MiB leaves one whole floor of headroom
+// above that measured peak. Charges, the 16 MiB floor, the high-water SUM and the
+// refusal rules are unchanged; the generic default stays conservative for callers
+// that assert saturation behaviour on their own 128 MiB pool.
+let nativePayloadOwnerBudget = LogicalJsonOwnerBudget(maximumCharged: 167772160)
 
 // A bounded host observation writer may reserve its fixed streaming workspace
 // from the SAME process-wide pool. This is allocation accounting only; it
