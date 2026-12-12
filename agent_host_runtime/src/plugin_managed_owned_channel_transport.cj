@@ -55,9 +55,25 @@ class HostManagedChannelActualOwnedEndpoint <: HostManagedChannelOwnedEndpoint {
     public func begin(context:ToolInvocationContext,parent:PreparedToolInvocation):Result<HostManagedChannelOwnedSession>{
         service.beginOwnedChannelInvocation(context,parent,revision)
     }
+    // This method serves two different callers. For the owned parent the
+    // handoff is the parent's own execution lease, so the full parent
+    // validation applies. For a Derived child, `withExecutionHandoff`
+    // (tool_runtime/src/tools.cj:3791-3801) re-enters it purely as a
+    // canonical-root attestation: the child's own registration already
+    // checked its family in HostManagedChannelRetainedEffectExecutor
+    // (:60-63) and executeRetainedEffect (:73) re-validates parent/child
+    // together. Attesting the root must therefore pin only this actual
+    // installed generation and publication, never re-derive parent
+    // authority from a child plan; the live-policy root executor is
+    // plan-agnostic here for the same reason (javascript_plugin_host.cj:2665).
     public func acquireHandoffLease(context:ToolInvocationContext,parent:PreparedToolInvocation):Result<ToolExecutionHandoffLease>{
-        match(service.validateOwnedChannelParent(context,parent,revision)){
-            case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+        if(parent.source.kind!=PreparedInvocationSourceKind.Derived){
+            match(service.validateOwnedChannelParent(context,parent,revision)){
+                case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+        }else if(!isManagedChannelOwnedChildPlan(parent.operationPlan) ||
+            context.runId.value!=parent.source.runId.value || context.sessionId.value!=parent.source.sessionId.value ||
+            context.epoch!=parent.source.epoch){
+            return managedChannelDriverError("managed_channel.actual_parent_required")}
         service.acquireRegistryHandoff(revision:Some(revision))
     }
     public func cancel(_:RunId):Result<Unit>{service.revoke()}
