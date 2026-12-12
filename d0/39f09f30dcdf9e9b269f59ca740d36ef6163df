@@ -1,0 +1,14 @@
+docs/issue-45-draft-status.md
+  h_d540cebfe137af 5913
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d039f09f30dcdf9e9b269f59ca740d36ef6163df",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
