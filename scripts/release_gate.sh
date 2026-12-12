@@ -86,6 +86,13 @@ AXYNDRA_MEMORY_LATEST_CONTEXT_PLUGIN_PACKAGE=$(python3 "$root/scripts/prepare_me
 export AXYNDRA_MEMORY_LATEST_CONTEXT_PLUGIN_PACKAGE
 AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE=$(bash "$root/scripts/prepare_model_provider_plugin.sh")
 export AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE
+# `lsp` and `debug` are plugins now; direct_runtime_sandbox_contract drives their
+# installed services, so both packages must exist in this environment. The unit
+# gate builds them for its own child process only and never exports them.
+AXYNDRA_LSP_PLUGIN_PACKAGE=$(python3 "$root/scripts/prepare_language_plugin.py" --plugin lsp)
+export AXYNDRA_LSP_PLUGIN_PACKAGE
+AXYNDRA_DAP_PLUGIN_PACKAGE=$(python3 "$root/scripts/prepare_language_plugin.py" --plugin dap)
+export AXYNDRA_DAP_PLUGIN_PACKAGE
 python3 scripts/command_probe_native_test.py --sandbox
 python3 scripts/product_unit_gate.py
 "$root/scripts/pinned_cangjie" cjpm build -m agent_app -o agent_app

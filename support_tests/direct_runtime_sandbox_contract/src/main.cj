@@ -8,10 +8,16 @@ import agent_domain.*
 import agent_product.*
 import model_adapters.*
 import tool_runtime.*
+import model_fixture_runtime.*
+import std.collection.*
 import std.env.*
 import std.fs.*
+import std.time.*
 
 var directRegistryDebt196: ?DirectRegistryCopyDebt196 = None<DirectRegistryCopyDebt196>
+// A namespace is imported once per settings root; later checks in the same
+// Product reuse the real content digest the host requires.
+let directPluginDigests = HashMap<String, String>()
 
 main(): Int64 {
     if (!exists(Path("target"))) { Directory.create("target", recursive: true) }
@@ -20,10 +26,15 @@ main(): Int64 {
     try {
         prepare(root)
         runFixtureSandboxEnforced(root)
+        // Fixture mode is required for the DAP half: the debug plugin owns the
+        // reverse runInTerminal request, so the launch must run in a real
+        // Product turn, and only fixture mode provides the scripted model port
+        // that turn needs. Tool invocation and the sandbox are unaffected.
         let product = openProduct(config: ProductConfig(
             settingsRoot: root + "/config",
             stateRoot: root + "/state",
             workspaceRoot: root + "/workspace",
+            fixture: true,
             approvalMode: ApprovalMode.Yolo,
             asyncEnabled: false
         )).value().getOrThrow()
@@ -49,18 +60,8 @@ func runFixtureSandboxEnforced(root: String): Unit {
         approvalMode: ApprovalMode.Yolo,
         asyncEnabled: false
     )).value().getOrThrow()
-    let protected = requireTool(product.invokeLocalTool(
-        SessionId("direct-disabled"),
-        "lsp",
-        objectValue([
-            ValueField("action", textValue("hover")),
-            ValueField("file", textValue("sample.resource")),
-            ValueField("line", integerValue(1)),
-            ValueField("timeout", integerValue(5))
-        ])),
-        "fixture LSP hover"
-    )
-    let encoded = encodeAgentValue(protected.output)
+    let encoded = pluginLspHover(product, root + "/workspace", "direct-disabled",
+        canonicalize(Path("fixtures/fake_lsp.py")).toString(), "fixture-direct-disabled")
     expect(
         encoded.contains("workspace_ro=true") &&
             encoded.contains("ambient_secret_absent=true") &&
@@ -72,19 +73,8 @@ func runFixtureSandboxEnforced(root: String): Unit {
 }
 
 func runLsp(product: ProductRuntime, workspace: String): Unit {
-    let result = requireTool(product.invokeLocalTool(
-        SessionId("direct-lsp"),
-        "lsp",
-        objectValue([
-            ValueField("action", textValue("hover")),
-            ValueField("file", textValue("sample.resource")),
-            ValueField("line", integerValue(1)),
-            ValueField("timeout", integerValue(10))
-        ])
-        ),
-        "LSP hover"
-    )
-    let encoded = encodeAgentValue(result.output)
+    let encoded = pluginLspHover(product, workspace, "direct-lsp",
+        canonicalize(Path("fixtures/fake_lsp.py")).toString(), "direct-lsp-hover")
     expect(
         encoded.contains("workspace_ro=true") &&
             encoded.contains("ambient_secret_absent=true") &&
@@ -95,47 +85,21 @@ func runLsp(product: ProductRuntime, workspace: String): Unit {
 }
 
 func runDebug(product: ProductRuntime, workspace: String): Unit {
-    let launched = requireTool(product.invokeLocalTool(
-        SessionId("direct-debug"),
-        "debug",
-        objectValue([
-            ValueField("action", textValue("launch")),
-            ValueField("program", textValue("debug-target")),
-            ValueField("adapter", textValue("contract")),
-            ValueField("timeout", integerValue(10))
-        ])
-        ),
-        "DAP launch"
-    )
+    // The migrated DAP path: the debug plugin owns the reverse runInTerminal
+    // request, so the launch must run inside a real Product turn. A bare
+    // executeCanonicalTool outside a run yields thread.incomplete_tool_round.
+    let encoded = pluginDapLifecycle(product, workspace, "direct-debug",
+        canonicalize(Path("fixtures/fake_dap.py")).toString(), "direct-debug")
     expect(
-        encodeAgentValue(launched.output).contains("stopped") &&
-            exists(Path(workspace + "/dap-adapter-proof")),
-        "DAP adapter and runInTerminal debuggee run in the RW sandbox"
-    )
-    let output = requireTool(product.invokeLocalTool(
-        SessionId("direct-debug"),
-        "debug",
-        objectValue([ValueField("action", textValue("output"))])
-    ), "DAP output")
-    let encodedOutput = encodeAgentValue(output.output)
-    expect(
-        encodedOutput.contains("adapter_ambient_secret_absent=true") &&
-            encodedOutput.contains("debuggee_ambient_secret_absent=true") &&
+        encoded.contains("adapter_ambient_secret_absent=true") &&
+            encoded.contains("debuggee_ambient_secret_absent=true") &&
             exists(Path(workspace + "/dap-debuggee-proof")) &&
             !exists(Path("/etc/axyndra-dap-debuggee-proof")),
         "DAP adapter and runInTerminal debuggee inherit no ambient secrets " +
             "and the debuggee remains inside the RW workspace sandbox"
     )
-    let _ = requireTool(product.invokeLocalTool(
-        SessionId("direct-debug"),
-        "debug",
-        objectValue([
-            ValueField("action", textValue("terminate")),
-            ValueField("timeout", integerValue(5))
-        ])
-        ),
-        "DAP terminate"
-    )
+    expect(exists(Path(workspace + "/dap-adapter-proof")),
+        "DAP adapter and runInTerminal debuggee run in the RW sandbox")
 }
 
 func runHub(product: ProductRuntime, workspace: String): Unit {
@@ -319,4 +283,190 @@ func installNativeProcessFamily196(product: ProductRuntime): Unit {
             case PluginRegistryResult.Ok(value)=>value.close()
             case PluginRegistryResult.Err(error)=>error.close();throw IllegalStateException("actual Workflow fixture maintenance failed")}
     }finally{record.close()}
+}
+
+// Shared lifecycle document writer: preserve every other operator namespace.
+class DirectPluginLifecycle {
+    static func write(product: ProductRuntime, entry: AgentValue): Unit {
+        let namespace = httpIntentText(entry, "namespace")
+        let directory = product.settingsRoot + "/plugins"
+        if (!exists(Path(directory))) { Directory.create(directory, recursive: true) }
+        let document = objectValue([ValueField("version", integerValue(1)),
+            ValueField("plugins", listValue([entry]))])
+        let path = directory + "/lifecycle.json"
+        if (exists(Path(path))) {
+            let original = parseUnifiedJson(String.fromUtf8(File.readFrom(path)), maxBytes: 1048576)
+            expect(original.field("version").getOrThrow().asNumberText() == "1" &&
+                original.field("plugins").getOrThrow().unifiedKind == ValueKind.List,
+                "actual operator lifecycle shape")
+            let retained = ArrayList<AgentValue>()
+            for (candidate in original.field("plugins").getOrThrow().items
+                where httpIntentText(candidate, "namespace") != namespace) { retained.add(candidate) }
+            retained.add(entry)
+            document.put("plugins", listValue(retained.toArray()))
+        }
+        File.writeTo(path, stringifyUnifiedJson(document).toArray())
+    }
+    static func service(id: String, adapter: String, workspaceMode: String,
+        outputBytes: Int64): AgentValue {
+        objectValue([
+            ValueField("id", textValue(id)), ValueField("executable", textValue("/usr/bin/python3")),
+            ValueField("arguments", listValue([textValue("-u"), textValue(adapter)])),
+            ValueField("read_only_mounts", listValue([textValue(Path(adapter).parent.toString())])),
+            ValueField("workspace_mode", textValue(workspaceMode)),
+            ValueField("network", networkPolicyCanonicalValue(NetworkPolicy(NetworkPolicyMode.Denied))),
+            ValueField("resources", objectValue([
+                ValueField("max_output_bytes", integerValue(outputBytes)),
+                ValueField("address_space_bytes", integerValue(536870912)),
+                ValueField("file_size_bytes", integerValue(16777216)),
+                ValueField("open_files", integerValue(64)), ValueField("processes", integerValue(8)),
+                ValueField("cpu_seconds", integerValue(10))])),
+            ValueField("lifetime_ms", integerValue(180000)),
+            ValueField("max_input_bytes", integerValue(16777216)),
+            ValueField("max_output_bytes", integerValue(outputBytes)),
+            ValueField("startup", objectValue([
+                ValueField("timeout_ms", integerValue(30000)),
+                ValueField("max_input_bytes", integerValue(65536)),
+                ValueField("max_output_bytes", integerValue(65536)),
+                ValueField("max_writes", integerValue(8))])),
+            ValueField("environment", objectValue([])), ValueField("credential_refs", listValue([]))])
+    }
+    static func capabilities(): CapabilitySet {
+        CapabilitySet(values: [
+            Capability(CapabilityKind.WorkspaceRead), Capability(CapabilityKind.WorkspaceWrite),
+            Capability(CapabilityKind.ProcessSpawn), Capability(CapabilityKind.NetworkAccess),
+            Capability(CapabilityKind.ExtensionInvoke), Capability(CapabilityKind.PeerMessage),
+            Capability(CapabilityKind.Delegate)])
+    }
+    static func install(product: ProductRuntime, variable: String, namespace: String): String {
+        let digest = match (product.importLocalPlugin(getVariable(variable).getOrThrow())) {
+            case PluginRegistryResult.Ok(record) =>
+                try {
+                    expect(directRegistryText196(record.descriptor.copyText(PluginDescriptorText.Namespace)) == namespace,
+                        "installed standalone " + namespace + " artifact required")
+                    directRegistryText196(record.descriptor.copyText(PluginDescriptorText.ContentDigest))
+                } finally { record.close() }
+            case PluginRegistryResult.Err(error) =>
+                let code = error.code; error.close()
+                if (code != "plugin.duplicate_namespace") { throw IllegalStateException(code) }
+                match (directPluginDigests.get(namespace)) {
+                    case Some(value) => value
+                    case None => throw IllegalStateException("installed " + namespace + " digest is unavailable")
+                }
+        }
+        directPluginDigests[namespace] = digest
+        match (product.setPluginEnabled(namespace, true)) {
+            case PluginRegistryResult.Ok(value) => value.close()
+            case PluginRegistryResult.Err(error) =>
+                let code = error.code; error.close(); throw IllegalStateException(code)
+        }
+        digest
+    }
+    static func start(product: ProductRuntime, thread: String, namespace: String): Unit {
+        match (product.startPluginService(SessionId(thread), namespace, "stdio", "session",
+            approvalDecision: ApprovalDecision.Approve,
+            budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))) {
+            case Result.Ok(ToolInvocationResult.Completed(value)) =>
+                try { if (value.isError) { throw IllegalStateException("actual " + namespace + " service startup failed") } }
+                finally { value.releasePayload() }
+            case Result.Ok(_) => throw IllegalStateException("actual " + namespace + " service startup did not complete")
+            case Result.Err(error) => throw IllegalStateException(error.code)
+        }
+    }
+    static func stop(product: ProductRuntime, thread: String, namespace: String): Unit {
+        let _ = product.stopPluginService(SessionId(thread), namespace, "stdio")
+        let deadline = MonoTime.now() + Duration.second * 15
+        while (MonoTime.now() < deadline) {
+            var held = false
+            for (status in product.pluginServiceStatuses() where !status.field("cleanup_acknowledged").getOrThrow().asBool()) { held = true }
+            if (!held) { return }
+            sleep(Duration.millisecond * 10)
+        }
+        throw IllegalStateException(namespace + " service retains actual cleanup ownership")
+    }
+    static func call(product: ProductRuntime, thread: String, tool: String, callId: String,
+        input: AgentValue): AgentValue {
+        match (product.vnext.executeCanonicalTool(SessionId(thread), capabilities(),
+            ToolCall(callId, tool, input), budget: ExecutionBudget(maxToolCalls: 32, maxConcurrentTools: 1))) {
+            case Result.Ok(ToolInvocationResult.Completed(value)) =>
+                try {
+                    if (value.isError) { throw IllegalStateException(tool + " reported an error") }
+                    value.output
+                } finally { value.releasePayload() }
+            case Result.Ok(_) => throw IllegalStateException(tool + " did not complete")
+            case Result.Err(error) => throw IllegalStateException(tool + " failed: " + error.describe())
+        }
+    }
+}
+
+// One installed Native LSP service, one hover call (read-only workspace).
+func pluginLspHover(product: ProductRuntime, workspace: String, thread: String,
+    adapter: String, callId: String): String {
+    let namespace = "axyndra:lsp"
+    let digest = DirectPluginLifecycle.install(product, "AXYNDRA_LSP_PLUGIN_PACKAGE", namespace)
+    DirectPluginLifecycle.write(product, objectValue([
+        ValueField("namespace", textValue(namespace)), ValueField("package_digest", textValue(digest)),
+        ValueField("configuration", objectValue([ValueField("version", integerValue(1)),
+            ValueField("root_uri", textValue("file://" + workspace)), ValueField("language_id", textValue("resource")),
+            ValueField("initialization_options", objectValue([])), ValueField("settings", objectValue([])),
+            ValueField("request_timeout_ms", integerValue(10000))])),
+        ValueField("max_instances", integerValue(2)),
+        ValueField("services", listValue([DirectPluginLifecycle.service("stdio", adapter, "workspace_readonly", 16777216)]))]))
+    DirectPluginLifecycle.start(product, thread, namespace)
+    let uri = "file://" + workspace + "/sample.resource"
+    let input = objectValue([
+        ValueField("documents", listValue([objectValue([ValueField("uri", textValue(uri)),
+            ValueField("version", integerValue(1)), ValueField("text", textValue("resource\n"))])])),
+        ValueField("params", objectValue([ValueField("textDocument", objectValue([ValueField("uri", textValue(uri))])),
+            ValueField("position", objectValue([ValueField("line", integerValue(0)), ValueField("character", integerValue(0))]))])),
+        ValueField("method", textValue(""))])
+    let output = DirectPluginLifecycle.call(product, thread, "plugin." + namespace + ".service.stdio.hover", callId, input)
+    DirectPluginLifecycle.stop(product, thread, namespace)
+    encodeAgentValue(output)
+}
+
+// The DAP launch must run inside a real Product turn: the debug plugin owns the
+// reverse runInTerminal request, which the plain session path refuses.
+func pluginDapLifecycle(product: ProductRuntime, workspace: String, thread: String,
+    adapter: String, callId: String): String {
+    let namespace = "axyndra:dap"
+    let digest = DirectPluginLifecycle.install(product, "AXYNDRA_DAP_PLUGIN_PACKAGE", namespace)
+    DirectPluginLifecycle.write(product, objectValue([
+        ValueField("namespace", textValue(namespace)), ValueField("package_digest", textValue(digest)),
+        ValueField("configuration", objectValue([
+            ValueField("transport", textValue("managed_channel_owned")),
+            ValueField("adapter", textValue("contract")),
+            ValueField("launch", objectValue([ValueField("stopOnEntry", boolValue(true))])),
+            ValueField("attach", objectValue([]))])),
+        ValueField("max_instances", integerValue(2)),
+        ValueField("services", listValue([DirectPluginLifecycle.service("stdio", adapter, "workspace_readwrite", 16777216)]))]))
+    DirectPluginLifecycle.start(product, thread, namespace)
+    let tool = "plugin." + namespace + ".service.stdio.debug"
+    let session = product.applicationSession(sessionId: Some(SessionId(thread)))
+    product.fixtureProbe.getOrThrow().enqueueToolCallReply(callId, tool, objectValue([
+        ValueField("action", textValue("launch")),
+        ValueField("program", textValue("debug-target")),
+        ValueField("adapter", textValue("contract")),
+        ValueField("timeout", integerValue(10))]))
+    let waiting = match (session.submit("Launch the declared DAP debug target.")) {
+        case Result.Ok(value) => value
+        case Result.Err(error) => throw IllegalStateException("DAP submit failed: " + error.code + " " + error.message)
+    }
+    let approval = match (waiting.approval) {
+        case Some(_) => session.approval().getOrThrow()
+        case None => throw IllegalStateException("debug launch did not request approval")
+    }
+    let completed = match (session.decide(approval.operationId.value, ApprovalDecision.Approve)) {
+        case Result.Ok(value) => value
+        case Result.Err(error) => throw IllegalStateException("DAP approval failed: " + error.code + " " + error.message)
+    }
+    expect(completed.snapshot.isSome() && completed.snapshot.getOrThrow().status == RunState.Completed,
+        "approved DAP launch runs through the real Product process host")
+    let output = DirectPluginLifecycle.call(product, thread, tool, callId + "-output",
+        objectValue([ValueField("action", textValue("output"))]))
+    let encoded = encodeAgentValue(output)
+    let _ = DirectPluginLifecycle.call(product, thread, tool, callId + "-terminate",
+        objectValue([ValueField("action", textValue("terminate")), ValueField("timeout", integerValue(5))]))
+    DirectPluginLifecycle.stop(product, thread, namespace)
+    encoded
 }
