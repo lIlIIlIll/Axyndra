@@ -1,0 +1,18 @@
+agent_extension_runtime/src/native_payload.cj
+  h_d540cebfe137af 25-27
+agent_host_runtime/src/host_live_policy_canonical_backing_test.cj
+  h_d540cebfe137af 45-48,51-55,57
+agent_host_runtime/src/host_live_policy_final_owner_test.cj
+  h_d540cebfe137af 43-48,52-53,55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d51a68e1fa02223bfb980cd0314377394aff9abe",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
