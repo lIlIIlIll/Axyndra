@@ -5893,3 +5893,19 @@ A separate Server host limitation is recorded rather than repaired: `RegistryRun
 Verified on the Server with the daily SDK (`1.3.0-alpha.20261126001016`, cjpm `1.3.0-alpha.11`) and a freshly packaged nine-plugin Coding artifact ELF `710635fe7cb8…`: the same fresh-home `plugin list --json` path that previously produced `distribution.invalid` now exits with `sandbox.isolation_unsupported`, nine lock records, no timeout, and no surviving/remaining/unreaped/unknown owned process. The refusal is truthful but still a refusal — the sandbox prerequisite is unmet, so this gate remains unpassed and is not credited.
 
 Evidence: `<sandbox-prereq>/bubblewrap-prereq.txt`, `<sandbox-prereq>/server-fsverity.txt`, `<sandbox-prereq>/server-first-use/`.
+
+### E2506 — Sandbox isolation proven under a per-run namespace overlay
+
+The host's `/usr/bin/bwrap` is still `0.6.1-1ubuntu0.3` and still lacks `--disable-userns`; no system package, sudo, or product wiring was changed. To establish whether the product's sandbox logic works when the documented prerequisite is present, bubblewrap `0.11.0` was built rootless (Ubuntu `pkg-config`/`libcap`/`meson`/`ninja` debs extracted into a task prefix, host `gcc`) and bind-mounted over `/usr/bin/bwrap` inside a private `unshare --user --map-root-user --mount --pid` harness for the duration of each run. This is a per-run overlay, not host provisioning.
+
+Direct probes of the built binary confirmed the enforcement the product relies on: `--disable-userns` accepted, workspace bind mount writable, read-only bind mount rejects writes, PID namespace reduced to four PIDs, host `$HOME` not visible.
+
+| Gate (Server daily `20261126001016`, cjpm `20261126`) | Result |
+| --- | --- |
+| `libs/sandbox4cj` unit suite | 7/7 passed. These cases accept `sandbox.isolation_unsupported` as a valid fail-closed answer, so they do not by themselves prove isolation. |
+| `support_tests/sandbox_contract` | 22 `PASS` lines, including the genuine enforcement rows (unmounted host file unreadable, tmpfs private per invocation, read-only runtime resources reject writes, real bubblewrap redacts scoped secrets and enforces workspace mount mode, `ProcessPort` enforces RO/RW mounts). Stopped at `plugin.registry_metadata_capacity`. |
+| Packaged nine-plugin `plugin list --json` in the same overlay | The sandbox refusal disappeared and the run advanced to `extension.payload_capacity`, with nine lock records and clean custody. |
+
+Both stops are the first-install capacity defect of E2505, not sandbox failures. `support_tests/direct_runtime_sandbox_contract` is not a sandbox result: it still calls `invokeLocalTool("lsp", …)`, which Issue #45 moved out of the host into a plugin service, so it fails with `tool.not_found` before any sandbox work; that fixture is stale relative to the migration and was not edited.
+
+Therefore the sandbox logic is demonstrated on this host, but no sandbox-dependent acceptance row is credited: `sandbox_contract` and the packaged first-use path both stop at the open capacity defect.
