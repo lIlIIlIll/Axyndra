@@ -22,8 +22,9 @@ let NATIVE_PAYLOAD_CHUNK_BYTES: Int64 = 16384
 // fixed buffer, so the next floor-priced reservation (16,777,216) needed 1,344,928
 // bytes more than 144 MiB offered. 160 MiB leaves one whole floor of headroom
 // above that measured peak. Charges, the 16 MiB floor, the high-water SUM and the
-// refusal rules are unchanged; the generic default stays conservative for callers
-// that assert saturation behaviour on their own 128 MiB pool.
+// refusal rules are unchanged. The generic `LogicalJsonOwnerBudget` default stays
+// at 144 MiB so pools that assert saturation against their own aggregate are
+// unaffected; only this shared host consumer declares the larger need.
 let nativePayloadOwnerBudget = LogicalJsonOwnerBudget(maximumCharged: 167772160)
 
 // A bounded host observation writer may reserve its fixed streaming workspace

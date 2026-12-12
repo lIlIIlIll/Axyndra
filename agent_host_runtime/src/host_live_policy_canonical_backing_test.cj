@@ -42,13 +42,19 @@ class LivePolicyActualCanonicalBacking301Tests {
             @Expect(session.livePolicyPrivateOutputRetained(),false)
             @Expect(owner.retainCanonicalBacking(lease).isError(),true)
             @Expect(physical.close().isOk(),true)
-            // "Still paid" is proven by the charge that only the backing's own
-            // close releases; an exhaust point would merely restate pool size.
+            // "Still paid" is proven by the charge that only the backing owner's
+            // own close releases; an exhaust point would merely restate pool size.
+            // The physical ACK already succeeded, so this charge is exactly the
+            // canonical backing's own retained peak.
             let heldCharge=nativeControlMetadataUsage113()[1]
             backing.getOrThrow().close();backing=None<LogicalJsonOwnerReservation>
-            @Expect(heldCharge-nativeControlMetadataUsage113()[1]>=16777216,true)
+            let afterBackingClose=nativeControlMetadataUsage113()[1]
+            @Expect(heldCharge-afterBackingClose>=16777216,true)
+            // The lease wrapper is an idempotent follow-up and must not refund twice.
+            lease.close()
+            @Expect(nativeControlMetadataUsage113()[1],afterBackingClose)
             let after=reserveNativeDocumentPayload(8388608);after.close()
-            lease.close();foreignLease79.close()
+            foreignLease79.close()
         }finally{
             decoded=hostPluginResourceError<AgentValue>("test.discarded","original output was discarded")
             match(backing){case Some(value)=>value.close();case None=>()}

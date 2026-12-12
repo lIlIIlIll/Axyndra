@@ -40,16 +40,19 @@ class LivePolicyFinalAllocation250Tests {
             let owner=HostAcknowledgedLivePolicyTerminalDataOwner294(session,lease,nullValue(),
                 {=>Result<Unit>.Ok(())},{=>Result<Unit>.Ok(())})
             @Expect(session.captureAcknowledgedLivePolicyOutputLease292().isError(),true)
-            // This case is about the 8 MiB tool data's own lease, not about the
-            // pool being full: the earlier exhaust point only happened because the
-            // session's charges left less than one 16 MiB floor. Assert the lease
-            // is actually paid now and released by its own close, which holds at
-            // any aggregate.
-            @Expect(nativeControlMetadataUsage113()[1]>=8388608,true)
+            // The 8 MiB tool data's own reservation is what this case is about,
+            // not the pool being full: the earlier exhaust point only held while
+            // the session left less than one 16 MiB floor. Witness the real
+            // release instead: the owner ACK runs cleanup, which closes
+            // resultReservation, and lease.close() is then an idempotent follow-up.
+            let beforeAck=nativeControlMetadataUsage113()[1]
             // Drop the actual decoded reference before the real consumer ACK.
             decoded=hostPluginResourceError<AgentValue>("test.consumed","data was consumed")
             @Expect(owner.closeRetainedOutput(lease).isOk(),true)
+            let afterAck=nativeControlMetadataUsage113()[1]
+            @Expect(beforeAck>afterAck,true)
             lease.close()
+            @Expect(nativeControlMetadataUsage113()[1],afterAck)
             let after=reserveNativeDocumentPayload(8388608);after.close()
             @Expect(session.livePolicyPrivateOutputRetained(),false)
             @Expect(physical.close().isOk(),true)
