@@ -6649,3 +6649,25 @@ Receipt `f97df8e81240…` replaces only the unrun live row. Verdict
 unchanged from E2531. This includes the View fault replay, not a clean
 first pass. The E2530 aggregate failures, lock caveat and deferred GC
 and performance work remain outside this result. The PR stays Draft.
+
+### E2533 - AST query worker lifetime on filesystems without fs-verity
+
+[PR gate 50767927672](https://github.com/lIlIIlIll/Axyndra/actions/runs/50767927672)
+passed SDK setup on `0327b5ca` but failed the third AST query. Locally,
+the unchanged contract passed on Btrfs and failed at the same assertion on
+OverlayFS. The latter returned `plugin.registry_metadata_capacity` before
+admitting the readonly child. Two live session workers each held 69,140,836
+bytes of runtime copies. Both returned their charges at Product close.
+
+Native `axyndra:ast` queries now use a separate worker per invocation.
+Pagination uses the request's `skip`. Closing the worker still requires
+the original cleanup and dispatch collection before returning its copies.
+AST edits and Workflow transport accounting are unchanged.
+
+With the pinned December 2 daily and Clang 15, contract `abca290d63b4…`
+passed `--ast-plugin-contract` and `--ast-edit-plugin-contract` on both
+filesystems without watcher cleanup. The original two-call and zero-active
+assertion passed. Separate SQLite captures matched the original Btrfs
+Operation and Receipt outcomes for all four queries, including refusal of
+the escaping path. Architecture passed. This local result does not rerun
+the remote gate or transfer E2532 to a new release binary.

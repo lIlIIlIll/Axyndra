@@ -1975,11 +1975,12 @@ public open class HostJavaScriptPluginHost {
                 case None => None<CliProcessWorkers180>
             }
         }
-        // A process tool's daemon and result are not owned by its stateless worker.
-        // Never share this entry, even with a simultaneous call using the same ID.
-        let single = processWorker && extensionId == "axyndra:workflow" &&
-            generation.descriptor.entryKind == PluginEntryKind.NativeExecutable
-        if (single) {
+        let native = generation.descriptor.entryKind == PluginEntryKind.NativeExecutable
+        let single = native && processWorker && extensionId == "axyndra:workflow"
+        // AST pagination lives in the request. Retire its worker after each query
+        // without opting into Workflow's resident transport accounting.
+        let oneShot = single || (native && extensionId == "axyndra:ast" && identity.kind == "tool" && tool == "ast_grep")
+        if (oneShot) {
             let serial = synchronized(lock) { nextProcessWorker180 += 1u64; nextProcessWorker180 }
             scope.put("process_worker", textValue(serial.toString()))
         } else if (cli.isSome()) { scope.put("cli_process_call", textValue(identity.callId)) }
@@ -1995,7 +1996,7 @@ public open class HostJavaScriptPluginHost {
         }
         let launched = entry.host
         match (cli) {
-            case Some(owner) => if (!single) { synchronized(lock) { owner.workers.add((generation, entry, launched)) } }
+            case Some(owner) => if (!oneShot) { synchronized(lock) { owner.workers.add((generation, entry, launched)) } }
             case None => ()
         }
         try {
@@ -2079,7 +2080,7 @@ public open class HostJavaScriptPluginHost {
             finally { entry.invokeLock.unlock() }
         }
         } finally {
-            if (single && !finishProcessWorker180(generation, entry, launched)) {
+            if (oneShot && !finishProcessWorker180(generation, entry, launched)) {
                 retainCleanupOwner(launched)
                 match (cli) {
                     case Some(owner) => synchronized(lock) { owner.workers.add((generation, entry, launched)) }
