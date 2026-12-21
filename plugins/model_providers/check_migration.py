@@ -54,11 +54,12 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(set(mapping), {'version','capabilities','model','contribution','wire_model','provider_id','configuration','credential_refs'})
 
     def test_provider_timeout_preserves_zero_and_finite_limits(self):
-        for value in (0, 12345):
+        for value, expected in [(None, 120000), ('null', 120000), (0, 0), (12345, 12345)]:
             with self.subTest(timeout=value):
-                result = self.convert(providers(extra=f'    timeout_millis: {value}\n'))
+                extra = '' if value is None else f'    timeout_millis: {value}\n'
+                result = self.convert(providers(extra=extra))
                 mapping = result['plugin_entry']['configuration']['model_providers'][0]
-                self.assertEqual(mapping['configuration']['timeout_ms'], value)
+                self.assertEqual(mapping['configuration']['timeout_ms'], expected)
         self.rejected('migration.integer_range', providers(extra='    timeout_millis: -1\n'))
 
     def test_three_protocols_keep_exact_endpoint_and_auth_locations(self):

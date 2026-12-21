@@ -324,7 +324,7 @@ def convert(provider_bytes, model_bytes, selection):
         suffix = next(item[2] for item in APIS.values() if item[0] == contribution)
         base, url, insecure, loopback = endpoint(profile, suffix)
         require(not loopback or bool(addresses), 'migration.loopback_addresses_required')
-        timeout = integer(profile.get('timeout_millis', '120000'))
+        timeout = integer(profile.get('timeout_millis'), default=120000)
         model_id = name + '/' + entry['id']
         require(not any(item['model'] == model_id for item in mappings), 'migration.duplicate_model')
         merged_headers = headers(profile.get('default_headers'))

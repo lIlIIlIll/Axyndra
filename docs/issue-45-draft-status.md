@@ -6779,3 +6779,15 @@ in 29 packages. All 30 unit-gate harness tests passed locally.
 The Provider migrator now preserves a zero timeout instead of rejecting
 it. All 20 offline migration tests passed, including zero, a finite timeout
 and rejection of a negative value. These checks do not run workspace units.
+
+### E2539 - Null timeout fallback and scale gate failure
+
+[PR gate 50901681988](https://github.com/lIlIIlIll/Axyndra/actions/runs/50901681988)
+passed Core and both compound broker cases, then failed a 3,786,960-byte
+allocation in `thread_scale_vnext_contract`. That contract passed in E2538
+and locally on the pinned daily with default, two-CPU and four-CPU affinity.
+The CI failure remains unexplained. No heap or workload settings changed.
+
+The migrator now emits the legacy 120000 ms default for missing and null
+timeouts. All 20 offline migration tests passed, including both defaults,
+explicit zero, a finite timeout and a negative-value refusal.
