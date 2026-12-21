@@ -291,7 +291,14 @@ public class PluginRegistryExecutionPin {
             } finally { inspection.close() }
         } catch (_: LogicalJsonPayloadError) {
             pluginImportError("plugin.registry_metadata_capacity", "launch verification exceeds registry capacity")
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            // Only the copy reservation has a distinct capacity outcome. Never
+            // forward arbitrary launch callback codes or diagnostic text.
+            if (let Some(failure) <- (error as PluginPackageLaunchError)) {
+                if (failure.code == "plugin.runtime_copy_capacity") {
+                    return pluginImportError(failure.code, "runtime copies exceed the shared physical budget")
+                }
+            }
             pluginImportError("plugin.registry_execution_stale", "installed launch files could not be verified")
         } finally { held.close() }
     }

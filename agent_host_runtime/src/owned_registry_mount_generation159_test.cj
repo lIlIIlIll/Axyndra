@@ -1,12 +1,19 @@
 package agent_host_runtime
 
 import agent_domain.*
-import agent_extension_runtime.{reserveNativeControlMetadata, nativeControlMetadataUsage113}
+import agent_extension_runtime.{PluginPackageLaunchError, reserveNativeControlMetadata, nativeControlMetadataUsage113}
 import std.unittest.*
 import std.unittest.testmacro.*
 
-// These controls exercise the exact production DATA holder with the real
-// Native bank. They do not replace an actual process/Future/Registry test.
+private func tryCopyGrowth159(data: HostRegistryMountData159, bytes: Int64): Bool {
+    try { data.reserveCopiedRuntimeBytes(bytes); true }
+    catch (error: PluginPackageLaunchError) {
+        if (error.code != "plugin.runtime_copy_capacity") { throw error }
+        false
+    }
+}
+
+// Use the production mount holder and both process-wide budgets.
 @Test
 class HostRegistryMountData159Tests {
     @TestCase
@@ -18,26 +25,87 @@ class HostRegistryMountData159Tests {
             root.deriveRetainedLease().close()
             let baseline = root.retainedCustodyUsage113()[0]
             let data = hostRetainRegistryMountData159(root.deriveRetainedLease())
+            let other = hostRetainRegistryMountData159(root.deriveRetainedLease())
             let mount = root.retainedCustodyUsage113()[0]
             let before = nativeControlMetadataUsage113()
+            let copies = runtimeCopyCharge159()
             try {
                 data.reserveCopiedRuntimeBytes(4096)
-                @Expect(nativeControlMetadataUsage113()[1], before[1] + 16777216)
+                @Expect(runtimeCopyCharge159(), copies + 16777216)
                 data.reserveCopiedRuntimeBytes(9437184)
-                let charged = before[1] + 2 * (4096 + 9437184)
-                @Expect(nativeControlMetadataUsage113()[1], charged)
-                var refused = false
-                try { data.reserveCopiedRuntimeBytes(83886080) }
-                catch (_: LogicalJsonPayloadError) { refused = true }
-                @Expect(refused)
+                other.reserveCopiedRuntimeBytes(67108864)
+                let charged = copies + 2 * (4096 + 9437184 + 67108864)
+                @Expect(runtimeCopyCharge159(), charged)
+                @Expect(!tryCopyGrowth159(data, 83886080))
                 data.returnedLaunch159()
-                @Expect(nativeControlMetadataUsage113()[1], charged)
+                other.retiredDispatch159()
+                @Expect(runtimeCopyCharge159(), charged)
+                @Expect(nativeControlMetadataUsage113()[1], before[1])
+                @Expect(nativeControlMetadataUsage113()[0], before[0])
                 @Expect(root.retainedCustodyUsage113()[0], mount)
-            } finally { data.returnedLaunch159(); data.retiredDispatch159() }
+            } finally {
+                data.returnedLaunch159(); data.retiredDispatch159()
+                other.retiredDispatch159(); other.returnedLaunch159()
+            }
+            @Expect(runtimeCopyCharge159(), copies)
             @Expect(nativeControlMetadataUsage113()[1], before[1])
             @Expect(nativeControlMetadataUsage113()[0], before[0])
             @Expect(root.retainedCustodyUsage113()[0], baseline)
         } finally { root.close() }
+    }
+
+    @TestCase
+    func fullCopyBudgetRefusesNewWorkerWithoutBorrowingLogicalCapacity(): Unit {
+        let root = reserveNativeControlMetadata(65536)
+        let held = hostRetainRegistryMountData159(root.deriveRetainedLease())
+        let next = hostRetainRegistryMountData159(root.deriveRetainedLease())
+        try {
+            let logical = nativeControlMetadataUsage113()
+            held.reserveCopiedRuntimeBytes(136 * 1024 * 1024)
+            held.returnedLaunch159()
+            @Expect(!tryCopyGrowth159(next, 1))
+            @Expect(nativeControlMetadataUsage113()[1], logical[1])
+            @Expect(nativeControlMetadataUsage113()[0], logical[0])
+            held.retiredDispatch159()
+            @Expect(tryCopyGrowth159(next, 1))
+            @Expect(runtimeCopyCharge159(), 16777216)
+        } finally {
+            held.returnedLaunch159(); held.retiredDispatch159()
+            next.returnedLaunch159(); next.retiredDispatch159()
+            root.close()
+        }
+        @Expect(runtimeCopyCharge159(), 0)
+    }
+
+    @TestCase
+    func concurrentMountGrowthCannotSpendTheSameCopyCapacityTwice(): Unit {
+        let root = reserveNativeControlMetadata(65536)
+        let first = hostRetainRegistryMountData159(root.deriveRetainedLease())
+        let second = hostRetainRegistryMountData159(root.deriveRetainedLease())
+        try {
+            // Both hold a 16 MiB floor. Only one can grow to 256 MiB.
+            first.reserveCopiedRuntimeBytes(1)
+            second.reserveCopiedRuntimeBytes(1)
+            let growth: Int64 = 128 * 1024 * 1024 - 1
+            let attempt = spawn { => tryCopyGrowth159(first, growth) }
+            let secondWon = tryCopyGrowth159(second, growth)
+            let firstWon = attempt.get()
+            @Assert(firstWon != secondWon)
+            let winner = if (firstWon) { first } else { second }
+            let loser = if (firstWon) { second } else { first }
+            @Expect(runtimeCopyCharge159(), 272 * 1024 * 1024)
+            @Expect(!tryCopyGrowth159(winner, 1))
+            winner.returnedLaunch159()
+            @Expect(!tryCopyGrowth159(loser, growth))
+            winner.retiredDispatch159()
+            @Expect(tryCopyGrowth159(loser, growth))
+            @Expect(runtimeCopyCharge159(), 256 * 1024 * 1024)
+        } finally {
+            first.returnedLaunch159(); first.retiredDispatch159()
+            second.returnedLaunch159(); second.retiredDispatch159()
+            root.close()
+        }
+        @Expect(runtimeCopyCharge159(), 0)
     }
 
     @TestCase

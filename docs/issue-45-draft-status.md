@@ -6671,3 +6671,56 @@ assertion passed. Separate SQLite captures matched the original Btrfs
 Operation and Receipt outcomes for all four queries, including refusal of
 the escaping path. Architecture passed. This local result does not rerun
 the remote gate or transfer E2532 to a new release binary.
+
+### E2534 - Separate physical runtime copies from logical payloads
+
+[PR gate 50796912924](https://github.com/lIlIIlIll/Axyndra/actions/runs/50796912924)
+passed both AST contracts on `48847e49`, then failed `--program-budget-contract`.
+The `0327b5ca` and `48847e49` binaries both passed on Btrfs and failed on
+OverlayFS with the same Program and Workspace packages. The first `grep`
+preparation hit `plugin.registry_metadata_capacity` before child admission.
+Slot handoff reached stage 3, but the budget stopped at two calls. The
+completed Run contained a failed Program Receipt.
+
+Unsealed launch files now use one process-wide 272 MiB copy budget. Two
+Program and two Workspace workers overlap in the successful control.
+Charging each file twice (sealed copy and private mount) requires 278,152,592
+bytes for those four workers on the tested packages. The cap rounds that
+amount up to the next 16 MiB increment. The separate 160 MiB logical budget
+still includes the 64 MiB attachment reservation. These two limits sum to
+432 MiB, not a bound on total process memory. There is no fallback between
+budgets. Both launch return and dispatch retirement remain necessary;
+ambiguous launch failures retain their charge.
+
+On the pinned December 2 daily with Clang 15, four focused
+`HostRegistryMountData159Tests` passed, including concurrent growth at the
+cap and both retirement orders. A separate isolated diagnostic confirmed
+that an opaque launch failure kept a full copy budget unavailable.
+Architecture passed. An initial symlink fixture was rejected before import;
+the runs below used real package directories with identical file contents.
+
+Contract binary `4ef4b50a9285…` passed the original Program budget, AST
+query and AST edit contracts on both filesystems without forced cleanup.
+SQLite captures `bcc08f2e0b9d…` (OverlayFS) and `41a61a034c7c…` (Btrfs)
+showed seven completed Receipts and zero active tools at the end of the
+one-slot Run. The separate one-call limit still refused the excess call.
+These are local results, not a new CI or release matrix verdict.
+
+### E2535 - Runtime copy refusals have their own launch error
+
+When the physical runtime copy budget cannot admit a worker or grow an
+existing reservation, the Host reports `plugin.runtime_copy_capacity`.
+Logical launch budget failures still report `plugin.registry_metadata_capacity`.
+Neither capacity error revokes an otherwise current pin. A changed launch
+file still fails verification as `plugin.registry_execution_stale`.
+
+With the E2534 toolchain, 5 focused Host mount tests and 12 Registry pin
+tests passed. The Registry test injected the typed refusal on the second
+member of a real unsealed package, verified no launch, then reused the pin.
+A separate OverlayFS diagnostic filled the physical budget and verified
+the new code through `HostRegistryProcessLauncher` with the installed
+Program package. It also checked that retirement returned the charge.
+
+Contract `6d7c572afc3e…` passed Program budget, AST query and AST edit on
+OverlayFS and Btrfs. The Program SQL outcomes matched the passing control.
+Architecture passed. Neither budget nor the release conditions changed.

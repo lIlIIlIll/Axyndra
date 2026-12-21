@@ -8,6 +8,12 @@ import std.sync.*
 
 private let hostRegistryMountDataDebt159 = HostRegistryMountDataDebt159()
 
+// Two Program and two Workspace workers can coexist. Their frozen files
+// and private mounts cost 278,152,592 bytes, rounded up to 17 shared floors.
+private let runtimeCopyBudget159 = LogicalJsonOwnerBudget(maximumCharged: 272 * 1024 * 1024)
+
+func runtimeCopyCharge159(): Int64 { runtimeCopyBudget159.usage()[1] }
+
 // Private DATA custody for the real launch/dispatch adapters. This is derived
 // from the descriptor's original Registry allocation; it grants no authority.
 // The full descriptor/request/catalog graph is a separate, still-live owner.
@@ -33,11 +39,12 @@ class HostRegistryMountData159 {
                 throw LogicalJsonPayloadError("runtime copy exceeds the active package bound")
             }
             let next = copiedRuntimeBytes + bytes
-            // These two physical copies belong to this worker, not to
-            // escaped catalog strings. Keep the dispatch header on the
-            // Registry, but do not pin launch bytes to its high-water mark.
-            if (runtimeCopies.isNone()) { runtimeCopies = Some(reserveNativeControlMetadata(1)) }
-            runtimeCopies.getOrThrow().ensureRetainedPeak(2 * next)
+            try {
+                if (runtimeCopies.isNone()) { runtimeCopies = Some(runtimeCopyBudget159.acquire(1)) }
+                runtimeCopies.getOrThrow().ensureRetainedPeak(2 * next)
+            } catch (_: LogicalJsonPayloadError) {
+                throw PluginPackageLaunchError("plugin.runtime_copy_capacity", "runtime copies exceed the shared physical budget")
+            }
             copiedRuntimeBytes = next
         }
     }

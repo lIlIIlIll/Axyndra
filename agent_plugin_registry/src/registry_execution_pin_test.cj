@@ -5,7 +5,8 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import agent_domain.*
-import agent_extension_runtime.{reserveNativeObservationBuffer}
+import agent_extension_runtime.{PluginPackageLaunchError, nativeControlMetadataCapacity113,
+    reserveNativeControlMetadata, reserveNativeObservationBuffer}
 
 // Diagnostic only: existing native path stat, no new Source gate or C API.
 foreign func axyndra_read_view_probe(path:CString,output:CPointer<UInt8>,capacity:Int64):Int32
@@ -68,6 +69,60 @@ private class RegistryPinLaunchCounter {
 
 @Test
 class RegistryExecutionPinTests {
+    @TestCase
+    func copyRefusalStopsBeforeLaunchAndLeavesThePinReusable(): Unit {
+        let root = registryLayerTmpfsRoot().getOrThrow()
+        let owners = RegistryTestOwners()
+        try {
+            let fixture = RegistryLayerFixture(root, "layer-budget", "1.0.0",
+                "library".toArray(), "executable".toArray())
+            let registry = owners.openRegistry(root + "/settings", root)
+            pinRequire(registry.importLocal(fixture.root)).close()
+            let record = pinRequire(registry.setEnabled("axyndra:layer-budget", true))
+            try {
+                let pin = pinRequire(registry.captureExecutionPin(record))
+                try {
+                    let snapshot = registryLayerRecordRoot(record)
+                    let launches = RegistryPinLaunchCounter()
+                    let copies = RegistryPinLaunchCounter()
+                    let refused = pin.withLaunchFiles<Int64>(snapshot, { _ =>
+                        copies.value += 1
+                        if (copies.value == 2) {
+                            throw PluginPackageLaunchError("plugin.runtime_copy_capacity", "private copy details")
+                        }
+                    }, { files => launches.value += 1; files.size })
+                    @Expect(pinCode(refused), "plugin.runtime_copy_capacity")
+                    @Expect(copies.value, 2)
+                    @Expect(launches.value, 0)
+                    let retry = pin.withLaunchFiles<Int64>(snapshot, { _ => () },
+                        { files => launches.value += 1; files.size })
+                    @Expect(pinRequire(retry), 2)
+                    @Expect(launches.value, 1)
+                } finally { pin.close() }
+            } finally { record.close() }
+        } finally { owners.close(); remove(root, recursive: true) }
+    }
+
+    @TestCase
+    func logicalLaunchPressureKeepsMetadataCodeAndDoesNotRevokePin(): Unit {
+        let fixture = RegistryPinFixture()
+        let pin = fixture.pin()
+        try {
+            registryTestWithRoot78(fixture.record, { root =>
+                let pressure = reserveNativeControlMetadata(1)
+                try {
+                    let refused = pin.withLaunchFiles<Int64>(root, { _ => () }, { _ =>
+                        // The live Registry already holds part of this same bank.
+                        pressure.ensureRetainedPeak(nativeControlMetadataCapacity113())
+                        0
+                    })
+                    @Expect(pinCode(refused), "plugin.registry_metadata_capacity")
+                } finally { pressure.close() }
+                @Expect(pin.current().isOk())
+            })
+        } finally { pin.close(); fixture.close() }
+    }
+
     @TestCase
     func launchUsesInstalledRootAndRejectsSameSizeMemberReplacementBeforeSpawn(): Unit {
         let fixture = RegistryPinFixture()
