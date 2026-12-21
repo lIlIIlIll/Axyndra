@@ -46,13 +46,20 @@ private func hostPolicyQueryPayment193(host: HostJavaScriptPluginHost, namespace
 public func hostQueryPluginPolicy(host: HostJavaScriptPluginHost, namespace: String, contribution: String,
     expectedDigest: String, input: AgentValue, thread: ThreadId, cancellation: CancellationToken,
     requestId: String, deadline!: ?MonoTime = None): Result<HostPluginPolicyResult> {
+    queryPluginPolicy193(host, namespace, contribution, expectedDigest, input, thread, cancellation,
+        requestId, deadline, false)
+}
+
+func queryPluginPolicy193(host: HostJavaScriptPluginHost, namespace: String, contribution: String,
+    expectedDigest: String, input: AgentValue, thread: ThreadId, cancellation: CancellationToken,
+    requestId: String, deadline: ?MonoTime, processWorker: Bool): Result<HostPluginPolicyResult> {
     let payment = match (hostPolicyQueryPayment193(host, namespace, contribution, expectedDigest)) {
         case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
     try {
         hostQueryPluginPolicyFrame193<HostPluginPolicyResult>(host, namespace, contribution, expectedDigest,
             input, thread, cancellation, requestId, deadline,
             { query => HostFrozenPluginContentQuery(query, [], payment) },
-            { response, binding => HostPluginPolicyResult(response, binding) })
+            { response, binding => HostPluginPolicyResult(response, binding) }, processWorker: processWorker)
     } finally { payment.close() }
 }
 
@@ -95,7 +102,8 @@ public func hostQueryPluginPolicyScalars193(host: HostJavaScriptPluginHost, name
 private func hostQueryPluginPolicyFrame193<T>(host: HostJavaScriptPluginHost, namespace: String, contribution: String,
     expectedDigest: String, input: AgentValue, thread: ThreadId, cancellation: CancellationToken,
     requestId: String, deadline: ?MonoTime, capture: (AgentValue) -> HostFrozenPluginContentQuery,
-    make: (HostJavaScriptPluginInvocationResult, HostPluginPolicyBinding) -> T): Result<T> {
+    make: (HostJavaScriptPluginInvocationResult, HostPluginPolicyBinding) -> T,
+    processWorker!: Bool = false): Result<T> {
     match (cancellation.check()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
     if (hostPolicyQueryRemaining(deadline) <= 0) { return hostPluginResourceError("policy.deadline_exceeded", "policy observation deadline expired") }
     let query = objectValue([ValueField("schema", textValue("axyndra.policy-query/v1")), ValueField("input", input)])
@@ -112,7 +120,8 @@ private func hostQueryPluginPolicyFrame193<T>(host: HostJavaScriptPluginHost, na
         let identity = JavaScriptHostInvocationIdentity(threadId: thread.value, runId: "", epoch: 0,
             operationId: "", callId: requestId, kind: "provider")
         let encoded = stringifyUnifiedJson(frozen.query)
-        let response = match (host.invoke(namespace, contribution, encoded, identity: identity,
+        let response = match (host.invokeObserved(namespace, contribution, encoded, identity: identity,
+            processWorker: processWorker,
             cancellation: cancellation, expectedInstanceGeneration: binding.generation,
             authorityScope: "pure-policy", timeoutMillis: remaining)) {
             case Result.Err(error) =>

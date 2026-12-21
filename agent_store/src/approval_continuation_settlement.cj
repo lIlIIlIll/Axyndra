@@ -7,11 +7,27 @@ import std.convert.*
 import yjson.*
 import yjson_support.*
 
+// Captured only by the writer in this transaction. Never infer a settlement
+// from the latest audit kind or exclude unrelated history from a comparison.
+class ApprovalSettlementAppend {
+    var rowId: SqlParameter = SqlParameter.Null
+    var parameters: Array<SqlParameter> = []
+
+    func verify(tx: SqliteTransaction): Unit {
+        if (parameters.isEmpty()) { return }
+        livePolicyRequireOne(tx, "SELECT 1 FROM audit_events WHERE id=? AND thread_id=? AND run_id=? " +
+            "AND operation_id=? AND kind='approval_continuation_settled' AND payload=? AND created_at_millis=? " +
+            "AND commit_sequence=?", [rowId, parameters[0], parameters[1], parameters[2], parameters[3],
+                parameters[4], parameters[5]], "approval settlement audit changed during canonical commit")
+    }
+}
+
 // Runs only after the real Receipt and canonical ToolResult have been inserted
 // in the same Thread transaction. This does not grant execution or relax a cut.
 // Incomplete, unknown or mismatched evidence retains the old approval debt.
 func settleCanonicalApprovalContinuation(transaction: SqliteTransaction,
-    transition: ThreadTransition, item: ThreadItem, receipt: VNextOperationReceipt, priorOperationState: String): Unit {
+    transition: ThreadTransition, item: ThreadItem, receipt: VNextOperationReceipt, priorOperationState: String,
+    appended!: ?ApprovalSettlementAppend = None): Unit {
     if (receipt.outcome == OperationOutcome.Unknown) { return }
     let run = item.provenance.runId.getOrThrow()
     let rows = transaction.query("SELECT c.revision,c.payload,c.digest,r.thread_id,r.turn_id,r.epoch " +
@@ -113,14 +129,19 @@ func settleCanonicalApprovalContinuation(transaction: SqliteTransaction,
             activeChildRuns: debt.activeChildRuns, ownedTasks: debt.ownedTasks, deferredContexts: debt.deferredContexts),
         recoveryPolicyVersion: current.recoveryPolicyVersion)), frozen)
     putClaimContinuation(transaction, item.threadId, next, Int64.parse(rows[0].required(0)), receipt.observedAtMillis)
-    transaction.execute("INSERT INTO audit_events(thread_id,run_id,operation_id,kind,payload,created_at_millis,commit_sequence) " +
-        "VALUES (?,?,?,'approval_continuation_settled',?,?,?)",
-        [SqlParameter.Text(item.threadId.value), SqlParameter.Text(run.value), SqlParameter.Text(operation.value),
+    let parameters = [SqlParameter.Text(item.threadId.value), SqlParameter.Text(run.value), SqlParameter.Text(operation.value),
             SqlParameter.Text(encodeStoredValue(objectValue([
                 ValueField("approval_id", textValue(approval.value)), ValueField("receipt_id", textValue(row.required(6))),
                 ValueField("previous_continuation_digest", textValue(current.digest))]))),
             SqlParameter.Int64Value(receipt.observedAtMillis), SqlParameter.Int64Value(Int64.parse(transaction.query(
-                "SELECT last_sequence FROM thread_commit_heads WHERE thread_id=" + sqliteText(item.threadId.value))[0].required(0)))])
+                "SELECT last_sequence FROM thread_commit_heads WHERE thread_id=" + sqliteText(item.threadId.value))[0].required(0)))]
+    transaction.execute("INSERT INTO audit_events(thread_id,run_id,operation_id,kind,payload,created_at_millis,commit_sequence) " +
+        "VALUES (?,?,?,'approval_continuation_settled',?,?,?)", parameters)
+    if (let Some(actual) <- appended) {
+        requireStoreChanged(transaction, "approval settlement did not append exactly one audit")
+        actual.rowId = SqlParameter.Int64Value(Int64.parse(transaction.query("SELECT last_insert_rowid()")[0].required(0)))
+        actual.parameters = parameters
+    }
 }
 
 func approvalHasCanonicalResult(transaction: SqliteTransaction, run: RunId, thread: ThreadId, turn: SemanticTurnId,

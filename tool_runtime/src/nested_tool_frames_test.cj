@@ -58,6 +58,20 @@ class NestedToolFramesTests {
     }
 
     @TestCase
+    func rawChannelNamesCannotClaimManagedLeafSlots(): Unit {
+        let root = OperationId("channel-parent")
+        let frames = NestedToolSlotFrames(root, "plugin.example.service.stdio.debug")
+        @Assert(frames.begin(root).isOk() && frames.activate(root).isOk())
+        for (name in [HOST_MANAGED_CHANNEL_SPAWN_TOOL, HOST_MANAGED_CHANNEL_WRITE_TOOL,
+            HOST_MANAGED_CHANNEL_CLOSE_TOOL]) {
+            @Expect(frames.enter(root, OperationId(name), name).isError())
+        }
+        @Expect(frames.returnChild(root).isOk())
+        frames.finishRoot()
+        @Expect(frames.takeRelease() && !frames.takeRelease())
+    }
+
+    @TestCase
     func depthAndWidthLimitsDoNotRefundAttemptedCalls(): Unit {
         let root = OperationId("root"); let first = OperationId("first")
         let frames = NestedToolSlotFrames(root, "plugin.program.run")

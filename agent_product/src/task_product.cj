@@ -5007,7 +5007,9 @@ public class ProductTaskRuntime {
         try{
             let actual=match(product){case Some(value)=>value;case None=>return taskError<AgentValue>(
                 "hub.process_supervisor_unavailable","actual Product process owner is not attached")}
-            meter.fundAdditional151(65536,16)
+            // Two constant keys, a bounded mode name and a Boolean. No
+            // execution settings or workspace DATA are copied into the facts.
+            meter.fundAdditional151(4096, 16)
             // The frozen typed frontend represents an absent per-request
             // override as JSON null. Resolve it only for this preparation
             // fact; execution still consumes the resulting normalized plan.
@@ -5027,11 +5029,16 @@ public class ProductTaskRuntime {
         meter:HostPaidValueProjection151):Result<AgentValue>{
         let supervisor=match(processSupervisorValue()){case Some(value)=>value;case None=>return taskError<AgentValue>(
             "hub.process_supervisor_unavailable","actual Product process owner is not attached")}
-        Result.Ok(supervisor.captureNativeProcessTarget180(request,meter))
+        supervisor.captureNativeProcessTarget180(request, context.sessionId.value, meter)
     }
     func executePluginProcess180(context:ToolInvocationContext,input:AgentValue,
         admission:HostPluginChildAdmission111):Result<ToolResult>{
-        let lease=match(admission.acquireHubProcessService180()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
+        let persistentOnly = match (processSupervisorValue()) {
+            case Some(supervisor) => supervisor.requiresPersistentStart180()
+            case None => false
+        }
+        let lease=match(admission.acquireHubProcessService180(persistentOnly: persistentOnly)){
+            case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         let producer=lease.reserveControlBeforeClosure180()
         producer.fundProducerFrameBeforeEffect180(65536)
         let response=ProductActualProcessResponse180()

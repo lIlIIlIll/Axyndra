@@ -69,6 +69,22 @@ func revokeHubProcessServiceInTransaction180(transaction: SqliteTransaction,
             SqlParameter.Int64Value(agentUtcMillis())])}
 }
 
+func brokerRefusalDetail180(): AgentValue {
+    objectValue([ValueField("code", textValue("hub.process_broker_persist_required")), ValueField("started", boolValue(false))])
+}
+func brokerRefusalVerification180(): AgentValue {
+    objectValue([ValueField("stage", textValue("broker_before_lease"))])
+}
+func requireBrokerRefusalAudit180(tx: SqliteTransaction, child: OperationId): Unit {
+    let rows = tx.query("SELECT COUNT(*) FROM operations c JOIN audit_events a ON a.operation_id=c.id " +
+        "AND a.run_id=c.run_id AND a.kind='hub_process_service_reserved' AND a.payload=c.normalized_plan " +
+        "JOIN audit_events b ON b.operation_id=c.id AND b.run_id=c.run_id AND b.thread_id=a.thread_id " +
+        "AND b.kind='hub_process_service_revoked' AND b.payload=a.payload AND b.rowid>a.rowid " +
+        "WHERE c.id=? AND NOT EXISTS (SELECT 1 FROM audit_events t WHERE t.operation_id=c.id " +
+        "AND t.kind='hub_process_root_issued')", [SqlParameter.Text(child.value)])
+    channelStoreRequire(rows[0].required(0) == "1")
+}
+
 // Read-only service uses the ORIGINAL actual Source/ParentIntent/SQL ledger.
 func reserveHubProcessObservationInTransaction197(transaction: SqliteTransaction,
     source: OperationRootSource, parent: OperationId, child: OperationId, run: RunId,

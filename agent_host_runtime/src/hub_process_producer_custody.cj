@@ -411,7 +411,8 @@ public class HostHubProcessProducerCustody {
     // through the same original meter before invoking this constructor.
     private init(meter:HostPaidValueProjection151){this.meter=meter}
     public static func prepare(meter:HostPaidValueProjection151):HostHubProcessProducerCustody {
-        meter.fundAdditional151(4096,8)
+        meter.fundProcessStorage180(4096)
+        meter.fundAdditional151(0,8)
         // Establish the actual same-bank parent ledger before any caller
         // measures the prepared registry. Its fixed header stays paid.
         let phase = prepareSharedLedgerFrame204(meter)
@@ -439,7 +440,10 @@ public class HostHubProcessProducerCustody {
             for(cell in cells){if(cell.isFullyRetired180()){
                 cell.installBeforeNextClosure180(paid,generation)
                 pendingPayment=None<HubProcessPaidOwner>;return cell}}
-            meter.fundAdditional151(4096,8)
+            // This fixed carrier contains references, not encoded text.
+            // Its separate, full producer payment precedes every action.
+            meter.fundProcessStorage180(4096)
+            meter.fundAdditional151(0,8)
             let cell=HostHubProcessProducerCell(paid,generation:generation)
             cells.add(cell);cell.registerBeforeSpawn()
             pendingPayment=None<HubProcessPaidOwner>

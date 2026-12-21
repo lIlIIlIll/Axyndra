@@ -89,6 +89,7 @@ class ProductMountedPluginInstances83 {
             if (selected(record)) { records.getOrThrow().add(record) } else { record.close() }
         }
     }
+    func needsBatchInspection(): Bool { records.getOrThrow().size > 1 }
     func visit(action: (ProductPluginRecord) -> PluginRegistryResult<Unit>): PluginRegistryResult<Unit> {
         for (record in records.getOrThrow()) {
             match (action(record)) { case PluginRegistryResult.Err(error) => return PluginRegistryResult.Err(error); case PluginRegistryResult.Ok(_) => () }

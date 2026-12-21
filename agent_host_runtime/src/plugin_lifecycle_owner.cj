@@ -20,6 +20,16 @@ import yjson_support.*
 
 public let HOST_PLUGIN_LIFECYCLE_TOOL = "host.plugin.lifecycle.start"
 class HostLifecycleOwnerSeal {}
+
+// Only the inventory check, before lease insertion or launcher entry, can
+// attest that this exact reverse spawn did not create a process.
+class HostAuxiliaryQuotaRefusal <: Exception {
+    let child: PreparedToolInvocation
+    init(child: PreparedToolInvocation) {
+        super("auxiliary process refused before launch")
+        this.child = child
+    }
+}
 @Derive[Equatable]
 enum HostLifecycleLeaseState { Opening | Pending | Sealed | Activating | Active | Closing | Released }
 
@@ -169,7 +179,15 @@ public class HostPluginLifecycleOwner {
                         }
                     }
                 }
-                if (count >= 32 || matching >= maximum) { return hostLifecycleLeaseError("plugin.lifecycle_capacity") }
+                if (count >= 32 || matching >= maximum) {
+                    // No namespace descriptors exist before adoption (only
+                    // the launcher can enter withBorrowedNamespaces). Still
+                    // require the grant's own ACK before declaring no spawn.
+                    if (actual.role == "auxiliary" && adapter.isSome() && actual.releaseAfterPhysicalCleanup()) {
+                        throw HostAuxiliaryQuotaRefusal(child)
+                    }
+                    return hostLifecycleLeaseError("plugin.lifecycle_capacity")
+                }
                 lease = HostPluginLifecycleLease(seal, database, operations, processes, context, child, base,
                     "service-lease-" + entropy, payloadArtifacts: payloadArtifacts, managedGrant: Some(actual))
                 leases.add(lease); adopted = true
@@ -820,12 +838,30 @@ public class HostPluginLifecycleLease {
             return hostLifecycleLeaseError("plugin.lifecycle_resource_ceiling") }
         managedGrant.getOrThrow().stillCurrent()
     }
+    private func managedScanActive(context: ToolInvocationContext, pending: Bool): Result<Unit> {
+        if (hostManagedChannelCallerCancelled(context) || source.token.isCancelled()) {
+            return hostLifecycleIoCancelled()
+        }
+        lock.lock()
+        try {
+            let live = if (pending) { state == HostLifecycleLeaseState.Pending || state == HostLifecycleLeaseState.Activating }
+                else { state == HostLifecycleLeaseState.Active }
+            if (!live || channel.isNone() || agentUtcMillis() >= expiresAt) {
+                return hostLifecycleLeaseError("managed_channel.resource_binding_changed")
+            }
+            Result.Ok(())
+        } finally { lock.unlock() }
+    }
     func verifyManagedResource(actualContext: ToolInvocationContext, parent: PreparedToolInvocation,
         binding: AgentValue, port: OperationRuntimePort, pending!: Bool = false): Result<Unit> {
         match (managedBindingMatches(actualContext, parent, binding, pending)) { case Result.Err(error) => return Result.Err(error); case _ => () }
-        port.verifyManagedChannelOwnedResource(parent.source.operationRoot.getOrThrow(), parent.operationId,
+        let proof = port.verifyManagedChannelOwnedResource(parent.source.operationRoot.getOrThrow(), parent.operationId,
             actualContext.runId, ThreadId(actualContext.sessionId.value), actualContext.epoch, parent.operationPlan, binding,
-            { => managedBindingMatches(actualContext, parent, binding, pending) })
+            { => managedScanActive(actualContext, pending) })
+        match (proof) {
+            case Result.Err(error) => Result.Err(error)
+            case Result.Ok(_) => managedBindingMatches(actualContext, parent, binding, pending)
+        }
     }
     func activateManaged(actualContext: ToolInvocationContext, parent: PreparedToolInvocation,
         binding: AgentValue, port: OperationRuntimePort): Result<Unit> {
@@ -929,6 +965,16 @@ public class HostPluginLifecycleLease {
             (managedCloseAcknowledged,stdoutDone.load() && stderrDone.load(),ioScopes.isEmpty(),managedPhysicalCloseHadError,managedPhysicalCloseError.isSome(),pending)
         }finally{lock.unlock()}
     }
+    func reserveAuxiliaryProcessData(): Result<LogicalJsonOwnerReservation> {
+        lock.lock()
+        let adapter = try {
+            if (state != HostLifecycleLeaseState.Active || managedGrant.isNone()) {
+                return hostLifecycleLeaseError("managed_channel.actual_adapter_changed")
+            }
+            managedGrant.getOrThrow()
+        } finally { lock.unlock() }
+        adapter.reserveAuxiliaryProcessData()
+    }
     func managedConfiguredProcessCeiling():Result<?HostPluginLifecycleLaunchGrant>{
         lock.lock();try{
             if(state!=HostLifecycleLeaseState.Active || managedGrant.isNone()){
@@ -993,17 +1039,33 @@ public class HostPluginLifecycleLease {
             hostLifecycleIoCancelled()
         } finally { let _ = finishInvocationScope(scope) }
     }
+    private func verifyManagedEffect(rootContext: ToolInvocationContext, parent: PreparedToolInvocation,
+        childContext: ToolInvocationContext, child: PreparedToolInvocation, binding: AgentValue,
+        port: OperationRuntimePort): Result<Unit> {
+        // Resource verification owns a transaction. The executing proof checks
+        // its own active resource in the same transaction as the child tuple;
+        // its guard must not recursively open a second transaction.
+        match (verifyManagedResource(rootContext, parent, binding, port)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
+        }
+        hostManagedChannelVerifyExecuting(port, rootContext, parent, childContext, child,
+            { => managedBindingMatches(rootContext, parent, binding, false) },
+            { => managedScanActive(rootContext, false) })
+    }
+
     func managedWrite(rootContext: ToolInvocationContext, parent: PreparedToolInvocation, childContext: ToolInvocationContext,
-        child: PreparedToolInvocation, binding: AgentValue, port: OperationRuntimePort): Result<Unit> {
-        let current = { => verifyManagedResource(rootContext, parent, binding, port) }
-        match (hostManagedChannelVerifyExecuting(port, rootContext, parent, childContext, child, current)) {
+        child: PreparedToolInvocation, binding: AgentValue, port: OperationRuntimePort,
+        effectOwner: HostManagedChannelActualEffectOwner): Result<Unit> {
+        let verify = { => verifyManagedEffect(rootContext, parent, childContext, child, binding, port) }
+        match (verify()) {
             case Result.Err(error) => return Result.Err(error); case _ => () }
         let operation = child.operationPlan.canonicalArguments.field("operation").getOrThrow()
         if (hostLifecycleText(operation, "kind") != "write" || hostLifecycleText(operation, "lease_id") != leaseId) {
             return hostLifecycleLeaseError("managed_channel.write_required") }
         let encoded = hostLifecycleText(operation, "bytes_hex")
         if (encoded.size / 2 > maxTotalInput || encoded.size % 2 != 0) { return hostLifecycleLeaseError("plugin.lifecycle_write_not_admitted") }
-        let payment = try { reserveNativeDocumentPayload(1) } catch (_: Exception) { return hostLifecycleLeaseError("managed_channel.write_capacity") }
+        let payment = try { effectOwner.writePhase() } catch (_: Exception) { return hostLifecycleLeaseError("managed_channel.write_capacity") }
         try {
             let measure = HostManagedGrantRetainedMeasure()
             measure.add(child.operationPlan.canonicalArguments); measure.add(child.call.arguments); measure.add(binding)
@@ -1013,7 +1075,7 @@ public class HostPluginLifecycleLease {
             try {
                 writer.lock()
                 try {
-                    match (hostManagedChannelVerifyExecuting(port, rootContext, parent, childContext, child, current)) {
+                    match (verify()) {
                         case Result.Err(error) => return Result.Err(error); case _ => () }
                     let selected: ProcessChannel
                     lock.lock()
@@ -1022,11 +1084,20 @@ public class HostPluginLifecycleLease {
                             attemptedWrites.size >= 4096 || bytes.size > maxTotalInput - inputBytes) { return hostLifecycleLeaseError("plugin.lifecycle_write_not_admitted") }
                         attemptedWrites.add(child.operationId.value); inputBytes += bytes.size; writes += 1; selected = channel.getOrThrow()
                     } finally { lock.unlock() }
-                    let written = hostLifecycleWritePreparedChunks(bytes, { part => selected.write(part) }, { =>
+                    let writeGuard = { =>
                         if (scope.isCancelled()) { return hostLifecycleIoCancelled<Unit>() }
-                        hostManagedChannelVerifyExecuting(port, rootContext, parent, childContext, child, current) })
+                        verify()
+                    }
+                    let grant = managedGrant.getOrThrow()
+                    let written = hostLifecycleWritePreparedChunks(bytes, { part =>
+                        match (selected) {
+                            case channel: HostNativeProcessChannel => channel.writeManaged(part, grant, writeGuard)
+                            case channel: HostProcessSecretChannel => channel.writeManaged(part, grant, writeGuard)
+                            case _ => hostLifecycleLeaseError<Unit>("managed_channel.actual_resource_required")
+                        }
+                    }, writeGuard)
                     if (written.isError()) { let _ = revoke(); return hostLifecycleIoUnknown() }
-                    match (hostManagedChannelVerifyExecuting(port, rootContext, parent, childContext, child, current)) {
+                    match (verify()) {
                         case Result.Err(_) => let _ = revoke(); return hostLifecycleIoUnknown(); case _ => () }
                     if (finishInvocationScope(scope)) { let _ = revoke(); return hostLifecycleIoCancelled() }; Result.Ok(())
                 } finally { writer.unlock() }
@@ -1040,13 +1111,11 @@ public class HostPluginLifecycleLease {
         let operation = child.operationPlan.canonicalArguments.field("operation").getOrThrow()
         if (hostLifecycleText(operation, "kind") != "close" || hostLifecycleText(operation, "lease_id") != leaseId) {
             return hostLifecycleLeaseError("managed_channel.close_required") }
-        match (hostManagedChannelVerifyExecuting(port, rootContext, parent, childContext, child,
-            { => verifyManagedResource(rootContext, parent, binding, port) })) {
+        match (verifyManagedEffect(rootContext, parent, childContext, child, binding, port)) {
             case Result.Err(error) => return Result.Err(error); case _ => () }
         writer.lock()
         try {
-            match (hostManagedChannelVerifyExecuting(port, rootContext, parent, childContext, child,
-                { => verifyManagedResource(rootContext, parent, binding, port) })) {
+            match (verifyManagedEffect(rootContext, parent, childContext, child, binding, port)) {
                 case Result.Err(error) => return Result.Err(error); case _ => () }
             let grace=match(operation.field("grace_ms")){case Some(value)=>Int64.parse(value.asNumberText());case None=>frozenShutdownGrace}
             if(grace<0 || grace>frozenShutdownGrace){return hostLifecycleLeaseError("managed_channel.close_grace_ceiling")}

@@ -155,6 +155,14 @@ class HostManagedChannelOwnedDriver <: ToolExecutor & ManagedChannelOwnedExecuto
     }
     private func executeChild(context:ToolInvocationContext,parent:PreparedToolInvocation,child:PreparedToolInvocation,
         control:OwnedToolExecutionControl,session:HostManagedChannelOwnedSession):Result<Unit>{
+        // Charge the edge before handoff and return the parent's slot only
+        // after the retained output consumer and its physical ACK.
+        context.withNestedToolSlot(parent.operationId, { =>
+            executeInSlot(context, parent, child, control, session)
+        })
+    }
+    private func executeInSlot(context:ToolInvocationContext,parent:PreparedToolInvocation,child:PreparedToolInvocation,
+        control:OwnedToolExecutionControl,session:HostManagedChannelOwnedSession):Result<Unit>{
         let returned=match(control.executeRetainedChild(context,child,session)){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         let accepted=returned.withOutput({output=>

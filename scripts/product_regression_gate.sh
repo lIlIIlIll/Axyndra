@@ -9,12 +9,21 @@ bash scripts/check_atomic_workspace.sh
 # Keep this gate self-contained. Earlier CI stages and focused contracts may use
 # separate target trees or clean/rebuild workspace artifacts.
 "$root/scripts/pinned_cangjie" cjpm build -m agent_app -o agent_app
+if [[ -z "${AXYNDRA_SHELL_PLUGIN_PACKAGE:-}" ]]; then
+  AXYNDRA_SHELL_PLUGIN_PACKAGE=$(python3 scripts/prepare_shell_plugin.py)
+  export AXYNDRA_SHELL_PLUGIN_PACKAGE
+fi
 python3 support_tests/frontend_regressions/check.py all
 if [[ -z "${AXYNDRA_WORKFLOW_PLUGIN_PACKAGE:-}" ]]; then
   AXYNDRA_WORKFLOW_PLUGIN_PACKAGE=$(python3 scripts/prepare_workflow_plugin.py)
   export AXYNDRA_WORKFLOW_PLUGIN_PACKAGE
 fi
+if [[ -z "${AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE:-}" ]]; then
+  AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE=$(bash scripts/prepare_model_provider_plugin.sh)
+  export AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE
+fi
 python3 support_tests/process_broker_blackbox/check.py --candidate "${AXYNDRA_BINARY:-$root/target/release/bin/agent_app}"
+python3 support_tests/process_broker_blackbox/negative_retention.py --candidate "${AXYNDRA_BINARY:-$root/target/release/bin/agent_app}"
 # Keep public View/Command events and another live frontend on the same owner.
 python3 support_tests/tui_path_coverage/view_lifecycle.py \
   --candidate "${AXYNDRA_BINARY:-$root/target/release/bin/agent_app}" \

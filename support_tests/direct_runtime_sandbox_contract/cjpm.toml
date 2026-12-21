@@ -6,6 +6,9 @@
   version = "1.0.0"
   output-type = "executable"
   link-option = "-lsqlite3"
+  # Standalone contracts do not inherit the host workspace's release flags.
+  compile-option = "-O2"
+  override-compile-option = "-O2"
 
 [dependencies]
   "yjson_support" = { path = "../../libs/yjson_support", output-type = "static" }

@@ -482,8 +482,11 @@ class OwnerProductTuiBackend180 <: AgentTuiBackend & OwnedAgentTuiBackend & Owne
         match (frame) { case Some(actual) => actual.viewDeliveryReturned180(); case None => () }
     }
     private func stopDelivery180(): Unit {
+        // Stop UI callbacks, not the socket reader. The owner joins the active
+        // turn before replying to close, so its terminal frame can still arrive.
+        // Failing the waiter here removes its slot before that frame is read.
+        // During close the reader resolves slots directly and fails any left at EOF.
         synchronized (deliveryMonitor180) { deliveryClosing180 = true; deliveryWake180++; deliveryMonitor180.notifyAll() }
-        lock.lock(); try { for (slot in pending) { match (slot) { case Some(actual) => actual.fail180("tui.owner_closing"); case None => () } } } finally { lock.unlock() }
     }
     private func joinDeliveryWholeHelper180(): Unit { match (delivery180) { case Some(actual) => actual.get(); case None => () } }
     private func clearDeliveryAfterJoin180(): Unit {

@@ -20,7 +20,7 @@ func runSshCli(
     }
     match (sshParseError(arguments)) {
         case Some(message) =>
-            eprintln("error: " + message)
+            io.eprintln("error: " + message)
             return 2
         case None => ()
     }

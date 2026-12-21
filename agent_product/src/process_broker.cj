@@ -1686,6 +1686,21 @@ class ActualProcessBrokerData180{
     func retireAfterWholeHandler180():Unit{lock.lock();try{owner.close();retired=true}finally{lock.unlock()}}
 }
 
+// Before accept there is no peer, callback or DATA to retire. Reserve the
+// slot header atomically from the live Root; on pressure leave the socket
+// queued so that already accepted clients can still finish and be joined.
+func reserveBrokerAcceptHeader180(owner: ProcessBrokerOwner180): ?ProcessBrokerOwner180 {
+    let child = try { owner.deriveRetainedLease() }
+        catch (_: LogicalJsonPayloadError) { return None }
+    try {
+        child.ensureRetainedPeak(65536)
+        Some(child)
+    } catch (_: LogicalJsonPayloadError) {
+        child.close()
+        None
+    }
+}
+
 class ActualProcessBrokerSlot180{
     private let lock=Mutex()
     private let root:ActualProcessBrokerRoot180
@@ -1706,6 +1721,7 @@ class ActualProcessBrokerSlot180{
     private var joining=false
     private var socketReturned=false
     private var outputReturned=false
+    private var emptyHandshake=false
     private var unknownSpawn=false
     private var futureReturned=false
     private var service:?ActualProcessBrokerService180=None<ActualProcessBrokerService180>
@@ -1722,10 +1738,10 @@ class ActualProcessBrokerSlot180{
     func reserveBeforeAccept180():Bool{
         lock.lock();try{
             if(paid.isSome() || joining){return false}
-            // A failure to allocate/construct retains the derived share in the
-            // Root pending slot. No accepted socket/action is inferred absent.
-            let value=root.newRegisteredData180();paid=Some(value)
-            socketReturned=false;outputReturned=false;unknownSpawn=false;futureReturned=false
+            let value = root.newRegisteredData180()
+            if (value.isNone()) { return false }
+            paid = value
+            socketReturned=false;outputReturned=false;emptyHandshake=false;unknownSpawn=false;futureReturned=false
             lifetimeObservationRequested180=false;lifetimeObservationAnswer180=None<Bool>
             frontendRequest180="";retiringFrontendRequest180="";retirementPhase180="reserved";true
         }finally{lock.unlock()}
@@ -1820,6 +1836,14 @@ class ActualProcessBrokerSlot180{
     private func borrowSocket180():UnixSocket{lock.lock();try{socket.getOrThrow()}finally{lock.unlock()}}
     private func noteSocketReturned180():Unit{lock.lock();try{socketReturned=true}finally{lock.unlock()}}
     func noteOutputHelperReturned180():Unit{lock.lock();try{outputReturned=true}finally{lock.unlock()}}
+    func noteEmptyHandshake180(): Unit {
+        synchronized(lock) {
+            if (inboundCodec180.isSome() || frontendRequest180 != "" || outputReturned) {
+                throw IllegalStateException("a decoded request cannot be an empty handshake")
+            }
+            emptyHandshake = true
+        }
+    }
 
     func retainOriginal180(error:Exception):Unit{
         lock.lock();try{
@@ -1930,7 +1954,8 @@ class ActualProcessBrokerSlot180{
                 match(renderedFailure180){case Some(frame)=>
                     if(!frame.sourcesRetired180()){return false};renderedFailure180=None<ActualProcessBrokerFailureFrame180>
                     case None=>()}
-                if(original.isSome() || secondaryCount!=0 || secondaryOverflow.isSome() || failure.isSome() || !outputReturned){retirementPhase180="original_failure_or_output";return false}
+                if(original.isSome() || secondaryCount!=0 || secondaryOverflow.isSome() || failure.isSome() ||
+                    (!outputReturned && !emptyHandshake)){retirementPhase180="original_failure_or_output";return false}
 
                 match(inboundFrame180){case Some(frame)=>frame.close();inboundFrame180=None<ProcessBrokerOwner180>;case None=>()}
                 match(inboundCodec180){case Some(frame)=>frame.close();inboundCodec180=None<ProcessBrokerOwner180>;case None=>()}
@@ -2152,17 +2177,28 @@ class ActualProcessBrokerRoot180{
         lock.lock();try{if(bytes<0 || rootPeak>Int64.Max-bytes){throw IllegalStateException("process Root retained SUM overflow")}
             owner.ensureRetainedPeak(rootPeak+bytes);rootPeak+=bytes
         }finally{lock.unlock()}}
+    // Store holds its registry lock here. Only enter the allocation ledger,
+    // never the Broker lock or any operation/authorization callback.
+    func reserveStoreRegistry180(bytes: Int64): ProcessBrokerOwner180 {
+        let child = owner.deriveRetainedLease()
+        try { child.ensureRetainedPeak(bytes); child }
+        catch (error: Exception) { child.close(); throw error }
+    }
     func derive180(invoice:Int64):ProcessBrokerOwner180{
         lock.lock();try{
             if(pending.isSome()){throw IllegalStateException("unknown Root allocation remains paid")}
             let paid=owner.deriveRetainedLease();pending=Some(paid);paid.ensureRetainedPeak(invoice)
             pending=None<ProcessBrokerOwner180>;paid
         }finally{lock.unlock()}}
-    func newRegisteredData180():ActualProcessBrokerData180{
+    func newRegisteredData180(): ?ActualProcessBrokerData180 {
         lock.lock();try{
             if(pending.isSome()){throw IllegalStateException("unknown Root data construction remains paid")}
-            let paid=owner.deriveRetainedLease();pending=Some(paid);paid.ensureRetainedPeak(65536)
-            let result=ActualProcessBrokerData180(paid);pending=None<ProcessBrokerOwner180>;result
+            pending = reserveBrokerAcceptHeader180(owner)
+            if (pending.isNone()) { return None }
+            // From construction onward a failure must retain the payment.
+            let result = ActualProcessBrokerData180(pending.getOrThrow())
+            pending = None<ProcessBrokerOwner180>
+            Some(result)
         }finally{lock.unlock()}}
     func claimService180(value:AgentValue,slot:ActualProcessBrokerSlot180):HostHubDerivedProcessLease180{
         let entry:ActualProcessBrokerService180
@@ -2237,7 +2273,12 @@ class ActualProcessBrokerRoot180{
                 if(collectIdleRootWholeHelper180()){idleServeReturned180=true;return}
             }
             if(pendingAccept.isNone()){
-                for(slot in slots){if(slot.reserveBeforeAccept180()){pendingAccept=Some(slot);break}}}
+                // Every vacant slot draws from the same Root ledger.
+                for (slot in slots where slot.isVacant180()) {
+                    if (slot.reserveBeforeAccept180()) { pendingAccept = Some(slot) }
+                    break
+                }
+            }
             if(pendingAccept.isNone()){sleep(Duration.millisecond*20);continue}
             let slot=pendingAccept.getOrThrow()
             let client=try{acceptWholeHelper180(pollMillis)}
@@ -2297,6 +2338,12 @@ class ActualProcessBrokerRoot180{
         // A running assembly is real debt: shutdown must not keep the socket
         // after the Product it is building can no longer be retired.
         if(!collectAssembly180()){return true}
+        // A completed frontend may leave a persistent daemon in this Root's
+        // supervisor. Product.close would stop it, so check before closing.
+        match (supervisor) {
+            case Some(owner) => if (owner.hasOwnerLifetimeDebt180()) { return true }
+            case None => ()
+        }
         match(actualProduct180){case Some(product)=>product.hasOwnerLifetimeDebt180();case None=>false}
     }
     private func collectIdleRootWholeHelper180():Bool{
@@ -2361,7 +2408,18 @@ func handleActualProcessBroker180(client:UnixSocket,root:ActualProcessBrokerRoot
     peer.initializePhysicalPeer180()
     var id=""
     try{
-        let source=match(peer.readOwnerFrame180(rawPayment,None)){case Result.Err(error)=>throw OwnedCanonicalDataFailure113(error);case Result.Ok(value)=>value}
+        let source = match (peer.readOwnerFrame180(rawPayment, None)) {
+            case Result.Err(error) =>
+                // No request, authenticated consumer or output exists before
+                // the first byte. Do not write an error to a departed peer.
+                // A partial frame, timeout or read failure retains its debt.
+                if (error.code == "owner.peer_disconnected") {
+                    slot.noteEmptyHandshake180()
+                    return
+                }
+                throw OwnedCanonicalDataFailure113(error)
+            case Result.Ok(value) => value
+        }
         slot.fundInboundDecodeBeforeAllocation180(source)
         let request=match(decodeAgentValue(source,maxBytes:PROCESS_BROKER_MAX_REQUEST_BYTES)){
             case Result.Err(error)=>throw OwnedCanonicalDataFailure113(error);case Result.Ok(value)=>value}
@@ -2369,7 +2427,8 @@ func handleActualProcessBroker180(client:UnixSocket,root:ActualProcessBrokerRoot
         match(validateBrokerRequest(request,root.token,root.workspace)){
             case Result.Err(error)=>throw OwnedCanonicalDataFailure113(error);case Result.Ok(_)=>()}
         let kind=brokerText(request,"kind")
-        data.fund(65536+id.size*2,64)
+        // The slot's fixed 64 KiB header was reserved before accept.
+        data.fund(id.size*2,64)
         if(kind=="ping"){
             writeActualProcessBrokerValue180(client,objectValue([ValueField("version",integerValue(PROCESS_BROKER_PROTOCOL)),
                 ValueField("requestId",textValue(id)),ValueField("ok",boolValue(true)),
@@ -2489,6 +2548,38 @@ func readActualProcessBrokerFile180(path:String,limit:Int64,root:ActualProcessBr
         text
     }catch(error:Exception){cell.retainOriginal180(error);throw error}
 }
+// Logs are UTF-8 bytes, not JSON state. The input cell owns the bounded
+// read and validation workspace. Only the exact byte copy escapes to Root.
+func readActualBrokerLog180(path: String, limit: Int64, root: ActualProcessBrokerRoot180): Array<Byte> {
+    let cell = root.registerActualInputBeforeConstruction180()
+    try {
+        let bytes = readBrokerLogFrame180(path, limit, root, cell)
+        if (!cell.retireAfterReturnedInputHelper180()) {
+            throw IllegalStateException("actual log input close/payment remains retained")
+        }
+        bytes
+    } catch (error: Exception) { cell.retainOriginal180(error); throw error }
+}
+
+private func readBrokerLogFrame180(path: String, limit: Int64, root: ActualProcessBrokerRoot180,
+    cell: ActualProcessBrokerInput180): Array<Byte> {
+    cell.open180(path, maximum: limit)
+    cell.fundTemporaryBeforeCopy180(131072)
+    let data = ArrayList<Byte>()
+    let buffer = Array<Byte>(4096, repeat: 0)
+    while (true) {
+        let count = cell.read180(buffer)
+        if (count <= 0) { break }
+        if (count > limit - data.size) { throw IllegalStateException("restored log exceeds its bound") }
+        cell.fundTemporaryBeforeCopy180(processInvoice180(data.size + count, 8, 131072))
+        for (index in 0..count) { data.add(buffer[index]) }
+    }
+    root.retainRootData180(data.size + 4096)
+    let result = data.toArray()
+    let _ = String.fromUtf8(result)
+    result
+}
+
 func brokerBorrowedLexicalNodesFromBytes180(bytes:ArrayList<Byte>):Int64{
     var quoted=false;var escaped=false;var scalar=false;var count:Int64=0
     for(index in 0..bytes.size){let byte=bytes[index]

@@ -1574,11 +1574,22 @@ public class AgentThreadRuntime {
                             let (runState, _) = owned.lifecycle.machine.snapshot()
                             let known:?OwnedCanonicalParentCommit=if(!knownParentHistoryEnabled){None}else{match(knownParentSource){
                                 case Some(source)=>
-                                    if(stage!=OperationAttemptStage.Executing || knownParentGuard.isNone() ||
-                                        result.payloadLease.isNone() || !(isPluginLivePolicyParentPlan(plan) || isManagedChannelOwnedParentPlan(plan))){
+                                    // The durable resolution is a DATA projection, not
+                                    // the owner. Borrow the original leased attempt only
+                                    // for this synchronous canonical commit.
+                                    let actual = match (attempt) {
+                                        case Result.Ok(ToolInvocationResult.Completed(value)) => value
+                                        case _ => return runtimeConflict("runtime.known_commit_scope_invalid",
+                                            "known commit requires a completed attempt")
+                                    }
+                                    if (stage != OperationAttemptStage.Executing || knownParentGuard.isNone() ||
+                                        actual.payloadLease.isNone() || actual.callId != source.callId() ||
+                                        actual.receiptId != "receipt-" + operationId.value || actual.receiptId != result.receiptId ||
+                                        !refEq(actual.output, result.output) || actual.isError != result.isError ||
+                                        !(isPluginLivePolicyParentPlan(plan) || isManagedChannelOwnedParentPlan(plan))) {
                                         return runtimeConflict("runtime.known_commit_scope_invalid","known commit lacks its actual owned source/output") }
                                     Some(OwnedCanonicalParentCommit(source,plan,operationId,owned.runId,thread.thread.id,
-                                        owned.epoch,result,knownParentGuard.getOrThrow()))
+                                        owned.epoch,actual,knownParentGuard.getOrThrow()))
                                 case None=>None}}
                             let decision = coordinator.commitOperationResult(
                                 ResultEnvelope(

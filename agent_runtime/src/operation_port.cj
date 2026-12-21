@@ -351,7 +351,8 @@ public interface OperationRuntimePort {
             "Store has no exclusive actual known-ledger parent finalization witness"))}
     func settleManagedChannelOwnedChild(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
-        requestKey:String,callId:String,expected:?ApprovalRequest,receipt:VNextOperationReceipt,guard:()->Result<Unit>):Result<Unit>{
+        requestKey:String,callId:String,expected:?ApprovalRequest,receipt:VNextOperationReceipt,
+        scanActive:()->Result<Unit>,guard:()->Result<Unit>):Result<Unit>{
         Result.Err(AgentError(AgentErrorKind.PermissionDenied,"managed_channel.settlement_unavailable","Store cannot settle an actual managed child"))}
     func recordManagedChannelOwnedStop(root:OperationRootSource,parent:OperationId,run:RunId,thread:ThreadId,epoch:Int64,
         plan:NormalizedOperationPlan,call:ToolCall,requestKey:String,reason:String,guard:()->Result<Unit>):Result<Unit>{

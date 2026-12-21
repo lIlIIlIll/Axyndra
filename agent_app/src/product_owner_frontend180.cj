@@ -5,10 +5,49 @@ import agent_product.*
 import agent_rpc.*
 import agent_runtime.*
 import std.time.*
+import std.sync.{Mutex, Condition}
 import yjson_support.*
 import yjson.*
 
+// Use the already bounded frontend slots as the wait queue. A new CLI
+// request cannot take the next place ahead of an older blocked client.
+private class DirectToolAdmission180 {
+    private let lock = Mutex()
+    private let ready: Condition
+    private var next: Int64 = 0
+    private var head: Int64 = 0
+    private var active: Int64 = 0
+
+    init() { ready = synchronized(lock) { lock.condition() } }
+
+    func acquire(): Unit {
+        synchronized(lock) {
+            let ticket = next
+            next++
+            // Under pressure drain the active invocation before admitting
+            // the next. Two transports can overlap four message floors and
+            // a launch frame. This is scheduling only, never a reservation.
+            ready.waitUntil({ => ticket == head && (active == 0 || (active == 1 &&
+                productControlMetadataCapacity113() - productControlMetadataUsage113()[1] >= 5 * 16777216)) })
+            head++
+            active++
+            if (active < 2) { ready.notifyAll() }
+        }
+    }
+
+    func release(): Unit {
+        synchronized(lock) {
+            active--
+            ready.notifyAll()
+        }
+    }
+}
+
 class AppProductOwnerFrontend180 <: ProductOwnerFrontend180 {
+    // Accepted connections already have bounded, paid slots. Limit concurrent
+    // Direct Tool construction separately; never queue cancellation, probes,
+    // interactive sessions or the lifetime rendezvous behind an invocation.
+    private let directTools = DirectToolAdmission180()
     public func serveOwnerFrontend180(product: ProductRuntime, request: AgentValue,
         peer: ProductOwnerPeer180): Result<Unit> {
         let frontend = ownerFrontendText180(request, "frontend")
@@ -24,7 +63,7 @@ class AppProductOwnerFrontend180 <: ProductOwnerFrontend180 {
         }
         if (ownerFrontendText180(request, "frontend") == "tui") {
             return serveOwnedProductTui180(product, request, peer) }
-        let scope = OwnerApplicationFrontend180(product, request, peer)
+        let scope = OwnerApplicationFrontend180(product, request, peer, directTools)
         match (peer.bindOwnerFrontendConsumer180(scope)) {
             case Result.Err(error) => let _ = scope.closeOwnerFrontendConsumer180(); return Result.Err(error)
             case Result.Ok(_) => () }
@@ -54,7 +93,9 @@ private class OwnerApplicationFrontend180 <: ProductOwnerFrontendConsumer180 {
     private var acp: ?ProductAcpServer = None<ProductAcpServer>
     private var acpControl: ?AcpOwnedWorkerControl113 = None<AcpOwnedWorkerControl113>
     private var acpPayment: ?LogicalJsonOwnerReservation = None<LogicalJsonOwnerReservation>
-    init(product: ProductRuntime, request: AgentValue, peer: ProductOwnerPeer180) {
+    private let directTools: DirectToolAdmission180
+    init(product: ProductRuntime, request: AgentValue, peer: ProductOwnerPeer180, directTools: DirectToolAdmission180) {
+        this.directTools = directTools
         this.product = Some(product); this.request = Some(request); this.peer = Some(peer)
         this.metadata = None<LogicalJsonOwnerReservation>
     }
@@ -113,7 +154,19 @@ private class OwnerApplicationFrontend180 <: ProductOwnerFrontendConsumer180 {
         let status = match (kind) {
             case "rpc" => serveOwnerRpc180(root, application, reader, output, connection, this)
             case "acp" => serveOwnerAcp180(root, original, reader, output, connection, this)
-            case "cli" => runOwnedCliCommand180(root, application, original, output)
+            case "cli" =>
+                let args = if (ownerFrontendText180(original, "command") == "tools") {
+                    ownerFrontendArguments180(original)
+                } else { Array<String>() }
+                if (!args.isEmpty() && args[0] == "invoke") {
+                    directTools.acquire()
+                    try {
+                        match (source.token.check()) {
+                            case Result.Err(error) => printError(error, io: output); 1
+                            case Result.Ok(_) => runOwnedCliCommand180(root, application, original, output)
+                        }
+                    } finally { directTools.release() }
+                } else { runOwnedCliCommand180(root, application, original, output) }
             case "text" | "json" =>
                 let prompt = reader.nextLine180() ?? ""
                 runOwnedPrintCommand180(root, application, prompt, kind == "json", output, connection)
@@ -182,7 +235,7 @@ private func runOwnedCliCommand180(product: ProductRuntime, session: Application
     let arguments = ownerFrontendArguments180(request)
     match (ownerFrontendText180(request, "command")) {
         case "read" => runReadCli(session, arguments, io: io)
-        case "tools" => runToolsCli(session, arguments, io: io)
+        case "tools" => runToolsCli(product, session, arguments, io: io)
         case "plugin" => if (!arguments.isEmpty() && arguments[0] == "serve") {
             runPluginStdioCli(product, arguments, io: io)
         } else { runPluginCli(session, arguments, io: io) }

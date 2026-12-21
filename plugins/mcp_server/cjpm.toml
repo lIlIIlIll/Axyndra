@@ -4,6 +4,8 @@ name = "mcp_server_plugin"
 version = "1.0.0"
 description = "Independent powerless MCP server decoder for generic host stdio ingress"
 output-type = "executable"
+compile-option = "-O2"
+override-compile-option = "-O2"
 
 [dependencies]
 "process4cj" = { path = "../../libs/process4cj", output-type = "static" }

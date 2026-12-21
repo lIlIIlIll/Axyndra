@@ -170,16 +170,21 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
 
     private let documentPayloadAllocation: ?(Int64) -> LogicalJsonOwnerReservation
     private let planExecutionAllocation: ?(Int64) -> LogicalJsonOwnerReservation
+    private let installedPlanPayer: Bool
+    private let processRegistryAllocation: ?(Int64) -> LogicalJsonOwnerReservation
     private let derivedSettlementFailureObserver: ?(String, String, String, String) -> Unit
 
     public init(database: SqliteDatabase,
         documentPayloadAllocation!: ?(Int64) -> LogicalJsonOwnerReservation = None,
         planExecutionAllocation!: ?(Int64) -> LogicalJsonOwnerReservation = None,
+        processRegistryAllocation!: ?(Int64) -> LogicalJsonOwnerReservation = None,
         derivedSettlementFailureObserver!: ?(String, String, String, String) -> Unit = None) {
         this.database = database; this.documentPayloadAllocation = documentPayloadAllocation
+        this.processRegistryAllocation = processRegistryAllocation
         // The host may provide the already mounted Registry's original DATA
         // custody for this new read-only guard. Select once; a present source
         // is never retried/replaced by document allocation on funding failure.
+        this.installedPlanPayer = planExecutionAllocation.isSome()
         this.planExecutionAllocation = match (planExecutionAllocation) {
             case Some(value) => Some(value)
             case None => documentPayloadAllocation
@@ -196,7 +201,9 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
         try{
             if(documentPayloadAllocation.isNone() || hubProcessPendingPayment180.isSome()){
                 throw IllegalStateException("actual original process SQL payment is unavailable or held")}
-            let allocate=documentPayloadAllocation.getOrThrow()
+            // Broker SQL errors retain independent leases on the same prepaid
+            // Root as the registry. Never switch payers after a refusal.
+            let allocate = processRegistryAllocation ?? documentPayloadAllocation.getOrThrow()
             if(hubProcessMetadata180.isNone()){
                 // The one actual Store registry retains its fixed cells. Its
                 // header is paid BEFORE the list/cell/lock allocation; not one
@@ -238,12 +245,41 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
         }catch(error:Exception){cell.captureOriginal180(error);throw cell}
         finally{cell.producerFrameEnding180()}
     }
-    private func performHubProcessStoreCall180(cell:HubProcessStoreFailure180,
-        plan:NormalizedOperationPlan,root:?HubProcessRootHandoff180,
-        action:(String,String)->Result<Unit>):Result<Unit>{
-        // The entire codec/SQL helper and its encoded local Strings returned.
-        // The remaining fixed cell/list metadata is separately paid by the
-        // persistent registry header. Failure cells stay registered/paid.
+    private var hubProcessFrames180: Int64 = 0
+    private var hubProcessEscaped180 = false
+
+    private func performHubProcessStoreCall180(plan: NormalizedOperationPlan, root: ?HubProcessRootHandoff180,
+        action: (String, String) -> Result<Unit>): Result<Unit> {
+        // Direct Product calls also own the registry only while a helper,
+        // pending registration or escaped failure can still reference it.
+        hubProcessCallsLock180.lock()
+        try { hubProcessFrames180++ } finally { hubProcessCallsLock180.unlock() }
+        var returned = false
+        try {
+            let result = registeredHubProcessCall180(plan, root, action)
+            returned = result.isOk()
+            result
+        } finally {
+            hubProcessCallsLock180.lock()
+            try {
+                // A thrown cell may still be held outside Store, even after
+                // its dynamic payment is ACKed. Keep that registry paid.
+                if (!returned) { hubProcessEscaped180 = true }
+                hubProcessFrames180--
+                if (hubProcessFrames180 == 0 && !hubProcessEscaped180 && hubProcessPendingPayment180.isNone()) {
+                    // No helper or caller holds a cell. Drop the entire list
+                    // before returning its original physical reservation.
+                    hubProcessCalls180 = None<ArrayList<HubProcessStoreFailure180>>
+                    hubProcessMetadata180.getOrThrow().close()
+                    hubProcessMetadata180 = None<LogicalJsonOwnerReservation>
+                }
+            } finally { hubProcessCallsLock180.unlock() }
+        }
+    }
+
+    private func registeredHubProcessCall180(plan: NormalizedOperationPlan, root: ?HubProcessRootHandoff180,
+        action: (String, String) -> Result<Unit>): Result<Unit> {
+        let cell = beginHubProcessCall180()
         let result=invokeHubProcessStoreHelper180(cell,plan,root,action)
         match(result){case Result.Ok(_)=>
             if(!cell.retireReturnedPayment180()){
@@ -254,8 +290,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
     public func reserveHubProcessService180(source:OperationRootSource,parent:OperationId,
         child:OperationId,run:RunId,thread:ThreadId,epoch:Int64,plan:NormalizedOperationPlan):Result<Unit>{
         match(validateExternalStoreSource(Some(source))){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
-        let cell=beginHubProcessCall180()
-        performHubProcessStoreCall180(cell,plan,None,{encoded,_=>
+        performHubProcessStoreCall180(plan,None,{encoded,_=>
             database.transaction{transaction=>
                 channelStoreRequire(isActiveDerivedRoot(transaction,parent,run,source,exactServiceRequestKey(source.callId(),plan),plan))
                 if(pluginPrimitivePlanService111(plan)=="process.observe"){
@@ -266,11 +301,41 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                     {=>requireExactParentIntent(transaction,child,run,plan)})}}
             Result<Unit>.Ok(())})
     }
+    // Reserve, revoke and fail the actual handed-off child in one transaction.
+    // A duplicate reservation cannot certify that an earlier launch never ran.
+    public func refuseEphemeralBrokerStart180(source: OperationRootSource, parent: OperationId,
+        child: OperationId, run: RunId, thread: ThreadId, epoch: Int64, plan: NormalizedOperationPlan,
+        binding: DerivedReceiptBinding): Result<Unit> {
+        match (validateExternalStoreSource(Some(source))) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
+        }
+        return performHubProcessStoreCall180(plan, None, { encoded, _ =>
+            let receipt = VNextOperationReceipt("receipt-" + child.value, child, OperationOutcome.Failed,
+                brokerRefusalDetail180(), brokerRefusalVerification180(), agentUtcMillis())
+            settleDerivedOperationChecked(run, parent, receipt, None, None, None, binding: Some(binding),
+                brokerRefusal: Some({ tx: SqliteTransaction, actual: NormalizedOperationPlan =>
+                    channelStoreRequire(isPluginChildStartPlan111(actual) && pluginPrimitivePlanService111(actual) == "process.service" &&
+                        (match (source) { case OperationRootSource.Direct(_) => true; case _ => false }) &&
+                        source.toolName() == "plugin.axyndra:workflow.hub_process" && encodeOperationPlan(actual) == encoded &&
+                        isActiveDerivedRoot(tx, parent, run, source, exactServiceRequestKey(source.callId(), actual), actual))
+                    let request = actual.canonicalArguments.field("intent").getOrThrow().field("input").getOrThrow()
+                        .field("request").getOrThrow()
+                    channelStoreRequire(httpIntentText(request, "op") == "start" &&
+                        !request.field("spec").getOrThrow().field("persist").getOrThrow().asBool())
+                    reserveHubProcessServiceInTransaction180(tx, source, parent, child, run, thread, epoch, actual,
+                        { => requireExactParentIntent(tx, child, run, actual) })
+                    requireHubProcessServiceInTransaction180(tx, source, parent, child, run, thread, epoch, actual)
+                    revokeHubProcessServiceInTransaction180(tx, source, parent, child, run, thread, epoch, actual)
+                    requireBrokerRefusalAudit180(tx, child)
+                }))
+        })
+    }
+
     public func verifyHubProcessService180(source:OperationRootSource,parent:OperationId,
         child:OperationId,run:RunId,thread:ThreadId,epoch:Int64,plan:NormalizedOperationPlan):Result<Unit>{
         match(validateExternalStoreSource(Some(source))){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
-        let cell=beginHubProcessCall180()
-        performHubProcessStoreCall180(cell,plan,None,{encoded,_=>
+        performHubProcessStoreCall180(plan,None,{encoded,_=>
             database.transaction{transaction=>
                 if(pluginPrimitivePlanService111(plan)=="process.observe"){
                     requireHubProcessObservationInTransaction197(transaction,source,parent,child,run,thread,epoch,plan)
@@ -279,33 +344,28 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
     }
     public func revokeHubProcessService180(source:OperationRootSource,parent:OperationId,
         child:OperationId,run:RunId,thread:ThreadId,epoch:Int64,plan:NormalizedOperationPlan):Result<Unit>{
-        let cell=beginHubProcessCall180()
-        performHubProcessStoreCall180(cell,plan,None,{encoded,_=>
+        performHubProcessStoreCall180(plan,None,{encoded,_=>
             database.transaction{transaction=>revokeHubProcessServiceInTransaction180(transaction,source,parent,child,run,thread,epoch,plan)}
             Result<Unit>.Ok(())})
     }
     public func issueHubProcessRootHandoff180(source:OperationRootSource,value:HubProcessRootHandoff180):Result<Unit>{
         match(validateExternalStoreSource(Some(source))){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
-        let cell=beginHubProcessCall180()
-        performHubProcessStoreCall180(cell,value.plan,Some(value),{plan,ticket=>
+        performHubProcessStoreCall180(value.plan,Some(value),{plan,ticket=>
             database.transaction{transaction=>issueHubProcessRootTicketInTransaction180(transaction,source,value,plan,ticket)}
             Result<Unit>.Ok(())})
     }
     public func claimHubProcessRootHandoff180(value:HubProcessRootHandoff180):Result<Unit>{
-        let cell=beginHubProcessCall180()
-        performHubProcessStoreCall180(cell,value.plan,Some(value),{plan,ticket=>
+        performHubProcessStoreCall180(value.plan,Some(value),{plan,ticket=>
             database.transaction{transaction=>claimHubProcessRootTicketInTransaction180(transaction,value,plan,ticket)}
             Result<Unit>.Ok(())})
     }
     public func verifyHubProcessRootHandoff180(value:HubProcessRootHandoff180):Result<Unit>{
-        let cell=beginHubProcessCall180()
-        performHubProcessStoreCall180(cell,value.plan,Some(value),{plan,ticket=>
+        performHubProcessStoreCall180(value.plan,Some(value),{plan,ticket=>
             database.transaction{transaction=>verifyHubProcessRootTicketInTransaction180(transaction,value,plan,ticket)}
             Result<Unit>.Ok(())})
     }
     public func withHubProcessRootEffect180(value:HubProcessRootHandoff180,action:()->Result<Unit>):Result<Unit>{
-        let cell=beginHubProcessCall180()
-        performHubProcessStoreCall180(cell,value.plan,Some(value),{plan,ticket=>
+        performHubProcessStoreCall180(value.plan,Some(value),{plan,ticket=>
             database.transaction{transaction=>
                 verifyHubProcessRootTicketInTransaction180(transaction,value,plan,ticket)
                 // BEGIN IMMEDIATE and actual Store lock remain held ONLY over
@@ -315,8 +375,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                 result}})
     }
     public func revokeHubProcessRootHandoff180(value:HubProcessRootHandoff180):Result<Unit>{
-        let cell=beginHubProcessCall180()
-        performHubProcessStoreCall180(cell,value.plan,Some(value),{plan,ticket=>
+        performHubProcessStoreCall180(value.plan,Some(value),{plan,ticket=>
             database.transaction{transaction=>
                 requireActualRootRestrictionTicket180(transaction,value,ticket)
                 transaction.execute("INSERT INTO audit_events(thread_id,run_id,operation_id,kind,payload,created_at_millis) " +
@@ -1504,15 +1563,26 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                 requestKey,callId,expected,result,allocate,guard,streamedSource:true)})
     }
     private func livePolicyParentTransaction(root:OperationRootSource,parent:OperationId,guard:()->Result<Unit>,
-        consume:(SqliteTransaction,(Int64)->LogicalJsonOwnerReservation)->Unit):Result<Unit>{
+        consume:(SqliteTransaction,(Int64)->LogicalJsonOwnerReservation)->Unit,
+        usePlanPayment!: Bool = false):Result<Unit>{
         // Real Runtime/registry liveness occurs OUTSIDE the SQL mutex. Inside
         // consume only atomic cancellation/deadline/fixed-file witnesses run.
         match(validateExternalStoreSource(Some(root))){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         if(documentPayloadAllocation.isNone()){
             return Result.Err(AgentError(AgentErrorKind.PermissionDenied,"plugin.live_payment_unavailable","live parent requires the actual shared metadata pool"))}
         try{
-            let allocate=documentPayloadAllocation.getOrThrow();journalStreamCheck(guard)
-            database.transaction{tx=>consume(tx,allocate)}
+            journalStreamCheck(guard)
+            if (usePlanPayment) {
+                // Take the plan's metadata share before the SQL mutex. No
+                // process grant, I/O buffer or returned result uses it.
+                let allocate = planExecutionAllocation.getOrThrow()
+                withManagedChannelProof(allocate, { phase =>
+                    database.transaction{tx => consume(tx, phase)}
+                })
+            } else {
+                let allocate = documentPayloadAllocation.getOrThrow()
+                database.transaction{tx => consume(tx, allocate)}
+            }
             match(validateExternalStoreSource(Some(root))){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             journalStreamCheck(guard);Result.Ok(())
         }catch(error:PluginDocumentGuardFailure){Result.Err(error.failure)}
@@ -1586,34 +1656,48 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
 
     public func prepareManagedChannelOwnedParent(root:OperationRootSource,parent:OperationId,run:RunId,thread:ThreadId,epoch:Int64,
         plan:NormalizedOperationPlan,approval:?ApprovalRequest,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedParentTransaction(root,parent,guard,{tx,allocate=>
             prepareManagedChannelOwnedParentInTransaction(tx,root,parent,run,thread,epoch,plan,approval,allocate,guard)})
     }
 
     public func recordManagedChannelOwnedParentApproval(root:OperationRootSource,parent:OperationId,run:RunId,thread:ThreadId,epoch:Int64,
         plan:NormalizedOperationPlan,expected:ApprovalRequest,approvalId:String,ceiling:CapabilitySet,approved:Bool,
         source:String,expires:?Int64,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedParentTransaction(root,parent,guard,{tx,allocate=>
             recordManagedChannelOwnedParentApprovalInTransaction(tx,root,parent,run,thread,epoch,plan,expected,approvalId,ceiling,approved,source,expires,allocate,guard)})
     }
 
     public func markManagedChannelOwnedParentExecuting(root:OperationRootSource,parent:OperationId,run:RunId,thread:ThreadId,epoch:Int64,
         plan:NormalizedOperationPlan,nowMillis:Int64,approvalRequired:Bool,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedParentTransaction(root,parent,guard,{tx,allocate=>
             markManagedChannelOwnedParentExecutingInTransaction(tx,root,parent,run,thread,epoch,plan,nowMillis,approvalRequired,allocate,guard)})
     }
 
     public func markManagedChannelOwnedParentHandoff(root:OperationRootSource,parent:OperationId,run:RunId,thread:ThreadId,epoch:Int64,
         plan:NormalizedOperationPlan,nowMillis:Int64,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedParentTransaction(root,parent,guard,{tx,allocate=>
             markManagedChannelOwnedParentHandoffInTransaction(tx,root,parent,run,thread,epoch,plan,nowMillis,allocate,guard)})
+    }
+
+    // These synchronous metadata phases end with the transaction. Each
+    // simultaneous plan, audit tuple and stored-value reader still pays its
+    // full measured extent; no physical effect or result lease escapes here.
+    private func managedParentTransaction(root: OperationRootSource, parent: OperationId,
+        guard: () -> Result<Unit>, body: (SqliteTransaction, (Int64) -> LogicalJsonOwnerReservation) -> Unit): Result<Unit> {
+        // A standalone Store has no installed plan share. Preserve its independent
+        // per-reader acquisitions instead of treating the fallback as a plan.
+        livePolicyParentTransaction(root, parent, guard, body, usePlanPayment: installedPlanPayer)
+    }
+    private func managedChildTransaction(root: OperationRootSource, parent: OperationId,
+        guard: () -> Result<Unit>, body: (SqliteTransaction, (Int64) -> LogicalJsonOwnerReservation) -> Unit): Result<Unit> {
+        livePolicyParentTransaction(root, parent, guard, body, usePlanPayment: true)
     }
 
     public func recordManagedChannelOwnedChildApproval(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
         requestKey:String,callId:String,expected:ApprovalRequest,approvalId:String,ceiling:CapabilitySet,approved:Bool,
         source:String,expires:?Int64,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedChildTransaction(root,parent,guard,{tx,allocate=>
             recordManagedChannelOwnedChildApprovalInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,callId,expected,approvalId,ceiling,approved,source,expires,allocate,guard)})
     }
 
@@ -1621,28 +1705,28 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
         requestKey:String,callId:String,expected:ApprovalRequest,approvalId:String,ceiling:CapabilitySet,approved:Bool,
         source:String,expires:?Int64,guard:()->Result<Unit>,rejectionError:?AgentError):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedChildTransaction(root,parent,guard,{tx,allocate=>
             recordManagedChannelOwnedChildApprovalInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,callId,expected,approvalId,ceiling,approved,source,expires,allocate,guard,rejectionError:rejectionError)})
     }
 
     public func markManagedChannelOwnedChildExecuting(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
         requestKey:String,callId:String,expected:?ApprovalRequest,nowMillis:Int64,approvalRequired:Bool,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedChildTransaction(root,parent,guard,{tx,allocate=>
             markManagedChannelOwnedChildExecutingInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,callId,expected,nowMillis,approvalRequired,allocate,guard)})
     }
 
     public func markManagedChannelOwnedChildHandoff(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
         requestKey:String,callId:String,expected:?ApprovalRequest,nowMillis:Int64,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedChildTransaction(root,parent,guard,{tx,allocate=>
             markManagedChannelOwnedChildHandoffInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,callId,expected,nowMillis,allocate,guard)})
     }
 
     public func prepareManagedChannelOwnedInvocation(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
         requestKey:String,call:ToolCall,approval:?ApprovalRequest,guard:()->Result<Unit>):Result<OperationId>{
-        let persisted=livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        let persisted=managedChildTransaction(root,parent,guard,{tx,allocate=>
             prepareManagedChannelOwnedInvocationInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,call,approval,allocate,guard)})
         match(persisted){case Result.Err(error)=>Result.Err(error);case Result.Ok(_)=>Result.Ok(child)}
     }
@@ -1650,46 +1734,48 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
     public func verifyManagedChannelOwnedPending(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
         requestKey:String,childCallId:String,approval:ApprovalRequest,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedChildTransaction(root,parent,guard,{tx,allocate=>
             requireManagedChannelOwnedPendingInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,childCallId,approval,allocate,guard)})
     }
 
     public func verifyManagedChannelOwnedChildTerminal(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
         requestKey:String,callId:String,result:ToolResult,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedChildTransaction(root,parent,guard,{tx,allocate=>
             verifyManagedChannelOwnedChildTerminalInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,callId,result,allocate,guard)})
     }
 
     public func verifyManagedChannelOwnedParentTerminal(root:OperationRootSource,parent:OperationId,run:RunId,thread:ThreadId,
         epoch:Int64,plan:NormalizedOperationPlan,result:ToolResult,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedParentTransaction(root,parent,guard,{tx,allocate=>
             verifyManagedChannelOwnedParentTerminalInTransaction(tx,root,parent,run,thread,epoch,plan,result,allocate,guard)})
     }
 
     public func settleManagedChannelOwnedChild(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
-        requestKey:String,callId:String,expected:?ApprovalRequest,receipt:VNextOperationReceipt,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
-            settleManagedChannelOwnedChildInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,callId,expected,receipt,allocate,guard)})
+        requestKey:String,callId:String,expected:?ApprovalRequest,receipt:VNextOperationReceipt,
+        scanActive:()->Result<Unit>,guard:()->Result<Unit>):Result<Unit>{
+        managedChildTransaction(root,parent,guard,{tx,allocate=>
+            settleManagedChannelOwnedChildInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,
+                requestKey,callId,expected,receipt,allocate,scanActive,guard)})
     }
 
     public func recordManagedChannelOwnedStop(root:OperationRootSource,parent:OperationId,run:RunId,thread:ThreadId,epoch:Int64,
         plan:NormalizedOperationPlan,call:ToolCall,requestKey:String,reason:String,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedParentTransaction(root,parent,guard,{tx,allocate=>
             recordManagedChannelOwnedStopInTransaction(tx,root,parent,run,thread,epoch,plan,call,requestKey,reason,allocate,guard)})
     }
 
     public func verifyManagedChannelOwnedEffectExecuting(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
         requestKey:String,callId:String,expected:?ApprovalRequest,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedChildTransaction(root,parent,guard,{tx,allocate=>
             verifyManagedChannelOwnedEffectExecutingInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,callId,expected,allocate,guard)})
     }
 
     public func verifyManagedChannelOwnedResource(root:OperationRootSource,parent:OperationId,run:RunId,thread:ThreadId,epoch:Int64,
         parentPlan:NormalizedOperationPlan,binding:AgentValue,guard:()->Result<Unit>):Result<Unit>{
-        livePolicyParentTransaction(root,parent,guard,{tx,allocate=>
+        managedChildTransaction(root,parent,guard,{tx,allocate=>
             verifyManagedChannelOwnedResourceInTransaction(tx,root,parent,run,thread,epoch,parentPlan,binding,allocate,guard)})
     }
 
@@ -2429,7 +2515,8 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
     private func settleDerivedOperationChecked(runId: RunId, parentOperationId: OperationId,
         submitted: VNextOperationReceipt, documentGuard: ?() -> Result<Unit>,
         documentParticipant: ?PluginDocumentCommitParticipant, documentCommitter: ?PluginDocumentPayloadCommitter, rowJournal!:Bool=false,
-        binding!: ?DerivedReceiptBinding = None): Result<Unit> {
+        binding!: ?DerivedReceiptBinding = None,
+        brokerRefusal!: ?(SqliteTransaction, NormalizedOperationPlan) -> Unit = None): Result<Unit> {
         try {
             database.transaction { transaction =>
                 let rows = transaction.query(
@@ -2469,6 +2556,14 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                             case None => throw IllegalStateException("derived receipt differs from its frozen operation binding")
                         }
                     case None => submitted // The specialized document ports retain their own transaction guards.
+                }
+                match (brokerRefusal) {
+                    case Some(refuse) => refuse(transaction, childPlan)
+                    case None =>
+                        if (receipt.outcome == OperationOutcome.Failed && childPlan.toolName == HOST_PLUGIN_CHILD_TOOL111 &&
+                            httpIntentText(receipt.verification, "stage") == "broker_before_lease") {
+                            throw IllegalStateException("broker refusal requires atomic service admission")
+                        }
                 }
                 let cancellationSettlement = (state == "executing" && receipt.outcome == OperationOutcome.Unknown) ||
                     ((state == "prepared" || state == "waiting_approval") && receipt.outcome == OperationOutcome.Rejected)

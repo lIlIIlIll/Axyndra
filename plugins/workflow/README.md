@@ -124,3 +124,30 @@ controls do not claim a successful build, UI run, or process cleanup.
 logs, describe and wait. The Host independently admits only normalized read
 operations; write capability/effect are never accepted from a Native claim.
 This separate family preserves the original read-only approval contract.
+
+For a full log window, add `tool_payload_limits` to the `hub_process_read`
+entry in `plugins/primitives.json`. The following entry lets Workflow receive
+a large observation in chunks before it applies `lines` and `grep`:
+
+```json
+{
+  "name": "hub_process_read",
+  "profile": "frozen-primitives-v1",
+  "services": ["process.observe"],
+  "preparation_provider": "prepare_child",
+  "invocation_capability": "workspace.read",
+  "tool_payload_limits": {
+    "schema": "axyndra.ordinary-tool-payload/v1",
+    "contribution": "hub_process_read",
+    "max_input_bytes": 2097152,
+    "max_result_bytes": 1114112,
+    "max_service_response_bytes": 1114112,
+    "max_message_bytes": 2162688
+  }
+}
+```
+
+Without this profile, the response must fit one physical frame. The service
+response limit applies to encoded JSON, including escaping and the receipt
+envelope. A large response can still exceed that limit. The profile does not
+grant process control and cannot be used on `process.service`.

@@ -57,6 +57,30 @@ func pluginHttpConfigTestIntents(request: AgentValue): AgentValue {
 @Test
 class PluginHttpConfigurationTests {
     @TestCase
+    func fakeIpRequiresAnExactOperatorGrant(): Unit {
+        let root = pluginContractTemp("http-fake-ip")
+        let document = pluginHttpConfigTestDocument()
+        for (address in ["198.18.42.17", "198.19.255.254"]) {
+            let url = "https://" + address + ":8443/search"
+            let literal = document.replace("https://api.example.test/search", url)
+            writePluginHttpConfigTest(root, literal)
+            @Expect(loadPluginHttpConfigTest(root).isError())
+            for (other in ["198.18.0.2", "198.18.0.0/15", "169.254.169.254"]) {
+                writePluginHttpConfigTest(root, literal.replace("\"private_addresses\":[]",
+                    "\"private_addresses\":[\"" + other + "\"]"))
+                @Expect(loadPluginHttpConfigTest(root).isError())
+            }
+            writePluginHttpConfigTest(root, literal.replace("\"private_addresses\":[]",
+                "\"private_addresses\":[\"" + address + "\"]"))
+            let bound = mustPluginHttpConfigTest(root).bindIntents(pluginHttpConfigTestIntents(
+                pluginHttpConfigTestRequest(url: url))).value().getOrThrow()
+            let policy = httpIntentPolicy(bound[0]).value().getOrThrow()
+            @Expect(networkPolicyCapabilityResources(policy),
+                ["[\"egress\",\"" + address + "\",8443,[\"" + address + "\"]]"])
+        }
+    }
+
+    @TestCase
     func missingAndMismatchedOperatorBindingsNeverGrantAuthority(): Unit {
         let root = pluginContractTemp("http-config-binding")
         @Expect(loadPluginHttpConfigTest(root).isError())

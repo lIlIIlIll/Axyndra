@@ -16,10 +16,34 @@ import std.unittest.testmacro.*
 import yjson.*
 import yjson_support.*
 
+// DAP uses its own installed registry and executable. The lifecycle parser's
+// unrelated test plugin, generation and execution pin are not DAP resources.
+class DapFixtureFiles {
+    let root: String
+    let settings: String
+    let workspace: String
+    let external: String
+
+    init() {
+        let directory = Directory.createTemp(getVariable("TMPDIR") ?? "/tmp").toString()
+        root = directory
+        settings = directory + "/settings"
+        workspace = directory + "/workspace"
+        external = directory + "/external"
+        Directory.create(settings + "/plugins", recursive: true)
+        Directory.create(workspace)
+        Directory.create(external)
+    }
+    func write(document: AgentValue): Unit {
+        File.writeTo(settings + "/plugins/lifecycle.json", stringifyUnifiedJson(document).toArray())
+    }
+    func close(): Unit { remove(root, recursive: true) }
+}
+
 // An installed native package and public Product lifecycle entry, never a fake
 // DAP client, internal manager, model decision, channel or Operation authority.
 class DapProductFixture {
-    let files = LifecycleConfigurationFixture()
+    let files = DapFixtureFiles()
     let product: ProductRuntime
     let record: ProductPluginRecord
     let database: SqliteDatabase
@@ -38,7 +62,7 @@ class DapProductFixture {
             }
             if (productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) != "axyndra:dap") { throw IllegalStateException("installed standalone DAP artifact required") }
             match (product.setPluginEnabled(productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), true)) {
-                case PluginRegistryResult.Ok(_) => ()
+                case PluginRegistryResult.Ok(enabled) => enabled.close()
                 case PluginRegistryResult.Err(error) => throw IllegalStateException(error.code)
             }
             let peer = files.external + "/dap-peer.py"
@@ -47,8 +71,7 @@ class DapProductFixture {
             File.writeTo(transcript, "".toArray()); File.writeTo(transcript + ".frames", "".toArray())
             uri = "file://" + files.workspace + "/main.py"
             File.writeTo(files.workspace + "/main.py", "unchanged on disk".toArray())
-            let service = files.service()
-            service.put("executable", textValue("/usr/bin/python3"))
+            let service = LifecycleConfigurationFixture.serviceTemplate("/usr/bin/python3")
             service.put("arguments", listValue([textValue("-u"), textValue(peer), textValue(transcript)]))
             service.put("read_only_mounts", listValue([textValue(files.external)]))
             // Only the backend's bounded fixture transcript uses this write
@@ -68,8 +91,10 @@ class DapProductFixture {
                     ValueField("max_prepare_bytes", integerValue(8388608)), ValueField("max_result_bytes", integerValue(8388608)),
                     ValueField("max_write_bytes", integerValue(4128768))]))
             }
-            let document = files.document(service: Some(service)); let plugin = document.field("plugins").getOrThrow().items[0]
-            plugin.put("namespace", textValue(productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)))); plugin.put("package_digest", textValue(productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.ContentDigest))))
+            let document = LifecycleConfigurationFixture.documentTemplate(
+                productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)),
+                productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.ContentDigest)), service)
+            let plugin = document.field("plugins").getOrThrow().items[0]
             plugin.put("configuration", objectValue([ValueField("version", integerValue(1)), ValueField("adapter_id", textValue("fixture")), ValueField("initialization", objectValue([])), ValueField("request_timeout_ms", integerValue(10000))]))
             files.write(document)
             database = SqliteDatabase(files.root + "/state/state.db"); connected = Some(database)
@@ -116,6 +141,7 @@ class DapProductFixture {
             if (MonoTime.now() >= deadline) { throw IllegalStateException("DAP native cleanup acknowledgment missing") }
             sleep(Duration.millisecond * 10)
         }
+        record.close()
         database.close(); files.close()
     }
 }

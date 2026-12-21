@@ -136,31 +136,36 @@ func managedChannelParentState(phase:ManagedChannelParentPhase):String{
 }
 
 
-func withManagedChannelParentHandoff(parent:OperationId,root:OperationRootSource,run:RunId,thread:ThreadId,epoch:Int64,
-    plan:NormalizedOperationPlan,allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>,consume:(String)->Unit):Unit{
-    withLivePolicyPlanEncoding(plan,allocate,guard,{encoded=>
-        let owner=allocate(65536)
-        try{
-            owner.ensureRetainedPeak(1048576)
-            let binding=plan.canonicalArguments.field("host_plan").getOrThrow().field("binding").getOrThrow()
-            let source=match(root){case OperationRootSource.Committed(value)=>objectValue([
-                ValueField("kind",textValue("committed")),ValueField("decision_id",textValue(value.decisionId.value)),
-                ValueField("scoped_tool_call_id",textValue(value.scopedToolCallId.value))])
-                case OperationRootSource.Direct(_)=>objectValue([ValueField("kind",textValue("user_direct"))])}
-            let value=objectValue([ValueField("schema",textValue("axyndra.managed-channel-owned-parent-handoff/v1")),
-                ValueField("parent_operation_id",textValue(parent.value)),ValueField("run_id",textValue(run.value)),
-                ValueField("thread_id",textValue(thread.value)),ValueField("epoch",integerValue(epoch)),
-                ValueField("lane_id",binding.field("lane_id").getOrThrow()),
-                ValueField("root_item_id",textValue(root.itemId().value)),ValueField("root_call_id",textValue(root.callId())),
-                ValueField("parent_plan_sha256",textValue(modelPolicySha256Text(encoded))),
-                ValueField("parent_binding_digest",textValue(plan.bindingDigest)),ValueField("source",source)])
-            let extent=livePolicyStoredExtent(value)
-            owner.ensureRetainedPeak(journalStreamAdd(contextReadMetadataPeak(extent.bytes,extent.nodes),extent.bytes*4))
-            let payload=encodeStoredValue(value)
-            if(payload.size!=extent.bytes){throw IllegalStateException("live parent handoff measurement drift")}
-            consume(payload);journalStreamCheck(guard)
-        }finally{owner.close()}
-    })
+private func withManagedChannelParentHandoff(parent:OperationId,root:OperationRootSource,run:RunId,thread:ThreadId,epoch:Int64,
+    plan:NormalizedOperationPlan,allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>,consume:(String)->Unit,
+    prepared!:Bool=false):Unit{
+    let owner=allocate(65536)
+    try{
+        owner.ensureRetainedPeak(1048576)
+        let digests = ManagedChannelHandoffDigests()
+        withLivePolicyPlanEncoding(plan, allocate, guard, { encoded =>
+            digests.parent = modelPolicySha256Text(encoded)
+        })
+        let binding=plan.canonicalArguments.field("host_plan").getOrThrow().field("binding").getOrThrow()
+        let source=match(root){case OperationRootSource.Committed(value)=>objectValue([
+            ValueField("kind",textValue("committed")),ValueField("decision_id",textValue(value.decisionId.value)),
+            ValueField("scoped_tool_call_id",textValue(value.scopedToolCallId.value))])
+            case OperationRootSource.Direct(_)=>objectValue([ValueField("kind",textValue("user_direct"))])}
+        let schema = if (prepared) { "axyndra.managed-channel-owned-parent-prepared/v1" }
+            else { "axyndra.managed-channel-owned-parent-handoff/v1" }
+        let value=objectValue([ValueField("schema",textValue(schema)),
+            ValueField("parent_operation_id",textValue(parent.value)),ValueField("run_id",textValue(run.value)),
+            ValueField("thread_id",textValue(thread.value)),ValueField("epoch",integerValue(epoch)),
+            ValueField("lane_id",binding.field("lane_id").getOrThrow()),
+            ValueField("root_item_id",textValue(root.itemId().value)),ValueField("root_call_id",textValue(root.callId())),
+            ValueField("parent_plan_sha256",textValue(digests.parent)),
+            ValueField("parent_binding_digest",textValue(plan.bindingDigest)),ValueField("source",source)])
+        let extent=livePolicyStoredExtent(value)
+        owner.ensureRetainedPeak(journalStreamAdd(contextReadMetadataPeak(extent.bytes,extent.nodes),extent.bytes*4))
+        let payload=encodeStoredValue(value)
+        if(payload.size!=extent.bytes){throw IllegalStateException("live parent handoff measurement drift")}
+        consume(payload);journalStreamCheck(guard)
+    }finally{owner.close()}
 }
 
 func requireManagedChannelOwnedParentSource(tx:SqliteTransaction,root:OperationRootSource,
@@ -199,18 +204,9 @@ func requireManagedChannelOwnedParentSource(tx:SqliteTransaction,root:OperationR
 func withManagedChannelPreparedParentMarker(parent:OperationId,root:OperationRootSource,run:RunId,thread:ThreadId,
     epoch:Int64,plan:NormalizedOperationPlan,allocate:(Int64)->LogicalJsonOwnerReservation,
     guard:()->Result<Unit>,consume:(String)->Unit):Unit{
-    // The exact handoff descriptor is domain-neutral Source/plan metadata.
-    // Reuse its owned encoding, with an independent prepared marker schema.
-    withManagedChannelParentHandoff(parent,root,run,thread,epoch,plan,allocate,guard,{payload=>
-        let owner=allocate(65536)
-        try{
-            let meter=StoredValuePaymentMeter(payload,owner);let nodes=meter.complete()
-            owner.ensureRetainedPeak(journalStreamAdd(contextReadMetadataPeak(payload.size,nodes),payload.size*4))
-            let value=decodeStoredValue(payload)
-            value.put("schema",textValue("axyndra.managed-channel-owned-parent-prepared/v1"))
-            let expected=encodeStoredValue(value);consume(expected);journalStreamCheck(guard)
-        }finally{owner.close()}
-    })
+    // Only the schema differs. Encode it directly rather than retaining a
+    // second decoded handoff while the original SQL cell is being scanned.
+    withManagedChannelParentHandoff(parent,root,run,thread,epoch,plan,allocate,guard,consume,prepared:true)
 }
 
 func requireManagedChannelPreparedParentMarker(tx:SqliteTransaction,parent:OperationId,root:OperationRootSource,
@@ -465,21 +461,26 @@ func requireManagedChannelChildPreparedTuple(tx:SqliteTransaction,root:Operation
             [SqlParameter.Text(child.value),SqlParameter.Text(run.value),SqlParameter.Text(thread.value)],allocate,guard,{actual=>
                 if(canonicalAgentValue(decodeStoredValue(actual))!=canonicalAgentValue(evidence)){
                     throw IllegalStateException("live child changed its complete original prepared Source/approval evidence")}})
-        match(phase){case ManagedChannelChildPhase.WaitingApproval=>
-            livePolicyRequireOne(tx,"SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM approvals WHERE operation_id=?)",
-                [SqlParameter.Text(child.value)],"live waiting child already has an unrelated durable approval")
-            case _=>()}
-        match(phase){case ManagedChannelChildPhase.Executing=>
-            withManagedChannelChildHandoff(parent,child,root,run,thread,epoch,parentPlan,childPlan,requestKey,callId,allocate,guard,{expectedPayload=>
-                withLivePolicyStoredValue(tx,"payload"," FROM audit_events WHERE operation_id=? AND run_id=? AND thread_id=? "+
-                    "AND kind='operation_execution_handoff'",
-                    [SqlParameter.Text(child.value),SqlParameter.Text(run.value),SqlParameter.Text(thread.value)],allocate,guard,{actual=>
-                        if(actual!=expectedPayload){throw IllegalStateException("live child handoff changed its actual full Source/plan")}})})
-            case _=>livePolicyRequireOne(tx,"SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE operation_id=? "+
-                "AND kind='operation_execution_handoff')",[SqlParameter.Text(child.value)],
-                "live child already has an execution handoff before its actual phase")}
-        journalStreamCheck(guard)
     }finally{tupleOwner.close()}
+    match(phase){case ManagedChannelChildPhase.WaitingApproval=>
+        livePolicyRequireOne(tx,"SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM approvals WHERE operation_id=?)",
+            [SqlParameter.Text(child.value)],"live waiting child already has an unrelated durable approval")
+        case _=>()}
+    match(phase){case ManagedChannelChildPhase.Executing=>
+        withManagedChannelChildHandoff(parent,child,root,run,thread,epoch,parentPlan,childPlan,requestKey,callId,allocate,guard,{expectedPayload=>
+            withLivePolicyStoredValue(tx,"payload"," FROM audit_events WHERE operation_id=? AND run_id=? AND thread_id=? "+
+                "AND kind='operation_execution_handoff'",
+                [SqlParameter.Text(child.value),SqlParameter.Text(run.value),SqlParameter.Text(thread.value)],allocate,guard,{actual=>
+                    if(actual!=expectedPayload){throw IllegalStateException("live child handoff changed its actual full Source/plan")}})})
+        case _=>livePolicyRequireOne(tx,"SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE operation_id=? "+
+            "AND kind='operation_execution_handoff')",[SqlParameter.Text(child.value)],
+            "live child already has an execution handoff before its actual phase")}
+    journalStreamCheck(guard)
+}
+
+private class ManagedChannelHandoffDigests {
+    var parent = ""
+    var child = ""
 }
 
 func withManagedChannelChildHandoff(parent:OperationId,child:OperationId,root:OperationRootSource,run:RunId,thread:ThreadId,
@@ -487,52 +488,76 @@ func withManagedChannelChildHandoff(parent:OperationId,child:OperationId,root:Op
     allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>,consume:(String)->Unit):Unit{
     if(!managedChannelOwnedChildAllowed(parentPlan,childPlan)){
         throw IllegalStateException("actual child handoff has no exact original paid parent/read")}
-    withLivePolicyPlanEncoding(parentPlan,allocate,guard,{parentEncoded=>
-        withLivePolicyPlanEncoding(childPlan,allocate,guard,{childEncoded=>
-            let owner=allocate(65536)
-            try{
-                // Prepay complete actual scalar extents before wrappers,
-                // digest encoders or SQL parameter copies are allocated.
-                var bytes:Int64=65536
-                for(value in [parent.value,child.value,run.value,thread.value,root.itemId().value,root.callId(),callId,
-                    requestKey,parentPlan.bindingDigest,childPlan.bindingDigest]){
-                    bytes=journalStreamAdd(bytes,value.size)}
-                match(root){case OperationRootSource.Committed(value)=>
-                    bytes=journalStreamAdd(bytes,journalStreamAdd(value.decisionId.value.size,value.scopedToolCallId.value.size));case _=>()}
-                let binding=parentPlan.canonicalArguments.field("host_plan").getOrThrow().field("binding").getOrThrow()
-                bytes=journalStreamAdd(bytes,httpIntentText(binding,"lane_id").size)
-                owner.ensureRetainedPeak(contextReadMetadataRawPeak(bytes))
-                let source=match(root){case OperationRootSource.Committed(value)=>objectValue([
-                    ValueField("kind",textValue("committed")),ValueField("decision_id",textValue(value.decisionId.value)),
-                    ValueField("scoped_tool_call_id",textValue(value.scopedToolCallId.value))])
-                    case OperationRootSource.Direct(_)=>objectValue([ValueField("kind",textValue("user_direct"))])}
-                let value=objectValue([ValueField("schema",textValue("axyndra.managed-channel-owned-child-handoff/v1")),
-                    ValueField("parent_operation_id",textValue(parent.value)),ValueField("operation_id",textValue(child.value)),
-                    ValueField("run_id",textValue(run.value)),ValueField("thread_id",textValue(thread.value)),ValueField("epoch",integerValue(epoch)),
-                    ValueField("lane_id",binding.field("lane_id").getOrThrow()),
-                    ValueField("root_item_id",textValue(root.itemId().value)),ValueField("root_call_id",textValue(root.callId())),
-                    ValueField("child_call_id",textValue(callId)),ValueField("request_key",textValue(requestKey)),
-                    ValueField("sequence",childPlan.canonicalArguments.field("sequence").getOrThrow()),
-                    ValueField("parent_plan_sha256",textValue(modelPolicySha256Text(parentEncoded))),
-                    ValueField("child_plan_sha256",textValue(modelPolicySha256Text(childEncoded))),
-                    ValueField("parent_binding_digest",textValue(parentPlan.bindingDigest)),
-                    ValueField("child_binding_digest",textValue(childPlan.bindingDigest)),ValueField("source",source)])
-                let extent=livePolicyStoredExtent(value)
-                owner.ensureRetainedPeak(journalStreamAdd(contextReadMetadataPeak(extent.bytes,extent.nodes),extent.bytes*4))
-                let encoded=encodeStoredValue(value)
-                if(encoded.size!=extent.bytes){throw IllegalStateException("actual child handoff encoding measurement drift")}
-                consume(encoded);journalStreamCheck(guard)
-            }finally{owner.close()}
+    let owner=allocate(65536)
+    try{
+        // The handoff owns both fixed-size hashes. Each full encoding stays
+        // inside its own paid callback and is gone before the next SQL read.
+        var bytes:Int64=65536
+        for(value in [parent.value,child.value,run.value,thread.value,root.itemId().value,root.callId(),callId,
+            requestKey,parentPlan.bindingDigest,childPlan.bindingDigest]){
+            bytes=journalStreamAdd(bytes,value.size)}
+        match(root){case OperationRootSource.Committed(value)=>
+            bytes=journalStreamAdd(bytes,journalStreamAdd(value.decisionId.value.size,value.scopedToolCallId.value.size));case _=>()}
+        let binding=parentPlan.canonicalArguments.field("host_plan").getOrThrow().field("binding").getOrThrow()
+        bytes=journalStreamAdd(bytes,httpIntentText(binding,"lane_id").size)
+        owner.ensureRetainedPeak(contextReadMetadataRawPeak(bytes))
+        let digests = ManagedChannelHandoffDigests()
+        withLivePolicyPlanEncoding(parentPlan, allocate, guard, { encoded =>
+            digests.parent = modelPolicySha256Text(encoded)
         })
-    })
+        withLivePolicyPlanEncoding(childPlan, allocate, guard, { encoded =>
+            digests.child = modelPolicySha256Text(encoded)
+        })
+        let source=match(root){case OperationRootSource.Committed(value)=>objectValue([
+            ValueField("kind",textValue("committed")),ValueField("decision_id",textValue(value.decisionId.value)),
+            ValueField("scoped_tool_call_id",textValue(value.scopedToolCallId.value))])
+            case OperationRootSource.Direct(_)=>objectValue([ValueField("kind",textValue("user_direct"))])}
+        let value=objectValue([ValueField("schema",textValue("axyndra.managed-channel-owned-child-handoff/v1")),
+            ValueField("parent_operation_id",textValue(parent.value)),ValueField("operation_id",textValue(child.value)),
+            ValueField("run_id",textValue(run.value)),ValueField("thread_id",textValue(thread.value)),ValueField("epoch",integerValue(epoch)),
+            ValueField("lane_id",binding.field("lane_id").getOrThrow()),
+            ValueField("root_item_id",textValue(root.itemId().value)),ValueField("root_call_id",textValue(root.callId())),
+            ValueField("child_call_id",textValue(callId)),ValueField("request_key",textValue(requestKey)),
+            ValueField("sequence",childPlan.canonicalArguments.field("sequence").getOrThrow()),
+            ValueField("parent_plan_sha256",textValue(digests.parent)),
+            ValueField("child_plan_sha256",textValue(digests.child)),
+            ValueField("parent_binding_digest",textValue(parentPlan.bindingDigest)),
+            ValueField("child_binding_digest",textValue(childPlan.bindingDigest)),ValueField("source",source)])
+        let extent=livePolicyStoredExtent(value)
+        owner.ensureRetainedPeak(journalStreamAdd(contextReadMetadataPeak(extent.bytes,extent.nodes),extent.bytes*4))
+        let encoded=encodeStoredValue(value)
+        if(encoded.size!=extent.bytes){throw IllegalStateException("actual child handoff encoding measurement drift")}
+        consume(encoded);journalStreamCheck(guard)
+    }finally{owner.close()}
 }
 
 func managedChannelApprovalPhase(value:?ApprovalRequest):ManagedChannelChildPhase{
     match(value){case Some(_)=>ManagedChannelChildPhase.WaitingApproval;case None=>ManagedChannelChildPhase.Prepared}
 }
+// One synchronous SQL proof owns its temporary cell scans, plan encoders and
+// comparisons. Charge each live phase separately on that reservation's SUM.
+// Independent payloads, process leases and output owners never use this scope.
+func withManagedChannelProof(allocate: (Int64) -> LogicalJsonOwnerReservation,
+    proof: ((Int64) -> LogicalJsonOwnerReservation) -> Unit): Unit {
+    let owner = allocate(65536)
+    try {
+        proof({ bytes =>
+            // The continuation reader starts at one byte, then measures
+            // every SQL cell and decoded node before reading the payload.
+            if (bytes != 65536 && bytes != 1) { throw IllegalStateException("unexpected managed metadata request") }
+            owner.derivePaidDataPhase328(bytes)
+        })
+    } finally { owner.close() }
+}
+
 func requireManagedChannelActiveResource(tx:SqliteTransaction,binding:AgentValue,
-    allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
+    reserve:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
     if(httpIntentText(binding,"resource_state")!="active"){return}
+    withManagedChannelProof(reserve, { allocate => verifyManagedChannelStartup(tx,binding,allocate,guard) })
+}
+
+private func verifyManagedChannelStartup(tx:SqliteTransaction,binding:AgentValue,
+    allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
     let startup=OperationId(httpIntentText(binding,"startup_operation_id"))
     livePolicyRequireOne(tx,"SELECT 1 FROM operations o JOIN runs r ON r.id=o.run_id JOIN operation_receipts p ON p.operation_id=o.id "+
         "JOIN operation_effect_records e ON e.operation_id=o.id WHERE o.id=? AND r.thread_id=? AND o.state='committed' "+
@@ -591,7 +616,7 @@ class ManagedChannelPrefixCursor{
 // receipt evidence, not a caller supplied tip/hash or replay permission.
 func requireManagedChannelKnownPrefix(tx:SqliteTransaction,root:OperationRootSource,parent:OperationId,
     run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,through:Int64,pending:?OperationId,
-    allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
+    reserve:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
     let cursor=ManagedChannelPrefixCursor()
     while(true){
         journalStreamCheck(guard)
@@ -604,6 +629,17 @@ func requireManagedChannelKnownPrefix(tx:SqliteTransaction,root:OperationRootSou
         if(rows.size!=1 || cursor.ordinal>=through){throw IllegalStateException("managed resource has another unsettled or duplicate child")}
         cursor.rowid=journalStreamInteger(rows[0].required(0));cursor.ordinal=journalStreamAdd(cursor.ordinal,1)
         let child=OperationId(rows[0].required(1))
+        withManagedChannelProof(reserve, { allocate =>
+            verifyManagedChannelPrefixEntry(tx,root,parent,child,run,thread,epoch,parentPlan,cursor,allocate,guard)
+        })
+    }
+    if(cursor.ordinal!=through){throw IllegalStateException("managed child prefix omitted a prior receipt")}
+    journalStreamCheck(guard)
+}
+
+private func verifyManagedChannelPrefixEntry(tx:SqliteTransaction,root:OperationRootSource,parent:OperationId,
+    child:OperationId,run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,cursor:ManagedChannelPrefixCursor,
+    allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
         withLivePolicyStoredValue(tx,"o.normalized_plan"," FROM operations o WHERE o.id=? AND o.run_id=?",
             [SqlParameter.Text(child.value),SqlParameter.Text(run.value)],allocate,guard,{encoded=>
                 let plan=decodeOperationPlan(encoded)
@@ -655,6 +691,19 @@ func requireManagedChannelKnownPrefix(tx:SqliteTransaction,root:OperationRootSou
                                 "known child lost its original exact durable approval")
                         }
                     })
+                let closes=tx.query("SELECT 1 FROM audit_events WHERE operation_id=? AND kind='managed_channel_resource_closed_v1' LIMIT 2",
+                    [SqlParameter.Text(child.value)])
+                let completedClose=plan.toolName==HOST_MANAGED_CHANNEL_CLOSE_TOOL &&
+                    !tx.query("SELECT 1 FROM operation_receipts WHERE operation_id=? AND outcome='completed'",
+                        [SqlParameter.Text(child.value)]).isEmpty()
+                if(completedClose){
+                    let operation=plan.canonicalArguments.field("operation").getOrThrow()
+                    if(closes.size!=1){throw IllegalStateException("managed close lost its unique lease marker")}
+                    livePolicyRequireOne(tx,"SELECT 1 FROM audit_events WHERE operation_id=? AND run_id=? AND thread_id=? "+
+                        "AND kind='managed_channel_resource_closed_v1' AND typeof(payload)='text' AND CAST(payload AS BLOB)=CAST(? AS BLOB)",
+                        [SqlParameter.Text(child.value),SqlParameter.Text(run.value),SqlParameter.Text(thread.value),
+                         SqlParameter.Text(httpIntentText(operation,"lease_id"))],"managed close changed its actual lease")
+                }else if(!closes.isEmpty()){throw IllegalStateException("uncompleted close cannot retire a lease")}
                 let rejected=tx.query("SELECT 1 FROM operation_receipts WHERE operation_id=? AND outcome='rejected'",[SqlParameter.Text(child.value)])
                 if(rejected.isEmpty()){
                     withManagedChannelChildHandoff(parent,child,root,run,thread,epoch,parentPlan,plan,managedChannelOwnedRequestKey(root.callId(),plan),
@@ -675,9 +724,6 @@ func requireManagedChannelKnownPrefix(tx:SqliteTransaction,root:OperationRootSou
                             [SqlParameter.Text(child.value)],allocate,guard,{detail=>
                                 if(witness!=detail){throw IllegalStateException("managed known receipt lost its exact complete terminal output")}})})
             })
-    }
-    if(cursor.ordinal!=through){throw IllegalStateException("managed child prefix omitted a prior receipt")}
-    journalStreamCheck(guard)
 }
 
 func prepareManagedChannelOwnedInvocationInTransaction(tx:SqliteTransaction,root:OperationRootSource,parent:OperationId,
@@ -845,6 +891,7 @@ func recordManagedChannelOwnedChildApprovalInTransaction(tx:SqliteTransaction,ro
             // This paid typed Error owner remains live while the separate
             // original-pool receipt encoder/writer allocates its own extent.
             writeManagedChannelReceipt(tx,child,run,thread,receipt,allocate,guard)
+            restoreManagedParentReview(tx, parent, child, run, thread, receipt, allocate)
         }finally{owner.close()}
     }
     journalStreamCheck(guard)
@@ -881,12 +928,33 @@ func writeManagedChannelReceipt(tx:SqliteTransaction,child:OperationId,run:RunId
 func settleManagedChannelOwnedChildInTransaction(tx:SqliteTransaction,root:OperationRootSource,parent:OperationId,
     child:OperationId,run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
     requestKey:String,callId:String,expected:?ApprovalRequest,receipt:VNextOperationReceipt,
-    allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
-    requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,parentPlan,allocate,guard)
+    allocate:(Int64)->LogicalJsonOwnerReservation,scanActive:()->Result<Unit>,guard:()->Result<Unit>):Unit{
+    // Only the source and prepared tuple reads share this validation window.
+    // Receipt publication, parent restoration and commit retain the full guard.
+    journalStreamCheck(guard)
+    requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,parentPlan,allocate,scanActive)
     requireManagedChannelChildPreparedTuple(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,callId,expected,
-        ManagedChannelChildPhase.Executing,allocate,guard)
+        ManagedChannelChildPhase.Executing,allocate,scanActive)
+    journalStreamCheck(guard)
     if(receipt.outcome==OperationOutcome.Rejected){throw IllegalStateException("handed-off work cannot become unexecuted rejection")}
     let operation=childPlan.canonicalArguments.field("operation").getOrThrow()
+    if (receipt.outcome == OperationOutcome.Failed && httpIntentText(receipt.detail, "code") == "plugin.lifecycle_capacity") {
+        if (httpIntentText(operation, "kind") != "spawn" || httpIntentText(operation, "role") != "auxiliary" ||
+            receipt.detail.field("started").getOrThrow().asBool() || httpIntentText(receipt.verification, "stage") != "before_spawn") {
+            throw IllegalStateException("quota refusal does not describe an unstarted auxiliary")
+        }
+        let prior = journalStreamInteger(childPlan.canonicalArguments.field("sequence").getOrThrow().asNumberText()) - 1
+        requireManagedChannelChildExecutionApproval(tx,child,childPlan,expected,agentUtcMillis(),allocate,scanActive)
+        requireManagedChannelKnownPrefix(tx,root,parent,run,thread,epoch,parentPlan,prior,Some(child),allocate,scanActive)
+        requireManagedChannelActiveResource(tx,childPlan.canonicalArguments.field("binding").getOrThrow(),allocate,scanActive)
+        livePolicyRequireOne(tx,"SELECT 1 WHERE EXISTS (SELECT 1 FROM derived_operation_admissions a "+
+            "JOIN operation_effect_records e ON e.operation_id=a.operation_id JOIN operation_receipts r ON r.id=e.reserved_receipt_id "+
+            "AND r.operation_id=a.operation_id WHERE a.parent_operation_id=? AND a.call_sequence<=? AND e.tool_id=? AND r.outcome='completed') "+
+            "AND NOT EXISTS (SELECT 1 FROM audit_events WHERE operation_id=? AND kind='managed_channel_resource_bound_v1')",
+            [SqlParameter.Text(parent.value),SqlParameter.Int64Value(prior),SqlParameter.Text(HOST_MANAGED_CHANNEL_WRITE_TOOL),
+             SqlParameter.Text(child.value)],"reverse quota failure requires a completed write and no auxiliary binding")
+        journalStreamCheck(guard)
+    }
     if(receipt.outcome==OperationOutcome.Completed && httpIntentText(operation,"kind")=="spawn"){
         let output=receipt.detail
         if(!httpIntentExactFields(output,["schema","lease_id","launch_digest","resource_binding","process_id"]) ||
@@ -920,6 +988,7 @@ func settleManagedChannelOwnedChildInTransaction(tx:SqliteTransaction,root:Opera
             throw IllegalStateException("partial or uncertain write cannot become completed")}
     }
     writeManagedChannelReceipt(tx,child,run,thread,receipt,allocate,guard)
+    if (expected.isSome()) { restoreManagedParentReview(tx, parent, child, run, thread, receipt, allocate) }
     if(receipt.outcome==OperationOutcome.Completed && httpIntentText(operation,"kind")=="spawn"){
         withLivePolicyStoredValue(tx,"detail"," FROM operation_receipts WHERE operation_id=?",[SqlParameter.Text(child.value)],allocate,guard,{detail=>
             tx.execute("INSERT INTO audit_events(thread_id,run_id,operation_id,kind,payload,created_at_millis) "+
@@ -972,7 +1041,11 @@ func verifyManagedChannelOwnedParentTerminalInTransaction(tx:SqliteTransaction,r
     let rejected=tx.query("SELECT 1 FROM operations WHERE id=? AND run_id=? AND state='rejected'",
         [SqlParameter.Text(parent.value),SqlParameter.Text(run.value)])
     let phase=if(rejected.isEmpty()){ManagedChannelParentPhase.Executing}else{ManagedChannelParentPhase.RejectedWithoutHandoff}
-    requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,plan,allocate,guard,phase:phase)
+    // Model block encoding overlaps its SQL cell comparison. Both are
+    // synchronous phases of this proof, independent of the retained output.
+    withManagedChannelProof(allocate, { reserve =>
+        requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,plan,reserve,guard,phase:phase)
+    })
     let rows=tx.query("SELECT COUNT(*) FROM derived_operation_admissions WHERE parent_operation_id=?",[SqlParameter.Text(parent.value)])
     if(rows.size!=1){throw IllegalStateException("managed parent has ambiguous child inventory")}
     let count=journalStreamInteger(rows[0].required(0))
@@ -1049,19 +1122,23 @@ func recordManagedChannelOwnedStopInTransaction(tx:SqliteTransaction,root:Operat
 }
 func verifyManagedChannelOwnedEffectExecutingInTransaction(tx:SqliteTransaction,root:OperationRootSource,parent:OperationId,
     child:OperationId,run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
-    requestKey:String,callId:String,expected:?ApprovalRequest,allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
-    requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,parentPlan,allocate,guard)
-    requireManagedChannelChildPreparedTuple(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,callId,expected,
-        ManagedChannelChildPhase.Executing,allocate,guard)
-    requireManagedChannelChildExecutionApproval(tx,child,childPlan,expected,agentUtcMillis(),allocate,guard)
+    requestKey:String,callId:String,expected:?ApprovalRequest,reserve:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
+    withManagedChannelProof(reserve, { allocate =>
+        requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,parentPlan,allocate,guard)
+        requireManagedChannelChildPreparedTuple(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,callId,expected,
+            ManagedChannelChildPhase.Executing,allocate,guard)
+        requireManagedChannelChildExecutionApproval(tx,child,childPlan,expected,agentUtcMillis(),allocate,guard)
+    })
     requireManagedChannelKnownPrefix(tx,root,parent,run,thread,epoch,parentPlan,
-        journalStreamInteger(childPlan.canonicalArguments.field("sequence").getOrThrow().asNumberText())-1,Some(child),allocate,guard)
-    requireManagedChannelActiveResource(tx,childPlan.canonicalArguments.field("binding").getOrThrow(),allocate,guard)
+        journalStreamInteger(childPlan.canonicalArguments.field("sequence").getOrThrow().asNumberText())-1,Some(child),reserve,guard)
+    requireManagedChannelActiveResource(tx,childPlan.canonicalArguments.field("binding").getOrThrow(),reserve,guard)
 }
 func verifyManagedChannelOwnedResourceInTransaction(tx:SqliteTransaction,root:OperationRootSource,parent:OperationId,
     run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,binding:AgentValue,
     allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
-    requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,parentPlan,allocate,guard)
+    withManagedChannelProof(allocate, { phase =>
+        requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,parentPlan,phase,guard)
+    })
     if(validateManagedChannelRuntimeBinding(binding).isError() || httpIntentText(binding,"resource_state")!="active"){
         throw IllegalStateException("managed read/activation has no exact active resource binding")}
     let frozen=parentPlan.canonicalArguments.field("host_plan").getOrThrow().field("binding").getOrThrow()
@@ -1202,7 +1279,10 @@ func verifyManagedChannelActualTerminalInTransaction(tx:SqliteTransaction,root:O
         requireManagedChannelExpectedParentApproval(tx,root,parent,run,thread,epoch,plan,approval,allocate,guard)
         if(kind!="user_rejected" || !result.isError){throw IllegalStateException("unexecuted parent rejection cannot become protocol completion")}
     }
-    verifyManagedChannelOwnedParentTerminalInTransaction(tx,root,parent,run,thread,epoch,plan,result,allocate,guard,terminalKind:kind)
+    // The fixed-FD callback holds the complete output throughout this
+    // synchronous comparison. Bill concurrent reads on top of that output.
+    verifyManagedChannelOwnedParentTerminalInTransaction(tx,root,parent,run,thread,epoch,plan,result,
+        { bytes => owner.derivePaidDataPhase328(bytes) },guard,terminalKind:kind)
     recordManagedChannelActualTerminalWitness(tx,root,parent,run,thread,epoch,plan,result,descriptor,owner,retainedPeak,allocate,guard)
     journalStreamCheck(verifyFixedFD);journalStreamCheck(guard)
 }

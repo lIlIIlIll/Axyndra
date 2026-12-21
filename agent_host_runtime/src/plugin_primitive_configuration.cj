@@ -130,6 +130,13 @@ class HostPrimitiveConfiguration111 {
     func invocationCapability(localTool:String,service!:String=""):Capability {
         hostPrimitiveCapability111(invocationName(localTool,service:service),namespace)
     }
+    func observationPayload(localTool: String): ?OrdinaryToolPayloadLimits {
+        if (!permitsService(localTool, "process.observe")) { return None }
+        match (selectedEntry(localTool).field("tool_payload_limits")) {
+            case Some(value) => ordinaryToolPayloadLimitsFromValue(value)
+            case None => None
+        }
+    }
     func mappedInvocation(localTool:String):Bool {
         (selectedEntry(localTool).field("invocation_capability") ?? nullValue()).unifiedKind==ValueKind.Object
     }
@@ -188,9 +195,13 @@ class HostPrimitiveConfiguration111 {
         try{
             if(pendingProcessProjection180.isSome()){throw IllegalStateException("an original process projection allocation remains held")}
             let child=payment.deriveRetainedLease();pendingProcessProjection180=Some(child)
-            if(processProjections180.size>(Int64.Max-1048576)/4096){throw LogicalJsonPayloadError("process projection registry SUM overflow")}
-            child.ensureRetainedPeak(processProjections180.size*4096+1048576)
+            // Each retained entry pays for its own pointer in both list
+            // backings, including growth slack. Earlier entries stay paid;
+            // do not invoice their entire list again on each insertion.
+            let registryBytes: Int64 = 65536
+            child.ensureRetainedPeak(registryBytes)
             let meter=HostPaidValueProjection151(child)
+            meter.fundProcessStorage180(registryBytes)
             processProjections180.add(meter);pendingProcessProjection180=None<LogicalJsonOwnerReservation>
             meter
         }finally{planLock.unlock()}
@@ -349,15 +360,24 @@ private class HostPrimitivePlanData111 {
         producerPayment111 = Some(producer)
         // The original formatter/scanner control is funded BEFORE measuring.
         producer.ensureRetainedPeak(1048576)
-        let bytes = logicalJsonWriteReservationBytes(source, 8388608)
+        // Check the original depth and node limits before measuring. Charge
+        // every copy for the default writer's actual escape extent, rather
+        // than treating all retained ASCII as six-byte escape sequences.
         let nodes = logicalJsonValueNodeCount(source)
-        let dataInvoice = bytes * 16 + nodes * 512
+        let measured = hostProjectionMeasure151(source, { size => producer.ensureRetainedPeak(size) })
+        if (measured.bytes > 8388608 || measured.nodes != nodes) {
+            throw LogicalJsonPayloadError("primitive copy exceeds its original JSON bounds")
+        }
+        let dataInvoice = measured.bytes * 16 + nodes * 512
         // Keep every original graph/codec multiplier and maximum. Both full
         // source/encoded input and independently copied DOM overlap here.
         producer.ensureRetainedPeak(dataInvoice + 1048576)
         payment.ensureRetainedPeak(dataInvoice + 65536)
         producerSource111 = Some(source)
         producerText111 = Some(encodeAgentValue(producerSource111.getOrThrow()))
+        if (producerText111.getOrThrow().size != measured.bytes) {
+            throw LogicalJsonPayloadError("primitive copy encoding extent changed")
+        }
         copiedValue111 = parseUnifiedJson(producerText111.getOrThrow(), maxBytes: 8388608)
     }
     func copiedPlanProducerReturned111(): Unit {
@@ -571,8 +591,10 @@ func hostPrimitiveSelections111(document: AgentValue, namespace: String, package
         let tools = HashSet<String>()
         for (tool in plugin.field("tools").getOrThrow().items) {
             let localTool = httpIntentText(tool, "name")
-            if (!(httpIntentExactFields(tool, ["name", "profile", "services", "preparation_provider"]) ||
-                httpIntentExactFields(tool, ["name", "profile", "services", "preparation_provider", "invocation_capability"])) ||
+            let keys = ArrayList<String>(["name", "profile", "services", "preparation_provider"])
+            if (tool.field("invocation_capability").isSome()) { keys.add("invocation_capability") }
+            if (tool.field("tool_payload_limits").isSome()) { keys.add("tool_payload_limits") }
+            if (!httpIntentExactFields(tool, keys.toArray()) ||
                 !hostDocumentLogicalName(localTool) || tools.contains(localTool) ||
                 httpIntentText(tool, "profile") != "frozen-primitives-v1" ||
                 !hostDocumentLogicalName(httpIntentText(tool, "preparation_provider"))) {
@@ -598,6 +620,16 @@ func hostPrimitiveSelections111(document: AgentValue, namespace: String, package
                 return hostPluginResourceError("plugin.primitive_selection_invalid","process resources require their own exact selected contribution")}
             if(selectedServices.contains("process.observe") && selectedServices.size!=1){
                 return hostPluginResourceError("plugin.primitive_selection_invalid","process observations require their own exact selected contribution")}
+            match (tool.field("tool_payload_limits")) {
+                case Some(raw) =>
+                    let profile = ordinaryToolPayloadLimitsFromValue(raw)
+                    if (!selectedServices.contains("process.observe") || profile.isNone() ||
+                        profile.getOrThrow().contribution != localTool) {
+                        return hostPluginResourceError("plugin.primitive_selection_invalid",
+                            "payload limits require the exact process observation contribution")
+                    }
+                case None => ()
+            }
             let invocation=tool.field("invocation_capability") ?? textValue("extension.invoke")
             if(invocation.unifiedKind==ValueKind.Object) {
                 if(!httpIntentExactFields(invocation,["catalog","services"]) ||

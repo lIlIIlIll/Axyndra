@@ -493,8 +493,8 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
         match(knownParentAllocation){
             case Some(allocate)=>match(transition.ownedCanonicalParent){
                 case Some(scope)=>if(isManagedChannelOwnedParentPlan(scope.plan)){
-                    withManagedKnownCanonicalParentCommit(transaction,transition,scope,allocate,{=>
-                        commitOperationTransitionOriginal(transaction,transition)})
+                    withManagedKnownCanonicalParentCommit(transaction,transition,scope,allocate,{ appended =>
+                        commitOperationTransitionOriginal(transaction,transition,appended: Some(appended))})
                 }else{withLiveKnownCanonicalParentCommit(transaction,transition,scope,allocate,{=>
                     commitOperationTransitionOriginal(transaction,transition)})}
                 case None=>commitOperationTransitionOriginal(transaction,transition)}
@@ -506,7 +506,8 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
 
     private func commitOperationTransitionOriginal(
         transaction: SqliteTransaction,
-        transition: ThreadTransition
+        transition: ThreadTransition,
+        appended!: ?ApprovalSettlementAppend = None
     ): Unit {
         let item = transition.committedItems[0]
         let receipt = transition.operationReceipt.getOrThrow()
@@ -592,7 +593,7 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
             }
         )
         insertThreadItem(transaction, item)
-        settleCanonicalApprovalContinuation(transaction, transition, item, receipt, observedState)
+        settleCanonicalApprovalContinuation(transaction, transition, item, receipt, observedState, appended: appended)
         transaction.execute(
             "UPDATE runs SET state=" + sqliteText(transition.nextRunState) +
                 " WHERE id=" + sqliteText(runId.value) + " AND thread_id=" +
@@ -606,6 +607,45 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
         transaction: SqliteTransaction,
         receipt: VNextOperationReceipt
     ): Unit {
+        if (receipt.outcome == OperationOutcome.Failed && receipt.detail.unifiedKind == ValueKind.Object &&
+            httpIntentText(receipt.detail, "error") == "hub.process_broker_persist_required") {
+            let rows = transaction.query("SELECT c.id FROM operations p JOIN derived_operation_admissions a " +
+                "ON a.parent_operation_id=p.id JOIN operations c ON c.id=a.operation_id AND c.run_id=p.run_id " +
+                "AND c.tool_call_item_id=p.tool_call_item_id JOIN operation_effect_records e ON e.operation_id=c.id " +
+                "JOIN operation_receipts r ON r.id=e.reserved_receipt_id AND r.operation_id=c.id " +
+                "WHERE p.id=? AND p.state='executing' AND a.root_operation_id=p.id AND a.depth=1 AND c.state='failed' " +
+                "AND e.tool_id=? AND r.outcome='failed' AND r.detail=? AND r.verification=? " +
+                "AND (SELECT COUNT(*) FROM derived_operation_admissions d WHERE d.parent_operation_id=p.id)=1",
+                [SqlParameter.Text(receipt.operationId.value), SqlParameter.Text(HOST_PLUGIN_CHILD_TOOL111),
+                 SqlParameter.Text(encodeStoredValue(brokerRefusalDetail180())),
+                 SqlParameter.Text(encodeStoredValue(brokerRefusalVerification180()))])
+            channelStoreRequire(rows.size == 1)
+            requireBrokerRefusalAudit180(transaction, OperationId(rows[0].required(0)))
+        }
+        if (receipt.outcome == OperationOutcome.Unknown &&
+            httpIntentText(receipt.detail, "code") == "managed_channel.reverse_quota_unresolved") {
+            // Also guard the detached receipt path. An error string alone
+            // cannot stand in for a committed failure of this parent's child.
+            let fields = receipt.detail.field("fields").getOrThrow().items
+            if (fields.size != 1 || httpIntentText(fields[0], "name") != "child_operation_id") {
+                throw IllegalStateException("missing reverse quota child")
+            }
+            let expected = objectValue([ValueField("code", textValue("plugin.lifecycle_capacity")),
+                ValueField("started", boolValue(false))])
+            livePolicyRequireOne(transaction, "SELECT 1 FROM derived_operation_admissions a " +
+                "JOIN operations c ON c.id=a.operation_id JOIN operations p ON p.id=a.parent_operation_id " +
+                "JOIN operation_effect_records e ON e.operation_id=c.id " +
+                "JOIN operation_receipts r ON r.id=e.reserved_receipt_id AND r.operation_id=c.id " +
+                "WHERE p.id=? AND p.state='executing' AND c.id=? AND a.root_operation_id=p.id AND a.depth=1 " +
+                "AND c.run_id=p.run_id AND c.tool_call_item_id=p.tool_call_item_id AND c.state='failed' " +
+                "AND e.tool_id=? AND r.outcome='failed' AND r.detail=? AND r.verification=? " +
+                "AND NOT EXISTS (SELECT 1 FROM derived_operation_admissions n WHERE n.parent_operation_id=p.id " +
+                "AND n.call_sequence>a.call_sequence)",
+                [SqlParameter.Text(receipt.operationId.value), SqlParameter.Text(httpIntentText(fields[0], "value")),
+                 SqlParameter.Text(HOST_MANAGED_CHANNEL_SPAWN_TOOL), SqlParameter.Text(encodeStoredValue(expected)),
+                 SqlParameter.Text(encodeStoredValue(objectValue([ValueField("stage", textValue("before_spawn"))])))],
+                "reverse quota failure is not the actual final child")
+        }
         transaction.execute(
             "INSERT INTO operation_receipts " +
                 "(id,operation_id,outcome,detail,verification,created_at_millis) VALUES (" +

@@ -88,7 +88,21 @@ public class HostHubDerivedProcessLease180 {
         match(rootTicket180){case Some(ticket)=>
             match(probeActualHostCurrent180(ticket)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             rootPort180.getOrThrow().verifyHubProcessRootHandoff180(ticket)
-            case None=>port.getOrThrow().verifyHubProcessService180(source.getOrThrow(),parent,child,run,thread,epoch,plan)}
+            case None =>
+                let original = source.getOrThrow()
+                match (original) {
+                    case OperationRootSource.Direct(_) =>
+                        // Direct verification can call back into the live Source.
+                        port.getOrThrow().verifyHubProcessService180(original,parent,child,run,thread,epoch,plan)
+                    case OperationRootSource.Committed(_) =>
+                        // current() may overlap cancellation. Order the local
+                        // Store read with the revocation mark, not its callbacks.
+                        synchronized(lock) {
+                            if (revoked) { return processLeaseDenied180("hub.process_service_revoked") }
+                            port.getOrThrow().verifyHubProcessService180(original,parent,child,run,thread,epoch,plan)
+                        }
+                }
+        }
     }
     public func acquirePhysicalEffect180():Result<ToolExecutionHandoffLease>{
         match(check()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
@@ -337,7 +351,8 @@ public class HostHubDerivedProcessLease180 {
             if((httpIntentText(request,"op")!="start" && !(httpIntentText(request,"op")=="restart" && recovered)) ||
                 (physicalGeneration!=0 && httpIntentText(spec,"restart")=="no" && !explicitRestart)){
                 return processLeaseDenied180("hub.process_restart_not_admitted")}
-            meter.fundAdditional151(65536,16)
+            meter.fundProcessStorage180(65536)
+            meter.fundAdditional151(0,16)
             physicalGeneration+=1;launchPending=true;explicitRestart=false
             Result.Ok(physicalGeneration)
         }finally{lock.unlock()}
@@ -543,6 +558,7 @@ public class HostHubDerivedProcessLease180 {
         result
     }
     public func retainData180(bytes:Int64,nodes:Int64):Unit{meter.fundAdditional151(bytes,nodes)}
+    public func retainProcessStorage180(bytes: Int64): Unit { meter.fundProcessStorage180(bytes) }
     // The actual Root ticket may authorize only the complete request frozen
     // in that original canonical child. A valid ticket is not an arbitrary
     // process-service capability for different request arguments.

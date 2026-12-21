@@ -106,8 +106,10 @@ class HostManagedChannelTerminalDataOwner <: AcknowledgedOperationTerminalDataOw
     private var fullCurrent:?()->Result<Unit>
     private var typedAcknowledgementStarted=false
     private var typedAcknowledged=false
+    private var directSession: ?HostManagedChannelOwnedSession
     init(session:HostDocumentDataSession,lease:ToolResultPayloadLease,
-        localCurrent:()->Result<Unit>,fullCurrent:()->Result<Unit>){
+        localCurrent:()->Result<Unit>,fullCurrent:()->Result<Unit>,directSession: ?HostManagedChannelOwnedSession){
+        this.directSession = directSession
         this.session=session;this.lease=lease;this.localCurrent=Some(localCurrent);this.fullCurrent=Some(fullCurrent)
     }
     public func withRetainedOutput(actual:ToolResultPayloadLease,
@@ -169,7 +171,22 @@ class HostManagedChannelTerminalDataOwner <: AcknowledgedOperationTerminalDataOw
         // An earlier Unit closure or failed callback cannot acknowledge or
         // suppress retry of this actual same-Session physical cleanup.
         try{actual.close()}catch(_:Exception){()}
-        acknowledgeReleasedLease()
+        match (acknowledgeReleasedLease()) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
+        }
+        // Without a pending child no Kernel continuation exists to return
+        // the invocation. Close it only after the output ACK, outside this
+        // lock: the session checks actualAcknowledged() under its own lock.
+        lock.lock()
+        let invocation = try { directSession } finally { lock.unlock() }
+        if (let Some(original) <- invocation) {
+            match (original.close()) {
+                case Result.Err(error) => return Result.Err(error)
+                case Result.Ok(_) => lock.lock(); try { directSession = None } finally { lock.unlock() }
+            }
+        }
+        Result.Ok(())
     }
     private func beginRetainedContextFrame159():Bool{
         retainedContextFrameLock159.lock();try{
@@ -195,27 +212,39 @@ class HostManagedChannelTerminalDataOwner <: AcknowledgedOperationTerminalDataOw
     func actualAcknowledged():Bool{lock.lock();try{typedAcknowledged}finally{lock.unlock()}}
 }
 
+func copyManagedCanonicalOutput(output: AgentValue, backing: LogicalJsonOwnerReservation): AgentValue {
+    // Use the structural copy's own meter. Its scalar writer scratch ends
+    // before the independent tree is built, not at historical alias retirement.
+    let payment = HostPaidValueProjection151(backing)
+    let measured = payment.measureBorrowedValue151(output)
+    payment.fundAdditional151(measured.storageBytes * 2, measured.nodes + 1)
+    payment.fundProcessStorage180(8192)
+    hostProjectionCopy151(output)
+}
+
 // Actual configured endpoint supplies the same already-adopted Session and
 // physically completed final writer. Core alone finalizes the canonical parent.
 func hostMaterializeManagedChannelParentOutput(session:HostDocumentDataSession,context:ToolInvocationContext,
-    parent:PreparedToolInvocation,produce:(HostDocumentDataSession)->Result<HostServiceArtifactWriter>,
-    localCurrent:()->Result<Unit>,fullCurrent:()->Result<Unit>):Result<HostManagedChannelOwnedTerminal>{
+    parent:PreparedToolInvocation,resource:HostManagedOwnedChannelResource,
+    produce:(HostDocumentDataSession)->Result<HostServiceArtifactWriter>,
+    localCurrent:()->Result<Unit>,fullCurrent:()->Result<Unit>,
+    directSession: ?HostManagedChannelOwnedSession):Result<HostManagedChannelOwnedTerminal>{
     match(fullCurrent()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
     let physical=match(session.retainExecutionCustody()){
         case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
     var decoded=session.run({actual=>
         let writer=match(produce(actual)){case Result.Err(error)=>return Result<AgentValue>.Err(error);case Result.Ok(value)=>value}
-        actual.readPrivateManagedChannelTerminal(writer,context,parent,localCurrent)})
+        actual.readPrivateManagedChannelTerminal(writer,context,parent,resource,localCurrent)})
     var transferred=false
     try{
         let descriptor=match(decoded){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         match(session.releaseManagedChannelTerminalTransient()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         match(fullCurrent()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         let slot=HostManagedChannelTerminalOwnerSlot()
-        let lease=match(session.captureManagedChannelOutputLease({=>slot.acknowledge()})){
+        let (lease, copied) = match(session.captureManagedChannelOutputLease(resource, {=>slot.acknowledge()})){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
-        let owner=HostManagedChannelTerminalDataOwner(session,lease,localCurrent,fullCurrent);slot.owner=Some(owner)
-        let result=ToolResult(parent.call.callId,descriptor.field("output").getOrThrow(),
+        let owner=HostManagedChannelTerminalDataOwner(session,lease,localCurrent,fullCurrent,directSession);slot.owner=Some(owner)
+        let result=ToolResult(parent.call.callId,copied,
             isError:descriptor.field("is_error").getOrThrow().asBool(),receiptId:parent.operationId.value,payloadLease:Some(lease))
         transferred=true;Result.Ok(HostManagedChannelOwnedTerminal(result,owner))
     }finally{

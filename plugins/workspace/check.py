@@ -167,6 +167,15 @@ class WorkspacePackageTests(unittest.TestCase):
         self.reject('read', {'path': 'binary'}, 'tool.read_binary')
     def test_lexical_and_symlink_escape_rejected(self):
         self.reject('read', {'path': '../outside.txt'}, 'workspace.path_escape')
+        with Protocol(self.root) as wire:
+            wire.hello()
+            wire.invoke('write', {'input': {'path': '../outside.txt', 'content': 'forbidden'}},
+                        kind='prepare', operation_id='')
+            result = wire.receive()
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['result']['error'], 'workspace.path_unsupported')
+        self.reject('write', {'path': '../outside.txt', 'content': 'forbidden'}, 'workspace.path_escape')
+        self.assertEqual((self.base / 'outside.txt').read_text(), 'outside\n')
         (self.root / 'link').symlink_to(self.base / 'outside.txt')
         self.reject('read', {'path': 'link'}, 'workspace.path_escape')
     def test_special_sensitive_targets_not_silently_authorized(self):

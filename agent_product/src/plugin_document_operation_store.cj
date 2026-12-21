@@ -12,7 +12,9 @@ import agent_extension_runtime.*
 // allocation authority for loading compact plans.
 func productOperationStore(database: SqliteDatabase,
     derivedSettlementFailureObserver!: ?(String, String, String, String) -> Unit = None,
-    planExecutionAllocation!: ?(Int64) -> LogicalJsonOwnerReservation = None): DurableOperationStore {
+    planExecutionAllocation!: ?(Int64) -> LogicalJsonOwnerReservation = None,
+    processRegistryAllocation!: ?(Int64) -> LogicalJsonOwnerReservation = None): DurableOperationStore {
     hostOperationStore(database, derivedSettlementFailureObserver: derivedSettlementFailureObserver,
+        processRegistryAllocation: processRegistryAllocation,
         planExecutionAllocation: planExecutionAllocation)
 }

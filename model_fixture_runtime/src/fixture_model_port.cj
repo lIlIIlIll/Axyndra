@@ -287,14 +287,14 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
                 )
             )
         }
-        if ((lastText == "fixture approval safe" || lastText == "fixture approval dangerous" || lastText ==
-            "fixture approval ask" || lastText == "fixture approval execution failure") && hasTool(request.tools,
-            if (lastText == "fixture approval safe" || lastText == "fixture approval execution failure") {
-                "write"
-            } else {
-                "bash"
-            })) {
-            let block = if (lastText == "fixture approval safe" || lastText == "fixture approval execution failure") {
+        let approvalTool = match (lastText) {
+            case "fixture approval safe" | "fixture approval execution failure" => "write"
+            case "fixture approval ask" | "fixture approval dangerous" =>
+                if (hasTool(request.tools, "bash")) { "bash" } else { "plugin.axyndra:shell.service.stdio.bash" }
+            case _ => ""
+        }
+        if (approvalTool != "" && hasTool(request.tools, approvalTool)) {
+            let block = if (approvalTool == "write") {
                 domain.ModelBlock(
                     domain.ModelBlockKind.ToolCall,
                     callId: if (lastText == "fixture approval safe") {
@@ -318,7 +318,7 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
                 domain.ModelBlock(
                     domain.ModelBlockKind.ToolCall,
                     callId: "fixture-approval-risk",
-                    name: "bash",
+                    name: approvalTool,
                     arguments: domain.objectValue(
                         [domain.ValueField("command",
                             domain.textValue(if (lastText == "fixture approval dangerous") {

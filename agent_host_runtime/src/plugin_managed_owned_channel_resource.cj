@@ -19,6 +19,9 @@ class HostManagedOwnedChannelResource <: HostManagedServiceResource {
     private let lock=Mutex()
     private let cancellationSource:CancellationSource
     private let metadata:LogicalJsonOwnerReservation
+    // The endpoint serializes calls. Invocation, terminal metadata and the
+    // private decoded output each hold a distinct SUM share until real ACK.
+    private var outputRoot: ?LogicalJsonOwnerReservation = None
     private var configuration:?AgentValue
     private var lease:?HostPluginLifecycleLease=None<HostPluginLifecycleLease>
     private var closing=false
@@ -39,11 +42,44 @@ class HostManagedOwnedChannelResource <: HostManagedServiceResource {
                 for(id in ids){
                     let ceiling=match(grant.managedConfiguredCeiling(id)){case Result.Err(error)=>throw IllegalStateException(error.describe());case Result.Ok(value)=>value}
                     actual.add(ceiling)}
-                fixed=Some(actual.toArray())}}
+                fixed=Some(actual.toArray())}
+            grant.captureManagedImage(paid)
+            match (fixed) {
+                case Some(values) => for (value in values) { value.useConfiguredImage(grant) }
+                case None => ()
+            }
+        }
         catch(error:Exception){paid.close();throw error}
         this.owner=owner;this.grant=grant;this.configuration=Some(configuration);metadata=paid
         configuredCeilings=fixed
         cancellationSource=CancellationSource(deadlineMillis:agentUtcMillis()+hostLifecycleInt(grant.launchPlan,"lifetime_ms",3600000))
+    }
+    func acquireCanonicalCopy(): Result<LogicalJsonOwnerReservation> {
+        lock.lock()
+        try {
+            if (closing || metadataReleased || cancellationSource.token.isCancelled()) {
+                return managedChannelDriverError("managed_channel.configured_resource_closed")
+            }
+            // Like the published directory, this independent copy can outlive
+            // endpoint cleanup. It never owns the original terminal or file.
+            return Result.Ok(metadata.derivePaidDataPhase328(1))
+        } catch (_: LogicalJsonPayloadError) {
+            return hostPluginResourceError("managed_channel.canonical_backing_capacity",
+                "canonical output copy exhausted the configured resource allocation")
+        } finally { lock.unlock() }
+    }
+    func acquireInvocationData(): Result<LogicalJsonOwnerReservation> {
+        lock.lock()
+        try {
+            if (closing || metadataReleased || cancellationSource.token.isCancelled()) {
+                return managedChannelDriverError("managed_channel.configured_resource_closed")
+            }
+            if (outputRoot.isNone()) { outputRoot = Some(reserveNativeDocumentPayload(1)) }
+            return Result.Ok(outputRoot.getOrThrow().derivePaidDataPhase328(1))
+        } catch (_: LogicalJsonPayloadError) {
+            return hostPluginResourceError("managed_channel.terminal_capacity",
+                "complete terminal exhausted the original shared allocation")
+        } finally { lock.unlock() }
     }
     func callTimeoutMillis():Int64{serviceProtocolLimits(grant.launchPlan).value().getOrThrow().callTimeoutMillis}
     func configurationValue():Result<AgentValue>{
@@ -162,7 +198,8 @@ class HostManagedOwnedChannelResource <: HostManagedServiceResource {
         managedChannelDriverError("managed_channel.configured_process_unavailable")
     }
     func execute(context:ToolInvocationContext,parent:PreparedToolInvocation,childContext:ToolInvocationContext,
-        child:PreparedToolInvocation,binding:AgentValue,port:OperationRuntimePort):Result<AgentValue>{
+        child:PreparedToolInvocation,binding:AgentValue,port:OperationRuntimePort,
+        effectOwner:HostManagedChannelActualEffectOwner):Result<AgentValue>{
         match(validateInvocation(context,parent,parent.operationPlan.canonicalArguments.field("host_plan").getOrThrow().field("binding").getOrThrow())){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         let operation=child.operationPlan.canonicalArguments.field("operation").getOrThrow()
@@ -182,7 +219,7 @@ class HostManagedOwnedChannelResource <: HostManagedServiceResource {
                 // This callback outlives the original Run, so it checks only
                 // this real installation/configuration/endpoint resource.
                 if(!isActive()){return managedChannelDriverError("managed_channel.configured_resource_closed")}
-                grant.stillCurrent()},adapter:selectedAdapter,ceiling:selectedCeiling)){
+                Result<Unit>.Ok(())},adapter:selectedAdapter,ceiling:selectedCeiling)){
                 case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
             lock.lock();let stopped=try{if(!auxiliary){lease=Some(actual)};closing}finally{lock.unlock()}
             if(stopped){let _=owner.revoke(actual);return managedChannelDriverError("managed_channel.actual_spawn_revoked")}
@@ -200,7 +237,7 @@ class HostManagedOwnedChannelResource <: HostManagedServiceResource {
         }
         let actual=match(adapterLease()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         if(kind=="write"){
-            match(actual.managedWrite(context,parent,childContext,child,binding,port)){
+            match(actual.managedWrite(context,parent,childContext,child,binding,port,effectOwner)){
                 case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             return Result.Ok(objectValue([ValueField("schema",textValue("axyndra.managed-channel-write-result/v1")),
                 ValueField("lease_id",textValue(actual.leaseId)),ValueField("intent_id",operation.field("id").getOrThrow()),
@@ -210,7 +247,8 @@ class HostManagedOwnedChannelResource <: HostManagedServiceResource {
         // The exact ordinary admitted Derived close must be executing before
         // releasing any real dependent auxiliary resource. Their original
         // leases retain every process/pump/I/O scope until individual ACK.
-        match(hostManagedChannelVerifyExecuting(port,context,parent,childContext,child,{=>validateActive(context)})){
+        match(hostManagedChannelVerifyExecuting(port,context,parent,childContext,child,{=>validateActive(context)},
+            { => if (isActive()) { Result<Unit>.Ok(()) } else { managedChannelDriverError<Unit>("managed_channel.configured_resource_closed") } })){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         match(actual.verifyManagedResource(context,parent,binding,port)){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
@@ -268,6 +306,11 @@ class HostManagedOwnedChannelResource <: HostManagedServiceResource {
                 return managedChannelDriverError("managed_channel.resource_cleanup_pending")}
             configuration=None<AgentValue>;lease=None<HostPluginLifecycleLease>
             configuredCeilings=None<Array<HostPluginLifecycleLaunchGrant>>
+            // A still-live invocation share keeps its full high-water charge.
+            match (outputRoot) {
+                case Some(root) => root.close(); outputRoot = None
+                case None => ()
+            }
             // Original public service handles retain an immutable configured
             // grant after physical cleanup. Keep its SAME metadata payment;
             // do not claim alias retirement or mint capacity via early refund.

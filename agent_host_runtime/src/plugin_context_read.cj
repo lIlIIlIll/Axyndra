@@ -77,7 +77,7 @@ public func hostRegisterContextRead(catalog: ToolCatalog, host: HostJavaScriptPl
         match (host.ownToolInputAttachments(payloadArtifacts.getOrThrow())) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         match(host.ownDocumentPayloadFactory({ run,parent,operation,guard => executor.payloadCommitReader(run,parent,operation,guard) })) {
             case Result.Err(error) => return Result.Err(error);case Result.Ok(_) => () }
-        match(host.ownDocumentDataFactory({=>executor.dataSession()})){
+        match(host.bindDocumentDataFactory({ payment => executor.dataSession(payment) })){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
     }
     catalog.register(ToolDescriptor(ModelToolDefinition(HOST_CONTEXT_READ_TOOL,
@@ -154,14 +154,23 @@ class HostContextReadExecutor <: ToolExecutor {
             hostPluginResourceError("plugin.document_payload_capacity", "document payload allocation budget is exhausted") }
         finally { lock.unlock() }
     }
-    func dataSession():Result<HostDocumentDataSession>{
+    func dataSession(managed: ?LogicalJsonOwnerReservation):Result<HostDocumentDataSession>{
         lock.lock()
         try{
             collect()
             if(closed || payloadArtifacts.isNone() || active+retained.size+retainedPayloads.size+retainedPayloadCommits.size+retainedDataSessions.size + retainedLatestJournalStreams.size>=8){
                 return hostPluginResourceError("context.read_capacity","document data owner is closed or at its bounded capacity")}
-            let session=payloadArtifacts.getOrThrow().documentDataSession()
-            session.ownDerivedDataSessionCollector336({value=>retainDerivedDataSession336(value)})
+            let session = match (managed) {
+                case None =>
+                    let actual = payloadArtifacts.getOrThrow().documentDataSession()
+                    actual.ownDerivedDataSessionCollector336({ value => retainDerivedDataSession336(value) })
+                    actual
+                case Some(invocation) =>
+                    let metadata = invocation.derivePaidDataPhase328(65536)
+                    try { HostDocumentDataSession(payloadArtifacts.getOrThrow(), metadata,
+                        { value => retainDerivedDataSession336(value) }) }
+                    catch (error: Exception) { metadata.close(); throw error }
+            }
             retainedDataSessions.add(session);Result.Ok(session)
         }catch(_:Exception){hostPluginResourceError("plugin.document_query_capacity","document query allocation budget is exhausted")}
         finally{lock.unlock()}
@@ -179,7 +188,7 @@ class HostContextReadExecutor <: ToolExecutor {
     // The actual same collector adopts the Session before any live input,
     // worker, file, or custody can be constructed. This returns no authority.
     func executionDataSession():Result<(HostDocumentDataSession,HostLiveExecutionCustody)>{
-        let session=match(dataSession()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
+        let session=match(dataSession(None)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         match(session.retainExecutionCustody()){
             case Result.Ok(custody)=>Result.Ok((session,custody))
             case Result.Err(error)=>let _=session.close();Result.Err(error)}

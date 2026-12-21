@@ -8,6 +8,7 @@ import agent_extension_runtime.*
 import std.collection.*
 import std.fs.*
 import std.io.*
+import std.sync.*
 import std.time.*
 import yjson.*
 import yjson_support.*
@@ -53,7 +54,7 @@ func distributionInventoryPresent(product: ProductRuntime, directory: String): R
         let manifest = match (distributionManifest(root)) {
             case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
         for (entry in manifest.field("plugins").getOrThrow().items) {
-            if (!product.hasInstalledPlugin(namespace: Some(httpIntentText(entry, "namespace")))) { return Result.Ok(false) }
+            if (!product.hasDistributionDecision(httpIntentText(entry, "namespace"))) { return Result.Ok(false) }
         }
         let settings = Path(product.settingsRoot).join("plugins")
         let policies = manifest.field("policies") ?? objectValue([])
@@ -63,6 +64,63 @@ func distributionInventoryPresent(product: ProductRuntime, directory: String): R
             (manifest.field("context").getOrThrow().unifiedKind == ValueKind.Null ||
                 hasInitialContextConfiguration(product.settingsRoot)))
     } catch (_: Exception) { distributionError("distribution.invalid") }
+}
+
+// Only current-byte inspections overlap. Each has its own paid Registry
+// scratch; join the entire window before returning or publishing any record.
+private func inspectDistributionPackages(product: ProductRuntime, root: String, entries: UnifiedJsonItems,
+    descriptors: ArrayList<OwnedPluginPackageDescriptor>, cellPayments: ArrayList<LogicalJsonOwnerReservation>,
+    names: HashSet<String>): Result<Unit> {
+    var first: Int64 = 0
+    while (first < entries.size) {
+        let count = min(3, entries.size - first)
+        let pending = Array<?Future<PluginRegistryResult<OwnedPluginPackageDescriptor>>>(count, repeat: None)
+        var failure: ?String = None
+        try {
+            for (i in 0..count) {
+                let path = distributionMember(root, httpIntentText(entries[first + i], "path"), true)
+                pending[i] = Some(spawn { => product.inspectPlugin(path) })
+            }
+        } catch (_: Exception) {
+            // Join earlier inspections first, preserving manifest error order.
+        }
+        for (i in 0..count) {
+            let future = match (pending[i]) {
+                case Some(value) => value
+                case None => return distributionError(failure ?? "distribution.invalid")
+            }
+            try {
+                match (future.get()) {
+                    case PluginRegistryResult.Err(error) =>
+                        error.close()
+                        if (failure.isNone()) { failure = Some("distribution.package_invalid") }
+                    case PluginRegistryResult.Ok(descriptor) =>
+                        var retained = false
+                        try {
+                            if (failure.isSome()) { continue }
+                            let entry = entries[first + i]
+                            let namespace = httpIntentText(entry, "namespace")
+                            if (names.contains(namespace) || !descriptor.textEquals(PluginDescriptorText.Namespace, namespace) ||
+                                !descriptor.textEquals(PluginDescriptorText.Version, httpIntentText(entry, "version")) ||
+                                !descriptor.textEquals(PluginDescriptorText.ContentDigest, httpIntentText(entry, "package_digest"))) {
+                                failure = Some("distribution.package_changed")
+                                continue
+                            }
+                            let payment = productRegistryCellPayment83(descriptor, entries.size * 4)
+                            try { cellPayments.add(payment) }
+                            catch (error: Exception) { payment.close(); throw error }
+                            descriptors.add(descriptor)
+                            retained = true
+                            names.add(namespace)
+                        } finally { if (!retained) { descriptor.close() } }
+                }
+            } catch (_: Exception) { if (failure.isNone()) { failure = Some("distribution.invalid") } }
+            finally { pending[i] = None }
+        }
+        match (failure) { case Some(code) => return distributionError(code); case None => () }
+        first += count
+    }
+    Result.Ok(())
 }
 
 private func applyDistributionDefaultsFrame(product: ProductRuntime, directory: String,
@@ -79,24 +137,9 @@ private func applyDistributionDefaultsFrame(product: ProductRuntime, directory: 
             return distributionError("distribution.read_scopes_invalid") }; case None => () }
         let entries = manifest.field("plugins").getOrThrow()
         let names = HashSet<String>()
-        // Validate the complete manifest and actual packages before importing
-        // any entry. Malformed defaults cannot partially install a prefix.
-        for (entry in entries.items) {
-            let descriptor = match (product.inspectPlugin(distributionMember(root, httpIntentText(entry, "path"), true))) {
-                case PluginRegistryResult.Ok(value) => value
-                case PluginRegistryResult.Err(error) => error.close(); return distributionError("distribution.package_invalid") }
-            try {
-                let payment = productRegistryCellPayment83(descriptor, entries.items.size * 4)
-                try { cellPayments.add(payment) }
-                catch (error: Exception) { payment.close(); throw error }
-                descriptors.add(descriptor)
-            } catch (error: Exception) { descriptor.close(); throw error }
-            let namespace = httpIntentText(entry, "namespace")
-            if (names.contains(namespace) || !descriptor.textEquals(PluginDescriptorText.Namespace, namespace) ||
-                !descriptor.textEquals(PluginDescriptorText.Version, httpIntentText(entry, "version")) ||
-                !descriptor.textEquals(PluginDescriptorText.ContentDigest, httpIntentText(entry, "package_digest"))) {
-                return distributionError("distribution.package_changed") }
-            names.add(namespace)
+        match (inspectDistributionPackages(product, root, entries.items, descriptors, cellPayments, names)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
         }
         let workspaceDefault = manifest.field("workspace")
         match(workspaceDefault){
@@ -194,7 +237,7 @@ private func applyDistributionDefaultsFrame(product: ProductRuntime, directory: 
         for (index in 0..descriptors.size) {
             let descriptor = descriptors[index]; let entry = entries.items[index]
             // Recheck after each preceding import; this is not an activation decision.
-            if (product.hasInstalledPlugin(namespace: Some(httpIntentText(entry, "namespace")))) {
+            if (product.hasDistributionDecision(httpIntentText(entry, "namespace"))) {
                 // Never update, re-enable or shadow an operator's record.
                 // Startup and explicit management own its activation.
                 continue
@@ -204,7 +247,8 @@ private func applyDistributionDefaultsFrame(product: ProductRuntime, directory: 
                     productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Root)),
                     descriptor, entry.field("enabled").getOrThrow().asBool()))
             } else {
-                let installed = match (product.importLocalPlugin(productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Root)), PluginInstallScope.User)) {
+                let installed = match (product.importDistributionDefault(
+                    productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Root)), httpIntentText(entry, "namespace"))) {
                     case PluginRegistryResult.Ok(value) => value
                     case PluginRegistryResult.Err(error) => try { return distributionError(error.code) } finally { error.close() } }
                 try {
@@ -241,7 +285,10 @@ private func applyDistributionDefaultsFrame(product: ProductRuntime, directory: 
         if (template.isNone() || hasInitialContextConfiguration(product.settingsRoot)) { return Result.Ok(()) }
         let value = template.getOrThrow()
         let digest = match (distributionContentLock(product, selectedNamespace, httpIntentText(value, "package_digest"))) {
-            case Some(text) => text; case None => return distributionError("distribution.provider_missing") }
+            case Some(text) => text
+            case None =>
+                if (product.hasDistributionDecision(selectedNamespace)) { return Result.Ok(()) }
+                return distributionError("distribution.provider_missing") }
         // Bind the effective operator record, including a disabled or independently updated provider.
         value.put("package_digest", textValue(digest))
         let encoded = stringifyUnifiedJson(value)
@@ -327,7 +374,10 @@ private func seedDistributionPolicies(product: ProductRuntime, policies: AgentVa
             bundledDigest = httpIntentText(entry, "package_digest"); break
         }
         let digest = match (distributionContentLock(product, namespace, bundledDigest)) {
-            case Some(text) => text; case None => return distributionError("distribution.policy_missing") }
+            case Some(text) => text
+            case None =>
+                if (product.hasDistributionDecision(namespace)) { continue }
+                return distributionError("distribution.policy_missing") }
         let fields=ArrayList<ValueField>([ValueField("namespace", textValue(namespace)),
             ValueField("provider", textValue(httpIntentText(policy.value, "provider"))), ValueField("package_digest", textValue(digest))])
         if(policy.name=="workflow" && policy.value.field("plan_tool").isSome()){
@@ -384,7 +434,10 @@ func seedDistributionWorkspace(product: ProductRuntime, value: AgentValue): Resu
     if(exists(destination)){return Result.Ok(())}
     let namespace = httpIntentText(value, "namespace")
     let digest = match (distributionContentLock(product, namespace, httpIntentText(value, "package_digest"))) {
-        case Some(text) => text; case None => return distributionError("distribution.workspace_missing") }
+        case Some(text) => text
+        case None =>
+            if (product.hasDistributionDecision(namespace)) { return Result.Ok(()) }
+            return distributionError("distribution.workspace_missing") }
     let encoded=stringifyUnifiedJson(objectValue([ValueField("schema",textValue("axyndra.workspace-tools/v1")),
         ValueField("namespace",textValue(namespace)), ValueField("package_digest",textValue(digest))]))
     if(encoded.size>16384){return distributionError("distribution.workspace_invalid")}

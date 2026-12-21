@@ -174,6 +174,11 @@ public class PreparedToolInvocation {
     public func matchesRebuiltArguments(actual: ToolCanonicalArgumentsOwner204): Result<Bool> {
         withClosedPlanComparison({ plan => actual.matchesArguments204(plan.canonicalArguments) })
     }
+    func isManagedChannelLeaf(): Bool {
+        withClosedPlanComparison({ plan =>
+            textEqualsFrame(PreparedMetadataText.CallName, plan.toolName) && isManagedChannelOwnedChildPlan(plan)
+        })
+    }
     func nativeReadViewCapabilitiesWithin(parent: CapabilitySet, current: CapabilitySet): Bool {
         withClosedPlanComparison({ plan =>
             let name = callData204.getOrThrow().name

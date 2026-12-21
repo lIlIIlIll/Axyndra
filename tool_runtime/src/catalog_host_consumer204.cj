@@ -15,11 +15,44 @@ private let toolCatalogConsumerDebts204 = ToolCatalogConsumerDebts204()
 // leases here leaves the shared bank's own accounting untouched, so the
 // bank-saturation contracts that assert its exact charged totals still hold.
 // See docs/issue-45-draft-status.md E421/E422/E428.
-let auditFramePaymentBudget = LogicalJsonOwnerBudget(maximumCharged: 536870912)
+private let auditFramePaymentBudget = LogicalJsonOwnerBudget(maximumCharged: 536870912)
+private let auditFrameSlots204 = Semaphore(32)
 
-// Allocation accounting only: no invocation, Source, path or permission.
-func acquireAuditFramePayment204(bytes: Int64): LogicalJsonOwnerReservation {
-    auditFramePaymentBudget.acquire(max(4096, bytes))
+// One physical ledger per Catalog, serialized by its lock. Raw exports keep
+// their entire child charge, not a live execution slot. Derived charges sum
+// in the original pool, including the high-water mark until the last close.
+class CatalogAuditLedger204 {
+    private let budget: LogicalJsonOwnerBudget
+    private let slots: Semaphore
+    private var root: ?LogicalJsonOwnerReservation = None
+
+    init(budget: LogicalJsonOwnerBudget, slots: Semaphore) {
+        this.budget = budget
+        this.slots = slots
+    }
+    init() { budget = auditFramePaymentBudget; slots = auditFrameSlots204 }
+
+    func acquire(bytes: Int64): LogicalJsonOwnerReservation {
+        if (bytes > 16777216) { throw LogicalJsonPayloadError("logical payload exceeds its message bound") }
+        if (!slots.tryAcquire()) { throw LogicalJsonPayloadError("audit frame concurrency is exhausted") }
+        let fresh = root.isNone()
+        try {
+            if (fresh) { root = Some(budget.acquire(4096)) }
+            let child = root.getOrThrow().deriveRetainedLease()
+            try {
+                child.ensureRetainedPeak(max(4096, bytes) * 8)
+                child
+            } catch (error: Exception) { child.close(); throw error }
+        } catch (error: Exception) {
+            if (fresh) { closeEmpty() }
+            slots.release()
+            throw error
+        }
+    }
+    func releaseSlot(): Unit { slots.release() }
+    func closeEmpty(): Unit {
+        match (root) { case Some(value) => value.close(); root = None; case None => () }
+    }
 }
 
 // DATA-reference custody only. There are no Tool/Run/Source/approval operations
@@ -40,6 +73,8 @@ public class ToolCatalogHostConsumer204 {
     private var firstAction204: ?ToolCatalogHostConsumerAction204 = None<ToolCatalogHostConsumerAction204>
     private var pendingActionPayment204: ?LogicalJsonOwnerReservation = None<LogicalJsonOwnerReservation>
     private var callerReturned = false
+    private var activeSlot = true
+    private let ledger: CatalogAuditLedger204
     private var resultObserved = false
     private var held = false
     private var collecting = false
@@ -48,7 +83,8 @@ public class ToolCatalogHostConsumer204 {
     var nextDebt204: ?ToolCatalogHostConsumer204 = None<ToolCatalogHostConsumer204>
 
     init(catalog: ToolCatalog, pipeline: ToolPipeline, context: ToolInvocationContext,
-        payment: LogicalJsonOwnerReservation) {
+        payment: LogicalJsonOwnerReservation, ledger: CatalogAuditLedger204) {
+        this.ledger = ledger
         this.catalog = Some(catalog); this.pipeline = Some(pipeline)
         this.context = Some(context); this.payment = Some(payment)
         toolCatalogConsumerDebts204.retain204(this)
@@ -270,7 +306,14 @@ public class ToolCatalogHostConsumer204 {
     private func collectReturned204(): Unit {
         lock.lock()
         let claimed = try {
-            if (!callerReturned || !resultObserved || frames != 0 || planReaders != 0 || firstAction204.isSome() || pendingActionPayment204.isSome() || pendingWirePayment204.isSome() || held || returned || collecting || context.isNone() || !context.getOrThrow().hasReturnedCatalogContextFrame204()) { false }
+            if (!callerReturned || frames != 0 || planReaders != 0 || firstAction204.isSome() ||
+                pendingActionPayment204.isSome() || pendingWirePayment204.isSome()) { return }
+            if (activeSlot) {
+                activeSlot = false
+                ledger.releaseSlot()
+            }
+            if (!resultObserved || held || returned || collecting || context.isNone() ||
+                !context.getOrThrow().hasReturnedCatalogContextFrame204()) { false }
             else { collecting = true; true }
         } finally { lock.unlock() }
         if (!claimed) { return }

@@ -130,13 +130,58 @@ func invalidToolArguments(
     )
 }
 
+// A raw public schema copy has no return protocol. Its independent child
+// stays paid even after catalog teardown. No callback runs under the catalog lock.
+public class ToolSchemaExport159 {
+    private let source: LogicalJsonOwnerReservation
+    private let bytes: Int64
+    private let lock = Mutex()
+    private var copies: ?LogicalJsonOwnerReservation = None
+    private var total: Int64 = 0
+    public init(source: LogicalJsonOwnerReservation, bytes: Int64) {
+        if (bytes < 1) { throw IllegalArgumentException("invalid schema copy invoice") }
+        this.source = source; this.bytes = bytes
+    }
+    func fund(): Unit {
+        lock.lock()
+        try {
+            if (bytes > Int64.Max - total) { throw LogicalJsonPayloadError("schema export invoice overflow") }
+            if (copies.isNone()) { copies = Some(source.deriveRetainedLease()) }
+            try { copies.getOrThrow().ensureRetainedPeak(total + bytes) }
+            catch (error: Exception) {
+                if (total == 0) { copies.getOrThrow().close(); copies = None }
+                throw error
+            }
+            total += bytes
+        } finally { lock.unlock() }
+    }
+}
+
 public class ToolDescriptor {
     private let definitionValue: ModelToolDefinition
     private let concurrencyValue: ToolConcurrencyProfile
     private let additionalCapabilitiesValue: Array<Capability>
     private var ownedSnapshot = false
+    private let fundSchemaExport159: ?ToolSchemaExport159
     public prop definition: ModelToolDefinition {
-        get() { if (ownedSnapshot) { toolOwnedDefinitionCopy(definitionValue) } else { definitionValue } }
+        get() {
+            match (fundSchemaExport159) { case Some(payer) => payer.fund(); case None => () }
+            snapshotDefinition159()
+        }
+    }
+    // Snapshot production already prepaid every entry, including duplicate trees.
+    func snapshotDefinition159(): ModelToolDefinition {
+        if (fundSchemaExport159.isSome()) {
+            return ModelToolDefinition(definitionValue.name, definitionValue.description,
+                copyJsonData204(definitionValue.inputSchema))
+        }
+        if (ownedSnapshot) { toolOwnedDefinitionCopy(definitionValue) } else { definitionValue }
+    }
+    func validateDefinition159(validator: ToolArgumentValidator, call: ToolCall): Result<Unit> {
+        if (fundSchemaExport159.isSome() && (validator as ObjectArgumentValidator).isSome()) {
+            return validator.validate(call, definitionValue)
+        }
+        validator.validate(call, definition)
     }
     public prop concurrency: ToolConcurrencyProfile {
         get() { if (ownedSnapshot) { toolOwnedConcurrencyCopy(concurrencyValue) } else { concurrencyValue } }
@@ -200,8 +245,10 @@ public class ToolDescriptor {
         canonicalArgumentsResolver!: ?ToolCanonicalArgumentsResolver = None,
         ownedCanonicalArgumentsResolver204!: ?ToolOwnedCanonicalArgumentsResolver204 = None,
         preparationReadResolver!: ?ToolPreparationReadResolver = None,
-        preparationReadMayBeAbsent!: Bool = false
+        preparationReadMayBeAbsent!: Bool = false,
+        fundSchemaExport159!: ?ToolSchemaExport159 = None
     ) {
+        this.fundSchemaExport159 = fundSchemaExport159
         let version = implementationVersion.trimAscii()
         if (version == "") {
             throw IllegalArgumentException("tool implementation version must not be empty")
@@ -268,8 +315,9 @@ public class ToolDescriptor {
             resolvedAdditional.add(requirements[index])
         }
         ToolDescriptor(
-            definition,
+            if (fundSchemaExport159.isSome()) { definitionValue } else { definition },
             resolvedCapability,
+            fundSchemaExport159: fundSchemaExport159,
             sideEffecting: match (sideEffectResolver) {
                 case Some(resolve) => withToolResolverInput(call, resolve)
                 case None => sideEffecting
@@ -876,6 +924,7 @@ public class ToolCatalog {
         } finally { lock.unlock() }
     }
 
+    private let auditLedger204 = CatalogAuditLedger204()
     func prepareHostConsumer204(pipeline: ToolPipeline, context: ToolInvocationContext): ?ToolCatalogHostConsumer204 {
         lock.lock()
         try {
@@ -889,9 +938,9 @@ public class ToolCatalog {
                     // host bank; the invoice is the amount the shared bank
                     // would have charged, so this call's own accounting is
                     // unchanged while the bank keeps its exact totals.
-                    let paid = acquireAuditFramePayment204(original.snapshotCatalogDataInvoice159())
+                    let paid = auditLedger204.acquire(original.snapshotCatalogDataInvoice159())
                     pendingConsumerPayment204 = Some(paid)
-                    let consumer = ToolCatalogHostConsumer204(this, pipeline, context, paid)
+                    let consumer = ToolCatalogHostConsumer204(this, pipeline, context, paid, auditLedger204)
                     hostConsumerFrames204++
                     pendingConsumerPayment204 = None<LogicalJsonOwnerReservation>
                     Some(consumer)
@@ -903,6 +952,7 @@ public class ToolCatalog {
         try {
             if (hostConsumerFrames204 < 1) { throw IllegalStateException("Catalog consumer count underflow") }
             hostConsumerFrames204--
+            if (hostConsumerFrames204 == 0 && pendingConsumerPayment204.isNone()) { auditLedger204.closeEmpty() }
         } finally { lock.unlock() }
     }
     func recordUnknownConsumer204(): Unit { recordRawCatalogAlias159() }
@@ -1111,7 +1161,7 @@ public class ToolCatalog {
                 return toolCatalogError("tool.catalog_capacity_exceeded", "retained tool registration limit reached")
             }
             for (candidate in staged) {
-                let name = candidate.descriptor.definition.name
+                let name = candidate.descriptor.nameForData204()
                 for (item in registrations where
                     item.active && !item.revoked && item.descriptor.nameForData204() == name) {
                     return Result.Err(AgentError(
@@ -2025,7 +2075,7 @@ public class ToolCatalog {
                     break
                 }
             }
-            let definition = item.descriptor.definition
+            let definition = item.descriptor.snapshotDefinition159()
             entries.add(ToolSnapshotEntry(
                 definition.name,
                 definition.description,
@@ -3229,7 +3279,7 @@ public class ToolPipeline {
             supervised)) {
             case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
         let businessCall = envelope[0]
-        match (validator.validate(businessCall, registration.descriptor.definition)) {
+        match (registration.descriptor.validateDefinition159(validator, businessCall)) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         if (registration.descriptor.hasPreparationRead) {
             noteRegistrationMetadataEscapers204(context, registration.descriptor)
@@ -4954,10 +5004,17 @@ public class ToolPipeline {
         // The private host fact projection is not part of the plugin's public
         // input schema. It was checked against the actual retained source above.
         let schemaCall = ToolCall(call.callId, call.name, contextReadBusinessInput(call.arguments))
-        match (validator.validate(schemaCall, registration.descriptor.definition)) {
+        match (registration.descriptor.validateDefinition159(validator, schemaCall)) {
             case Result.Ok(_) => ()
             case Result.Err(error) =>
                 return Result.Ok(ToolPreparation.Completed(recoverableToolResult(call.callId, error)))
+        }
+        // Ordinary resolvers and execution use scoped invocation views. The
+        // owned canonicalizer and a custom policy may retain the original.
+        if (source.kind == PreparedInvocationSourceKind.Derived) {
+            context.recordDerivedPreparation(registration.descriptor.hostServiceOnly &&
+                registration.descriptor.nameForData204() == HOST_PLUGIN_CHILD_TOOL111 &&
+                !registration.descriptor.hasOwnedCanonicalArguments204() && (policy as DefaultCapabilityPolicy).isSome())
         }
         let canonicalCall = match (canonicalizedInvocationCall204(context, call, registration.descriptor)) {
             case Result.Ok(value) => value

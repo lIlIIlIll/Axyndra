@@ -34,7 +34,10 @@ class HostRegistryDispatchFence <: JavaScriptHostDispatchFence & JavaScriptHostR
     private let lock159 = Mutex()
     private var pin: ?PluginRegistryExecutionPin
     private var data: ?HostRegistryMountData159
-    init(pin: PluginRegistryExecutionPin, data: HostRegistryMountData159) {
+    private let singleProcessWorker: Bool
+    public func ownsSingleProcessWorker180(): Bool { singleProcessWorker }
+    init(pin: PluginRegistryExecutionPin, data: HostRegistryMountData159, single: Bool) {
+        singleProcessWorker = single
         this.pin = Some(pin); this.data = Some(data)
     }
     public func enter(): JavaScriptHostResult<JavaScriptHostDispatchLease> {

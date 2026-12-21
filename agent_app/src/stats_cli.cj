@@ -23,16 +23,16 @@ func runStatsCli(
     }
     match (statsParseError(arguments)) {
         case Some(message) =>
-            eprintln("error: " + message)
-            eprintln("")
-            eprintln("USAGE")
-            eprintln("  $ axyndra stats [FLAGS]")
-            eprintln("")
-            eprintln("Run `axyndra stats --help` for details.")
+            io.eprintln("error: " + message)
+            io.eprintln("")
+            io.eprintln("USAGE")
+            io.eprintln("  $ axyndra stats [FLAGS]")
+            io.eprintln("")
+            io.eprintln("Run `axyndra stats --help` for details.")
             return 2
         case None => ()
     }
-    eprintln("Syncing session files...")
+    io.eprintln("Syncing session files...")
     let stats = match (session.dashboardStats()) {
         case Result.Ok(value) => value
         case Result.Err(error) =>
@@ -329,7 +329,7 @@ func runStatsDashboard(
         } catch (_: Exception) {}
         server.wait()
     } catch (error: Exception) {
-        eprintln("error: failed to start stats dashboard: " + error.message)
+        io.eprintln("error: failed to start stats dashboard: " + error.message)
         1
     }
 }

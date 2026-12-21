@@ -66,6 +66,23 @@ public class LogicalJsonOwnerBudget {
             LogicalJsonOwnerReservation(this, cost, bytes * 8)
         } finally { lock.unlock() }
     }
+    // A pure request and its sole reply occupy two transfer slots but have
+    // one physical lifetime. Admit both extents before either can be used.
+    func acquireDuplex(request: Int64, reply: Int64): (LogicalJsonOwnerReservation, LogicalJsonOwnerReservation) {
+        requireDataPhaseMessageExtent328(request)
+        requireDataPhaseMessageExtent328(reply)
+        let cost = max(16777216, (request + reply) * 8 + 2048)
+        lock.lock()
+        try {
+            if (count > maximumTransfers - 2 || cost > maximumCharged - charged) {
+                throw LogicalJsonPayloadError("logical payload aggregate capacity is exhausted")
+            }
+            let ledger = LogicalJsonSharedCustody(this, cost, request * 8, reply: reply * 8)
+            let pair = (LogicalJsonOwnerReservation(this, ledger, 0), LogicalJsonOwnerReservation(this, ledger, 1))
+            count += 2; charged += cost
+            pair
+        } finally { lock.unlock() }
+    }
     // Fixed host-side transport storage has no decoded JSON copies. Its exact
     // capacity shares the same aggregate allocation bound, but cannot be used
     // as a logical message reservation or grown from a worker declaration.
@@ -92,8 +109,14 @@ public class LogicalJsonOwnerBudget {
             charged += cost
         } finally { lock.unlock() }
     }
-    func release(cost: Int64): Unit {
-        lock.lock(); try { charged -= cost; count -= 1 } finally { lock.unlock() }
+    func enterResidentFrames(slots: Int64): Unit {
+        synchronized(lock) {
+            if (count > maximumTransfers - slots) { throw LogicalJsonPayloadError("logical payload aggregate capacity is exhausted") }
+            count += slots
+        }
+    }
+    func release(cost: Int64, slots!: Int64 = 1): Unit {
+        lock.lock(); try { charged -= cost; count -= slots } finally { lock.unlock() }
     }
     func releaseFixedBuffer(cost: Int64): Unit {
         lock.lock(); try { charged -= cost; fixedBufferCount -= 1 } finally { lock.unlock() }
@@ -183,6 +206,7 @@ public class LogicalJsonOwnerReservation {
     }
     // Private bank identity is compared here, never exported as a token or
     // allocator. Closed or foreign reservations cannot pay another producer.
+    func belongsTo(bank: LogicalJsonOwnerBudget): Bool { refEq(owner, bank) }
     public func paysSamePrivateBankData180(original: LogicalJsonOwnerReservation): Bool {
         lock.lock()
         try { !closed && refEq(owner, original.owner) } finally { lock.unlock() }
@@ -253,9 +277,13 @@ class LogicalJsonSharedCustody {
     private var next: Int64 = 1
     private var sum: Int64
     private var cost: Int64
-    init(owner: LogicalJsonOwnerBudget, cost: Int64, declared: Int64) {
-        this.owner = owner; this.cost = cost; this.sum = declared + 1024
+    private let slots: Int64
+    init(owner: LogicalJsonOwnerBudget, cost: Int64, declared: Int64, reply!: Int64 = 0) {
+        this.owner = owner; this.cost = cost
+        slots = if (reply > 0) { 2 } else { 1 }
+        this.sum = declared + reply + slots * 1024
         leases[0] = declared
+        if (reply > 0) { leases[1] = reply; next = 2 }
     }
     func derive(parent: Int64): LogicalJsonOwnerReservation {
         lock.lock()
@@ -300,7 +328,7 @@ class LogicalJsonSharedCustody {
                 // contract asserts (`agent_domain` DerivedDataPhasesSum...).
                 // Releasing the excess here would under-count that peak, so
                 // keep this behaviour.
-                if (leases.isEmpty()) { owner.release(cost) }
+                if (leases.isEmpty()) { owner.release(cost, slots: slots) }
             }
         } finally { lock.unlock() }
     }
@@ -320,7 +348,71 @@ public class LogicalJsonProcessBudget {
             LogicalJsonReservation(this, selected)
         } finally { lock.unlock() }
     }
+    // The caller owns the resident DATA lease. Count the physical read against
+    // both transfer limits without creating a second independent byte floor.
+    public func withResidentFrame<T>(payment: LogicalJsonOwnerReservation, bytes: Int64,
+        read: (LogicalJsonOwnerReservation) -> T): T {
+        owner.requireDataPhaseMessageExtent328(bytes)
+        if (!payment.belongsTo(owner)) { throw LogicalJsonPayloadError("foreign frame payment") }
+        synchronized(lock) {
+            if (active >= 2) { throw LogicalJsonPayloadError("logical payload worker capacity is exhausted") }
+            owner.enterResidentFrames(1)
+            active++
+        }
+        try {
+            let frame = payment.derivePaidDataPhase328(bytes)
+            try { read(frame) } finally { frame.close() }
+        } finally { owner.release(0); release() }
+    }
+
+    public func acquireResidentDuplex(payment: LogicalJsonOwnerReservation, request: Int64,
+        reply: Int64): (LogicalJsonReservation, LogicalJsonReservation) {
+        if (!payment.belongsTo(owner)) { throw LogicalJsonPayloadError("foreign duplex payment") }
+        lock.lock()
+        try {
+            if (active != 0) { throw LogicalJsonPayloadError("logical payload worker capacity is exhausted") }
+            owner.enterResidentFrames(2)
+            try {
+                let input = payment.derivePaidDataPhase328(request)
+                try {
+                    let output = payment.derivePaidDataPhase328(reply)
+                    try {
+                        let slots = ResidentDuplexSlots(owner)
+                        let pair = (LogicalJsonReservation(this, input, slots: Some(slots)),
+                            LogicalJsonReservation(this, output, slots: Some(slots)))
+                        active = 2
+                        pair
+                    } catch (error: Exception) { output.close(); throw error }
+                } catch (error: Exception) { input.close(); throw error }
+            } catch (error: Exception) { owner.release(0, slots: 2); throw error }
+        } finally { lock.unlock() }
+    }
+
+    public func acquireDuplex(request: Int64, reply: Int64): (LogicalJsonReservation, LogicalJsonReservation) {
+        lock.lock()
+        try {
+            if (active != 0) { throw LogicalJsonPayloadError("logical payload worker capacity is exhausted") }
+            let pair = owner.acquireDuplex(request, reply)
+            active = 2
+            (LogicalJsonReservation(this, pair[0]), LogicalJsonReservation(this, pair[1]))
+        } finally { lock.unlock() }
+    }
     func release(): Unit { lock.lock(); try { active -= 1 } finally { lock.unlock() } }
+}
+
+// The worker slots can detach separately; aggregate admission is held until
+// both consumers have actually returned their leases.
+class ResidentDuplexSlots {
+    private let bank: LogicalJsonOwnerBudget
+    private let lock = Mutex()
+    private var remaining: Int64 = 2
+    init(bank: LogicalJsonOwnerBudget) { this.bank = bank }
+    func returned(): Unit {
+        synchronized(lock) {
+            remaining--
+            if (remaining == 0) { bank.release(0, slots: 2) }
+        }
+    }
 }
 
 public class LogicalJsonReservation {
@@ -329,8 +421,9 @@ public class LogicalJsonReservation {
     private let lock = Mutex()
     private var closed = false
     private var transferActive = true
-    init(process: LogicalJsonProcessBudget, owner: LogicalJsonOwnerReservation) {
-        this.process = process; this.owner = owner
+    private let slots: ?ResidentDuplexSlots
+    init(process: LogicalJsonProcessBudget, owner: LogicalJsonOwnerReservation, slots!: ?ResidentDuplexSlots = None) {
+        this.process = process; this.owner = owner; this.slots = slots
     }
     public func ensureDecoded(bytes: Int64, nodes: Int64): Unit {
         lock.lock()
@@ -349,7 +442,11 @@ public class LogicalJsonReservation {
     public func close(): Unit {
         lock.lock()
         let release = try { if (closed) { false } else { closed = true; true } } finally { lock.unlock() }
-        if (release) { owner.close(); detachTransfer() }
+        if (release) {
+            owner.close()
+            match (slots) { case Some(pair) => pair.returned(); case None => () }
+            detachTransfer()
+        }
     }
 }
 

@@ -46,3 +46,4 @@ libs/process4cj/native/sandbox-net-bridge
 !support_tests/coding_task_benchmark/corpus.json
 !support_tests/extension_runtime_contract/fixtures/**/*.json
 !support_tests/tui_path_coverage/scenarios.json
+!support_tests/view_form_fixture/axyndra.plugin.json

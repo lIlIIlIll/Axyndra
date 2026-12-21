@@ -261,15 +261,12 @@ public class ProductRuntime {
         match (profile) {
             case None => ()
             case Some(value) =>
-                let paid = match (catalog.reserveRegistryData180(131072)) {
-                    case Some(owner) => owner
-                    case None => throw OwnedCanonicalDataFailure113(AgentError(AgentErrorKind.RecoveryRequired,
-                        "model.controlled_fault_owner_missing", "configured fault profile has no original Registry DATA owner"))
-                }
-                configuredModelSettingsPayment180 = Some(paid)
                 if (value.id.size > Int64.Max - value.partialText.size || value.id.size + value.partialText.size > (Int64.Max - 131072) / 128) {
                     throw LogicalJsonPayloadError("configured fault settings invoice overflow") }
-                paid.ensureRetainedPeak(131072 + (value.id.size + value.partialText.size) * 128)
+                // Configuration precedes plugin activation. The Registry owns
+                // DATA already; the catalog has no mounted snapshot to lend.
+                let paid = pluginRuntime.deriveRetainedData113(131072 + (value.id.size + value.partialText.size) * 128)
+                configuredModelSettingsPayment180 = Some(paid)
                 let counters = ModelStreamFaultCounters180(paid)
                 let options = ProductOperatorOptions180(modelStreamFaultProfile: profile,
                     modelAttemptRecovery: recovery, modelFaultCounters180: Some(counters))
@@ -1282,6 +1279,14 @@ public class ProductRuntime {
         pluginRuntime.hasInstalledRecord(namespace: namespace)
     }
 
+    func hasDistributionDecision(namespace: String): Bool {
+        pluginRuntime.hasDistributionDecision(namespace)
+    }
+
+    func importDistributionDefault(root: String, namespace: String): PluginRegistryResult<ProductPluginRecord> {
+        importProductPlugin(namespace, { => pluginRuntime.importDistributionDefault(root, namespace) })
+    }
+
     public func pluginSnapshots(): OwnedPluginRecordList {
         pluginRuntime.list()
     }
@@ -1655,7 +1660,33 @@ public class ProductRuntime {
     }
 
     public func updateLocalPlugin(id: String, root: String): PluginRegistryResult<ProductPluginRecord> {
-        replaceActiveProductPlugin(id, { => pluginRuntime.updateLocal(id, root) }, restoreOnActivationFailure: true)
+        updateLocalPluginChecked(id, root, None)
+    }
+
+    private func updateLocalPluginChecked(id: String, root: String,
+        scope: ?PluginInstallScope): PluginRegistryResult<ProductPluginRecord> {
+        let current = match (pluginRuntime.resolveForMutation(id, scope: scope)) {
+            case PluginRegistryResult.Ok(value) => value
+            case PluginRegistryResult.Err(error) => return PluginRegistryResult.Err(error)
+        }
+        // Reject a malformed candidate before withdrawing the current View.
+        // The writer still validates the mutable source under its own fence.
+        let candidate = match (pluginRuntime.inspect(root)) {
+            case PluginRegistryResult.Ok(value) => value
+            case PluginRegistryResult.Err(error) => current.close(); return PluginRegistryResult.Err(error)
+        }
+        try {
+            let sameNamespace = try {
+                current.descriptor.sameText(PluginDescriptorText.Namespace, candidate, PluginDescriptorText.Namespace)
+            } finally { candidate.close() }
+            if (!sameNamespace) {
+                return productRegistryFailure83(pluginRuntime, "plugin.update_id_mismatch",
+                    "updated package namespace does not match the imported plugin")
+            }
+            replaceResolvedProductPlugin(id, current, { =>
+                pluginRuntime.updateLocal(id, root, current.scope)
+            }, restoreOnActivationFailure: true)
+        } finally { current.close() }
     }
 
     private func replaceActiveProductPluginInScope(
@@ -1714,10 +1745,8 @@ public class ProductRuntime {
                         pluginScopeEquals(active.scope, record.scope)
                     case None => false
                 }
-                let activation = match (remountProductPluginInstances(mounted)) {
-                    case PluginRegistryResult.Err(error) => PluginRegistryResult<Unit>.Err(error)
-                    case PluginRegistryResult.Ok(_) => if (shouldActivate) { activateProductPlugin(effectiveAfter.getOrThrow()) } else { PluginRegistryResult<Unit>.Ok(()) }
-                }
+                let activation = remountProductPluginInstances(mounted,
+                    last: if (shouldActivate) { effectiveAfter } else { None<ProductPluginRecord> })
                 match (activation) {
                     case PluginRegistryResult.Ok(_) => PluginRegistryResult.Ok(record)
                     case PluginRegistryResult.Err(error) =>
@@ -1774,12 +1803,7 @@ public class ProductRuntime {
         root: String,
         scope: PluginInstallScope
     ): PluginRegistryResult<ProductPluginRecord> {
-        replaceActiveProductPluginInScope(
-            id,
-            scope,
-            { => pluginRuntime.updateLocal(id, root, scope) },
-            restoreOnActivationFailure: true
-        )
+        updateLocalPluginChecked(id, root, Some(scope))
     }
 
     public func rollbackPlugin(id: String, scope: PluginInstallScope): PluginRegistryResult<ProductPluginRecord> {
@@ -1995,15 +2019,11 @@ public class ProductRuntime {
     }
 
     private func activateAfterEnableChange(id: String, mounted: ProductMountedPluginInstances83): PluginRegistryResult<Unit> {
-        match (remountProductPluginInstances(mounted)) {
-            case PluginRegistryResult.Err(error) => return PluginRegistryResult.Err(error)
-            case PluginRegistryResult.Ok(_) => ()
-        }
         match (pluginRuntime.get(id)) {
             case Some(active) =>
-                try { if (active.enabled) { activateProductPlugin(active) } else { PluginRegistryResult<Unit>.Ok(()) } }
+                try { remountProductPluginInstances(mounted, last: if (active.enabled) { Some(active) } else { None<ProductPluginRecord> }) }
                 finally { active.close() }
-            case None => PluginRegistryResult<Unit>.Ok(())
+            case None => remountProductPluginInstances(mounted)
         }
     }
 
@@ -2115,7 +2135,8 @@ public class ProductRuntime {
         }
     }
 
-    private func remountProductPluginInstances(records: ProductMountedPluginInstances83): PluginRegistryResult<Unit> {
+    private func remountProductPluginInstances(records: ProductMountedPluginInstances83,
+        last!: ?ProductPluginRecord = None): PluginRegistryResult<Unit> {
         // Every durable publication, including rollback, revokes the full old
         // generation. Reuse canonical catalog revoke/mount and fresh fenced
         // captures; never adapt an old pin, prepared plan or approval.
@@ -2123,7 +2144,24 @@ public class ProductRuntime {
             case PluginRegistryResult.Err(error) => return PluginRegistryResult.Err(error)
             case PluginRegistryResult.Ok(_) => ()
         }
-        records.visit({ record => activateProductPlugin(record) })
+        // The changed tool mounts last, under the same post-write inspection.
+        // Each fresh pin still verifies its own target and dependencies.
+        let batch = if (records.needsBatchInspection()) {
+            match (pluginRuntime.beginStartupTransaction()) {
+                case PluginRegistryResult.Err(error) => return PluginRegistryResult.Err(error)
+                case PluginRegistryResult.Ok(value) => Some(value)
+            }
+        } else { None<PluginRegistryStartupTransaction> }
+        try {
+            match (records.visit({ record => activateProductPlugin(record, startup: batch) })) {
+                case PluginRegistryResult.Err(error) => return PluginRegistryResult.Err(error)
+                case PluginRegistryResult.Ok(_) => ()
+            }
+            match (last) {
+                case Some(record) => activateProductPlugin(record, startup: batch)
+                case None => PluginRegistryResult<Unit>.Ok(())
+            }
+        } finally { match (batch) { case Some(value) => value.close(); case None => () } }
     }
 
     public func codexHookDiagnostics(): Array<String> {
@@ -5026,14 +5064,19 @@ func openProductAssembly180(config: ProductConfig, ownerRoot180: ?ActualProcessB
     let sessionMetadata = SqliteSessionMetadataRepository(vnextDatabase)
     let runs = SqliteRunRepository(vnextDatabase)
     let catalog = ToolCatalog()
+    let registryPayment = { bytes: Int64 =>
+        match (catalog.reserveRegistryData180(bytes)) {
+            case Some(owner) => owner
+            case None => throw LogicalJsonPayloadError("SQL admission has no original Registry DATA owner")
+        }
+    }
     let operations = productOperationStore(vnextDatabase,
+        processRegistryAllocation: match (ownerRoot180) {
+            case Some(root) => Some({ bytes: Int64 => root.reserveStoreRegistry180(bytes) })
+            case None => Some(registryPayment)
+        },
         derivedSettlementFailureObserver: config.fixtureDerivedSettlementFailureObserver,
-        planExecutionAllocation: Some({ bytes =>
-            match (catalog.reserveRegistryData180(bytes)) {
-                case Some(owner) => owner
-                case None => throw LogicalJsonPayloadError("approved plan admission has no original Registry DATA owner")
-            }
-        }))
+        planExecutionAllocation: Some(registryPayment))
     let audit = SqliteAuditRepository(vnextDatabase)
     let permissions = SqlitePermissionRepository(vnextDatabase)
     let threadRuntimes = SqliteThreadRuntimeRegistry(

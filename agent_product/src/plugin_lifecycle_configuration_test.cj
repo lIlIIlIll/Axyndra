@@ -61,7 +61,8 @@ class LifecycleConfigurationFixture {
         } finally { enabled.close() }
     }
 
-    func service(): AgentValue {
+    func service(): AgentValue { serviceTemplate(executable) }
+    static func serviceTemplate(executable: String): AgentValue {
         objectValue([
             ValueField("id", textValue("stdio")), ValueField("executable", textValue(executable)),
             ValueField("arguments", listValue([textValue("--stdio"), textValue("")])),
@@ -80,11 +81,14 @@ class LifecycleConfigurationFixture {
     }
 
     func document(service!: ?AgentValue = None): AgentValue {
+        documentTemplate(namespace, packageDigest, service ?? this.service())
+    }
+    static func documentTemplate(namespace: String, packageDigest: String, service: AgentValue): AgentValue {
         objectValue([ValueField("version", integerValue(1)), ValueField("plugins", listValue([objectValue([
             ValueField("namespace", textValue(namespace)), ValueField("package_digest", textValue(packageDigest)),
             ValueField("configuration", objectValue([ValueField("protocol", textValue("fixture-stdio"))])),
             ValueField("max_instances", integerValue(2)),
-            ValueField("services", listValue([match (service) { case Some(value) => value; case None => this.service() }]))
+            ValueField("services", listValue([service]))
         ])]))])
     }
     func write(document: AgentValue): Unit {

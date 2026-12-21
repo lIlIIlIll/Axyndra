@@ -118,6 +118,23 @@ public class HostTrustedControlToolExecutor {
         ownedFailures113.take(run, Result<ToolInvocationResult>.Err(hostOwnedCheckpointFailurePending113()))
     }
 
+    // Only before the original UserDirect ToolCall has been committed. A
+    // cancellation racing Run startup still needs the canonical rejection
+    // and result for the deferred owner's normal SQL cleanup proof.
+    func preparationInterrupted(context: ToolInvocationContext, call: ToolCall,
+        error: AgentError): Result<ToolInvocationResult> {
+        if (error.kind != AgentErrorKind.Cancelled || !context.cancellation.isCancelled() ||
+            context.trustedControl || externalAdmission.isSome() || hostServiceAdmission.isSome() ||
+            directPreparationOwner.isNone() || !directPreparationOwner.getOrThrow().allowDeferred) {
+            return Result.Err(error)
+        }
+        let operation = OperationId("operation-direct-preparation-" + context.runId.value + "-" + call.callId)
+        match (commitDirectPreparationParent(runtime, context, call, operation)) {
+            case Result.Err(failure) => Result.Err(failure)
+            case Result.Ok(source) => settleUnpreparedDirectParent(operations, runtime, context, source, call, error)
+        }
+    }
+
     public func invoke(
         context: ToolInvocationContext,
         call: ToolCall,
@@ -127,7 +144,7 @@ public class HostTrustedControlToolExecutor {
             return Result.Err(AgentError(AgentErrorKind.PermissionDenied,
                 "context.read_separate_approval_required", "read-backed tools require separate frozen read and mutation reviews through Application command approval")) }
         match(pipeline.retainPreparationInput340(context,None<OperationRootSource>,call,[])){
-            case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+            case Result.Err(error)=>return preparationInterrupted(context, call, error);case Result.Ok(_)=>()}
         // Opt-in resolver is evaluated once with this actual Run/context and
         // the installed executor's existing paid input custody. Some cannot
         // borrow the caller's mutation decision; no read/parent is admitted.
@@ -163,7 +180,7 @@ public class HostTrustedControlToolExecutor {
             case None => pipeline.prepare(context, call)
         }
         var prepared = match (preparation) {
-            case Result.Err(error) => return Result.Err(error)
+            case Result.Err(error) => return preparationInterrupted(context, call, error)
             case Result.Ok(ToolPreparation.Ready(value)) => value
             case Result.Ok(ToolPreparation.NeedsApproval(value, request)) =>
                 match (approvalDecision) {

@@ -4,15 +4,17 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import queue
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator
@@ -24,6 +26,7 @@ DRIVER = ROOT / "support_tests/provider_driver/target/release/bin/main"
 MARKER = "axyndra-real-smoke"
 sys.path.insert(0, str(ROOT / "support_tests"))
 from provider_operator import install_provider, write_provider_grants
+from provider_blackbox.configure import install_workspace_reader
 
 
 @dataclass(frozen=True)
@@ -34,6 +37,7 @@ class Provider:
     base_url: str
     model: str
     credential: str
+    loopback_port: int | None = None
 
 
 def required(name: str) -> str:
@@ -89,6 +93,7 @@ def write_provider(home: Path, spec: Provider, timeout_millis: int) -> None:
         "    api_key_env: AXYNDRA_REAL_UNUSED\n"
         f"    timeout_millis: {timeout_millis}\n"
     )
+    thinking_mode = "budget" if spec.loopback_port and spec.protocol == "messages" else "effort"
     (home / "models.yml").write_text(
         "models:\n"
         f"  - id: {spec.model}\n"
@@ -96,12 +101,14 @@ def write_provider(home: Path, spec: Provider, timeout_millis: int) -> None:
         f"    api: {api}\n"
         f"    dialect: {dialect}\n"
         "    thinking:\n"
-        "      mode: effort\n"
+        f"      mode: {thinking_mode}\n"
         f"      levels: {thinking_levels}\n"
     )
 
 
 def provider_dialect(spec: Provider) -> str:
+    if spec.loopback_port and spec.protocol == "messages":
+        return "anthropic_messages"
     if spec.provider == "anthropic":
         return "deepseek_messages"
     if spec.provider == "deepseek":
@@ -114,6 +121,19 @@ def provider_dialect(spec: Provider) -> str:
     return "openai_chat"
 
 
+def provider_private_addresses(spec: Provider) -> list[str]:
+    if spec.loopback_port is not None:
+        return ["127.0.0.1"]
+    address = os.environ.get("AXYNDRA_REAL_DEEPSEEK_FAKE_IP")
+    if not address:
+        return []
+    if spec.base_url not in {"https://api.deepseek.com", "https://api.deepseek.com/anthropic"}:
+        raise ValueError("DeepSeek Fake-IP requires an official HTTPS endpoint")
+    if ipaddress.IPv4Address(address) not in ipaddress.IPv4Network("198.18.0.0/15"):
+        raise ValueError("AXYNDRA_REAL_DEEPSEEK_FAKE_IP must be one IPv4 address in 198.18.0.0/15")
+    return [address]
+
+
 @contextmanager
 def provider_workspace(spec: Provider) -> Iterator[tuple[Path, Path]]:
     with tempfile.TemporaryDirectory(
@@ -124,6 +144,10 @@ def provider_workspace(spec: Provider) -> Iterator[tuple[Path, Path]]:
         workspace = root / "workspace"
         home.mkdir()
         workspace.mkdir()
+        local = spec.loopback_port is not None
+        if local and (spec.base_url != f"http://127.0.0.1:{spec.loopback_port}" or spec.credential != "test-key"):
+            raise ValueError("loopback fixture requires its exact origin and test credential")
+        addresses = provider_private_addresses(spec)
         write_provider(home, spec, 120_000)
         record = install_provider(BINARY, home, workspace)
         contribution, suffix = (
@@ -131,19 +155,28 @@ def provider_workspace(spec: Provider) -> Iterator[tuple[Path, Path]]:
             ("openai-responses", "/v1/responses") if spec.protocol == "responses" else
             ("openai-chat-completions", "/v1/chat/completions"))
         key = spec.profile + ".key"
-        levels = (["low", "medium", "high", "xhigh", "max"] if provider_dialect(spec) == "deepseek_chat"
+        dialect = provider_dialect(spec)
+        levels = (["low", "medium", "high", "xhigh", "max"] if dialect == "deepseek_chat"
                   else ["minimal", "low", "medium", "high", "xhigh", "max"])
+        thinking = dict(mode="effort", levels=levels, tiers=[])
+        if local and spec.protocol == "messages":
+            thinking = dict(mode="budget", levels=levels, tiers=[dict(level=level, tokens=tokens)
+                for level, tokens in zip(levels, (1024, 2048, 8192, 16384, 32768, 32768))])
         mapping = dict(version=2, model=spec.profile + "/" + spec.model, wire_model=spec.model,
             contribution=contribution, provider_id=spec.profile, credential_refs=[key],
             capabilities=dict(context_window=131072, max_output=8192, endpoint_max_output=None,
-                thinking=dict(mode="effort", levels=levels, tiers=[]), tools=True, parallel_tools=True,
+                thinking=thinking, tools=True,
+                parallel_tools=dialect not in {"deepseek_messages", "deepseek_chat", "deepseek_responses"},
                 images=False, structured_output=False, prompt_cache=False),
-            configuration=dict(base_url=spec.base_url, provider=spec.provider, dialect=provider_dialect(spec),
-                               headers={}, timeout_ms=120000, allow_insecure_http=False))
+            configuration=dict(base_url=spec.base_url, provider=spec.provider, dialect=dialect,
+                               headers={}, timeout_ms=120000, allow_insecure_http=local))
         write_provider_grants(home, record, [mapping],
-            [dict(url=spec.base_url + suffix, methods=["POST"], private_addresses=[], credential_refs=[key])],
+            [dict(url=spec.base_url + suffix, methods=["POST"],
+                  private_addresses=addresses, credential_refs=[key])],
             [dict(ref=key, source=dict(file=key), injection=(dict(header="x-api-key", prefix="")
                 if spec.protocol == "messages" else dict(header="Authorization", prefix="Bearer ")))])
+        if local and spec.protocol == "responses":
+            install_workspace_reader(BINARY, home, workspace)
         yield home, workspace
 
 
@@ -259,14 +292,8 @@ def rpc_approval_continue(
         received.put(None)
 
     threading.Thread(target=read_frames, daemon=True).start()
-    if spec.base_url.startswith("http://127.0.0.1:"):
-        outside = workspace.parent / "outside"
-        outside.mkdir()
-        approval_path = outside / "approval-proof.txt"
-        requested_path = "../outside/approval-proof.txt"
-    else:
-        approval_path = workspace / "approval-proof.txt"
-        requested_path = "approval-proof.txt"
+    requested_path = "approval-proof.txt"
+    approval_path = workspace / requested_path
 
     def wait_for(
         predicate: Callable[[dict[str, object]], bool],
@@ -302,6 +329,40 @@ def rpc_approval_continue(
                 )
             frames.append(value)
 
+    def approve(tool: str, decision: str) -> str:
+        approval = wait_for(
+            lambda f: f.get("type") == "approval_request" and f.get("tool") == tool
+            or f.get("type") == "response" and f.get("success") is False,
+            tool + " approval")
+        operation = approval.get("operationId")
+        if approval.get("tool") != tool or not isinstance(operation, str) or not operation or approval_path.exists():
+            raise SystemExit(f"missing pre-effect approval for {tool}: {approval}")
+        if tool == "apply_file_plan":
+            assert approval["sessionApprovalAllowed"] is False
+            assert approval["preview"]["plan_digest"] and approval["preview"]["plan_ref"]
+        # The approval frame precedes the worker's return. Observe public
+        # readiness before submitting the decision exactly once.
+        deadline = time.monotonic() + 5
+        sequence = 0
+        while time.monotonic() < deadline:
+            sequence += 1
+            state_id = f"{decision}-state-{sequence}"
+            process.stdin.write(json.dumps(dict(id=state_id, type="get_state")) + "\n")
+            process.stdin.flush()
+            state = wait_for(lambda f: f.get("id") == state_id, "RPC readiness", deadline - time.monotonic())
+            assert state.get("success") is True, state
+            if state["data"]["isStreaming"] is False:
+                break
+            time.sleep(.01)
+        else:
+            raise SystemExit("RPC did not retire the previous worker")
+        process.stdin.write(json.dumps(dict(id=decision, type="approve", operationId=operation)) + "\n")
+        process.stdin.flush()
+        reply = wait_for(lambda f: f.get("type") == "response" and f.get("id") == decision,
+                         tool + " acknowledgement")
+        assert reply.get("success") is True, reply
+        return operation
+
     try:
         wait_for(
             lambda frame: frame.get("type") == "ready",
@@ -326,40 +387,12 @@ def rpc_approval_continue(
             + "\n"
         )
         process.stdin.flush()
-        approval = wait_for(
-            lambda frame: frame.get("type") == "approval_request",
-            "approval request",
-        )
-        operation_id = approval.get("operationId")
-        if (
-            approval.get("tool") != "write"
-            or not isinstance(operation_id, str)
-            or not operation_id
-            or approval_path.exists()
-        ):
-            raise SystemExit(
-                "approval RPC did not stop before write: "
-                + json.dumps(approval, ensure_ascii=False)
-            )
-        process.stdin.write(
-            json.dumps(
-                {
-                    "id": "approval-decision",
-                    "type": "approve",
-                    "operationId": operation_id,
-                }
-            )
-            + "\n"
-        )
-        process.stdin.flush()
-        wait_for(
-            lambda frame: (
-                frame.get("type") == "response"
-                and frame.get("id") == "approval-decision"
-                and frame.get("success") is True
-            ),
-            "approval acknowledgement",
-        )
+        if spec.loopback_port is not None:
+            proposal = approve("plugin.axyndra:workspace.write", "approve-proposal")
+            application = approve("apply_file_plan", "approve-application")
+            assert proposal != application
+        else:
+            approve("write", "approval-decision")
         wait_for(
             lambda frame: (
                 frame.get("type") == "agent_event"
@@ -392,6 +425,20 @@ def rpc_approval_continue(
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+            raise
+    assert process.returncode == 0, process.returncode
+    if spec.loopback_port is not None:
+        database = (home / "sessions/state.db").resolve(strict=True)
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute(
+                "SELECT o.id,e.tool_id,o.state,r.outcome,o.run_id FROM operations o "
+                "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id "
+                "JOIN operation_receipts r ON r.operation_id=o.id AND r.id=e.reserved_receipt_id "
+                "WHERE o.id IN (?,?) ORDER BY o.rowid", (proposal, application)).fetchall()
+            assert len(rows) == 2 and rows[0][4] == rows[1][4], rows
+            assert [row[:4] for row in rows] == [
+                (proposal, "plugin.axyndra:workspace.write", "committed", "completed"),
+                (application, "apply_file_plan", "committed", "completed")], rows
 
 
 def normal_output(spec: Provider) -> int:
@@ -452,8 +499,22 @@ def agent_loop_extended(spec: Provider) -> None:
                 + ",".join(codes)
             )
 
+        if spec.loopback_port is not None:
+            text = "".join(frame["event"]["text"] for frame in tool_frames
+                           if frame.get("event", {}).get("code") == "model.text_delta")
+            assert text == f"{MARKER}-tool", "missing read proof response"
         (workspace / "tool-proof.txt").unlink()
         rpc_approval_continue(spec, home, workspace)
+        if spec.loopback_port is not None:
+            outside = workspace.parent / "outside"
+            outside.mkdir()
+            denied = run(BINARY, ["--approval-mode", "trusted", "tools", "invoke",
+                "plugin.axyndra:workspace.write", json.dumps({"path": "../outside/approval-proof.txt",
+                                                             "content": "forbidden"})],
+                home=home, workspace=workspace)
+            # The host deliberately does not forward the plugin's path diagnostic.
+            assert denied.returncode == 1 and "error[read_view.prepare_rejected]" in denied.stdout, denied.stdout
+            assert not (outside / "approval-proof.txt").exists()
 
         cancel = require_success(
             run(
@@ -592,7 +653,20 @@ def main() -> None:
     parser.add_argument("--approval-only", action="store_true")
     parser.add_argument("--messages-tool-only", action="store_true")
     parser.add_argument("--messages-task-only", action="store_true")
+    parser.add_argument("--loopback-port", type=int)
     args = parser.parse_args()
+    if args.loopback_port is not None:
+        port = args.loopback_port
+        if not 1 <= port <= 65535:
+            parser.error("invalid loopback port")
+        base = f"http://127.0.0.1:{port}"
+        responses = Provider("mock-responses", "mock", "responses", base, "blackbox-model", "test-key", port)
+        messages = Provider("mock-messages", "mock", "messages", base, "blackbox-model", "test-key", port)
+        normal_output(responses)
+        normal_output(messages)
+        agent_loop_extended(responses)
+        print("loopback provider smoke passed")
+        return
     credential = required("DEEPSEEK_API_KEY")
     deepseek = Provider(
         "deepseek-openai",

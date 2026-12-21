@@ -98,8 +98,13 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
 
     func retainContextUpdate(value: ContextReadUpdate): Result<Unit> {
         lock.lock(); try {
-            if (isTerminalRunState(currentState) || source.token.isCancelled() || contextUpdate.isSome()) {
+            if (isTerminalRunState(currentState) || contextUpdate.isSome()) {
                 return Result.Err(AgentError(AgentErrorKind.Conflict, "context.read_update_busy", "another update or terminal Run owns this slot")) }
+            // Cancellation can arrive between projection validation and publication.
+            match (source.token.check()) {
+                case Result.Err(error) => return Result.Err(error)
+                case Result.Ok(_) => ()
+            }
             contextUpdate = Some(value); Result.Ok(())
         } finally { lock.unlock() }
     }

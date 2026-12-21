@@ -976,7 +976,8 @@ class HostRegistryCatalogIdentity159 <: ToolCatalogDataPayment159 & ToolCatalogS
         versionValue = String.fromUtf8(descriptor.version.toArray())
         rootValue = String.fromUtf8(descriptor.root.toArray())
     }
-    func reserveTool159(tool: JavaScriptToolDescriptor, executorVersion: String): HostRegistryCatalogToolData159 {
+    func reserveTool159(tool: JavaScriptToolDescriptor, executorVersion: String,
+        reuseDecoded!: Bool = false): HostRegistryCatalogToolData159 {
         // Fixed registration/descriptor/executor/callback/candidate slots.
         // Text factors cover all simultaneous concatenations, trims, UTF8
         // copies, hashes and error-name references created by this mount.
@@ -990,7 +991,9 @@ class HostRegistryCatalogIdentity159 <: ToolCatalogDataPayment159 & ToolCatalogS
         invoice = hostRegistryCatalogTextInvoice159(invoice, tool.description)
         invoice = hostRegistryCatalogTextInvoice159(invoice, tool.inputAttachmentField)
         let schemaInvoice = hostRegistryCatalogSchemaInvoice159(tool.inputSchemaJson)
-        invoice = hostRegistryAdd81(invoice, schemaInvoice[0])
+        // Only decoded nodes are shared. Each declaration still retains its own wire text.
+        invoice = if (reuseDecoded) { hostRegistryCatalogTextInvoice159(hostRegistryAdd81(invoice, 8192), tool.inputSchemaJson) }
+            else { hostRegistryAdd81(invoice, schemaInvoice[0]) }
         paymentLock159.lock()
         try {
             if (constructionFrames159 != 1 || constructionReturned159 || payment.isNone()) {
@@ -1016,7 +1019,7 @@ class HostRegistryCatalogIdentity159 <: ToolCatalogDataPayment159 & ToolCatalogS
             let child = payment.getOrThrow().deriveRetainedLease()
             try { child.ensureRetainedPeak(invoice) }
             catch (error: Exception) { child.close(); throw error }
-            let value = HostRegistryCatalogToolData159(tool, child)
+            let value = HostRegistryCatalogToolData159(tool, child, schemaInvoice[0])
             value.next159 = tools159
             tools159 = Some(value)
             value
@@ -1188,8 +1191,14 @@ class HostRegistryCatalogToolData159 {
     private var declaration159: ?JavaScriptToolDescriptor
     private var payment159: ?LogicalJsonOwnerReservation
     var next159: ?HostRegistryCatalogToolData159 = None
-    init(value: JavaScriptToolDescriptor, payment: LogicalJsonOwnerReservation) {
-        declaration159 = Some(value); payment159 = Some(payment)
+    private let schemaBytes159: Int64
+    func schemaExport159(): ToolSchemaExport159 {
+        lock159.lock()
+        try { ToolSchemaExport159(payment159.getOrThrow(), schemaBytes159) }
+        finally { lock159.unlock() }
+    }
+    init(value: JavaScriptToolDescriptor, payment: LogicalJsonOwnerReservation, schemaBytes: Int64) {
+        declaration159 = Some(value); payment159 = Some(payment); schemaBytes159 = schemaBytes
     }
     prop name: String { get() { lock159.lock(); try { declaration159.getOrThrow().name } finally { lock159.unlock() } } }
     prop description: String { get() { lock159.lock(); try { declaration159.getOrThrow().description } finally { lock159.unlock() } } }

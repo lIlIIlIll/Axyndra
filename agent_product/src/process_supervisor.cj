@@ -72,6 +72,47 @@ class ProductDaemonSpec {
     }
 }
 
+private const DAEMON_LOG_BYTES: Int64 = 1048576
+
+// Access is serialized by the supervisor. A full log overwrites the oldest
+// byte in place, so neither growth nor a truncated append needs a second ring.
+class ProductDaemonLog {
+    private var data: Array<Byte> = []
+    private var first: Int64 = 0
+    private var used: Int64 = 0
+    prop size: Int64 { get() { used } }
+
+    func add(byte: Byte): Unit {
+        if (data.size < DAEMON_LOG_BYTES) {
+            let expanded = Array<Byte>(DAEMON_LOG_BYTES, repeat: 0)
+            for (index in 0..used) { expanded[index] = data[index] }
+            data = expanded
+        }
+        if (used < DAEMON_LOG_BYTES) {
+            data[used] = byte
+            used++
+        } else {
+            data[first] = byte
+            first = (first + 1) % DAEMON_LOG_BYTES
+        }
+    }
+
+    func toArray(): Array<Byte> {
+        Array<Byte>(used, { index => data[(first + index) % DAEMON_LOG_BYTES] })
+    }
+    func restore(bytes: Array<Byte>): Unit {
+        if (used != 0 || bytes.size > DAEMON_LOG_BYTES) { throw IllegalStateException("invalid restored log window") }
+        data = bytes
+        used = bytes.size
+    }
+    func compactAfterJoin(): Unit {
+        if (used < data.size) {
+            data = toArray()
+            first = 0
+        }
+    }
+}
+
 class ProductDaemonState {
     let spec: ProductDaemonSpec
     let id: String
@@ -106,7 +147,6 @@ class ProductDaemonState {
     var recoveredIncarnation180:?ProcessIncarnationOwner180=None<ProcessIncarnationOwner180>
     var recoveredStopProducer180:?HostHubProcessProducerCell=None<HostHubProcessProducerCell>
     var recoveredStopBusy180=false
-    var nativeSpecification180: ?AgentValue = None
     var actualOutput180: ?HostHubProcessProducerCell = None
     var actualError180: ?HostHubProcessProducerCell = None
     var actualMonitor180: ?HostHubProcessProducerCell = None
@@ -120,13 +160,15 @@ class ProductDaemonState {
     var actualController180: ?HostHubProcessProducerCell = None
     var nativeGeneration180: Int64 = 0
     var nativeJoinedGeneration180: Int64 = 0
+    var joinedPid180: Int64 = 0
     var nativePid180: Int64 = 0
     var nativeStartIdentity180: String = ""
     var nativeRestartPending180 = false
     // Unknown spawn or process-close failures leave the handle reachable.
     var retainedOpened180: ?DirectProcessHandle = None
     var nativeStartCell180:?DirectOwnedStartCell180=None<DirectOwnedStartCell180>
-    let output = ArrayList<Byte>()
+    let output = ProductDaemonLog()
+    var logWindowPayment: ?ProcessTransientOwner180 = None
 
     init(
         spec: ProductDaemonSpec,
@@ -151,11 +193,12 @@ class ProductProcessSupervisor {
     private let sandboxCaBundle: String
     private let lock = Mutex()
     private let daemons = ArrayList<ProductDaemonState>()
-    private let maxLogBytes: Int64 = 1048576
+    private let maxLogBytes: Int64 = DAEMON_LOG_BYTES
     private let brokerRoot: String
     private let brokerMode: Bool
     private let brokerRootData180:?ActualProcessBrokerRoot180
     private let persistenceLock = Mutex()
+    private let backoffChanged: Condition
     private let recoveryWarnings = ArrayList<String>()
     private var daemonCounter: Int64 = 0
 
@@ -174,9 +217,12 @@ class ProductProcessSupervisor {
         this.brokerRoot = brokerRoot
         this.brokerMode = brokerRoot != ""
         this.brokerRootData180=brokerRootData180
+        this.backoffChanged = synchronized(lock) { lock.condition() }
         this.shellNetworkMode = shellNetworkMode
         this.sandboxCaBundle = sandboxCaBundle.trimAscii()
     }
+
+    func requiresPersistentStart180(): Bool { brokerMode }
 
     func initializeBrokerStorage180(): Unit {
         if (brokerMode) {
@@ -197,10 +243,26 @@ class ProductProcessSupervisor {
         try { findLocked(name).isSome() } finally { lock.unlock() }
     }
 
+    // A naturally exited daemon can keep its log and restart authority.
+    // Collect only the separately registered controller whose actual Future
+    // returned after joining that exact generation, never a live monitor.
+    private func collectFinishedControllersLocked180(): Unit {
+        for (state in daemons where state.nativeGeneration180 != 0 &&
+            state.nativeJoinedGeneration180 == state.nativeGeneration180 &&
+            !state.nativeRestartPending180 && !state.launching && daemonTerminal(state.state)) {
+            match (state.actualController180) {
+                case Some(cell) =>
+                    if (cell.collectReturned() && cell.retireObservedReturn()) { state.actualController180 = None }
+                case None => ()
+            }
+        }
+    }
+
     // Observation of real process/recovery owners only. In particular an
     // unresolved restored incarnation is not permission to stop that process.
     func hasOwnerLifetimeDebt180(): Bool {
         lock.lock(); try {
+            collectFinishedControllersLocked180()
             for (state in daemons) {
                 if (state.launching || state.process.isSome() || state.processHandle.isSome() ||
                     state.recoveryRequired || state.recoveredIncarnation180.isSome() ||
@@ -833,19 +895,17 @@ class ProductProcessSupervisor {
                 return supervisorError<ToolResult>("hub.process_network_policy_changed",
                     "restart network policy does not match the persisted service specification")}
             lock.lock();let recovered=try{state.service180.isNone() && state.recoveryRequired}finally{lock.unlock()}
-            match(stopOwnedState180(state,5000,lease)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             if(recovered){
-                // The historical row has no Source. Its exact complete spec
-                // was frozen by capture/verify; the actual new canonical
-                // restart child, Root ticket and current/effect bridge own the
-                // replacement. Nothing recreates the previous start Source.
+                // A historical row cannot authorize even the stop half of
+                // restart. Require the live Root and exact frozen target first.
                 match(lease.authorizeRecoveredRestart180(request.field("actual_target").getOrThrow())){
                     case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+            }
+            match(stopOwnedState180(state,5000,lease)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+            if(recovered){
                 lock.lock();try{
                     if(state.service180.isSome() || state.process.isSome() || state.launching){
                         return supervisorError<ToolResult>("hub.process_recovery_superseded","actual recovered restart was superseded")}
-                    lease.fundBorrowedDataBeforeCopy180(request.field("actual_target").getOrThrow().field("spec").getOrThrow())
-                    state.nativeSpecification180=Some(request.field("actual_target").getOrThrow().field("spec").getOrThrow())
                     state.service180=Some(lease);state.stopRequested=false
                 }finally{lock.unlock()}
                 match(launchOwnedState180(state,true,lease)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(generation)=>
@@ -887,7 +947,7 @@ class ProductProcessSupervisor {
             fundNativeStateSnapshotLocked180(state,lease)
             let fields=ArrayList<ValueField>([ValueField("daemon",daemonValueLocked(state))])
             if(op=="describe"){
-                match(state.nativeSpecification180){case Some(spec)=>lease.fundBorrowedDataBeforeCopy180(spec);case None=>()}
+                fundNativeSpecTargetBeforeCopy180(state.spec, { bytes, nodes => lease.retainData180(bytes, nodes) })
                 fields.add(ValueField("spec",daemonSpecValue(state.spec)))}
             nativeProcessObservation180(op,objectValue(fields.toArray()))
         }finally{lock.unlock()}
@@ -896,17 +956,40 @@ class ProductProcessSupervisor {
         lock.lock();try{for(state in daemons){if(state.service180.isSome() && refEq(state.service180.getOrThrow(),lease)){return true}};false}
         finally{lock.unlock()}
     }
-    func captureNativeProcessTarget180(request:AgentValue,meter:HostPaidValueProjection151):AgentValue{
+    // A recovered record has no live start lease. It must still pass the
+    // separate recovered-restart admission; it cannot supply a Thread grant.
+    private func restartThreadMatchesLocked(state: ProductDaemonState, thread: String): Bool {
+        match (state.service180) {
+            case Some(original) => original.rootThread.value == thread
+            case None => state.recoveryRequired
+        }
+    }
+
+    // A stopped daemon has no signal target. Only a restart may refer to
+    // the exact incarnation already joined by this live supervisor. The
+    // original service lease independently verifies its retained PID/token.
+    private func targetPidLocked180(state: ProductDaemonState, op: String): Int64 {
+        if (op == "restart" && state.pid == 0 && state.service180.isSome() &&
+            state.nativeJoinedGeneration180 == state.generation && daemonTerminal(state.state)) {
+            return state.joinedPid180
+        }
+        state.pid
+    }
+
+    func captureNativeProcessTarget180(request:AgentValue,thread:String,meter:HostPaidValueProjection151):Result<AgentValue>{
         let op=processRequestText180(request,"op")
-        if(op=="start" || op=="ps"){return nullValue()}
+        if(op=="start" || op=="ps"){return Result.Ok(nullValue())}
         lock.lock()
         try{
-            let state=match(findLocked(processRequestText180(request,"name"))){case Some(value)=>value;case None=>return nullValue()}
+            let state=match(findLocked(processRequestText180(request,"name"))){case Some(value)=>value;case None=>return Result.Ok(nullValue())}
+            if (op == "restart" && !restartThreadMatchesLocked(state, thread)) {
+                return supervisorError<AgentValue>("hub.process_restart_not_admitted", "restart requires the original Thread")
+            }
             meter.fundAdditional151(processInvoice180(state.id.size,2,processInvoice180(state.startIdentity.size,2,4096)),8)
             fundNativeSpecTargetBeforeCopy180(state.spec,{bytes,nodes=>meter.fundAdditional151(bytes,nodes)})
-            objectValue([ValueField("id",textValue(state.id)),ValueField("generation",integerValue(state.generation)),
-                ValueField("pid",integerValue(state.pid)),ValueField("start_identity",textValue(state.startIdentity)),
-                ValueField("spec",daemonSpecValue(state.spec))])
+            Result.Ok(objectValue([ValueField("id",textValue(state.id)),ValueField("generation",integerValue(state.generation)),
+                ValueField("pid",integerValue(targetPidLocked180(state, op))),ValueField("start_identity",textValue(state.startIdentity)),
+                ValueField("spec",daemonSpecValue(state.spec))]))
         }finally{lock.unlock()}
     }
     private func verifyNativeTarget180(request:AgentValue,state:ProductDaemonState,lease:HostHubDerivedProcessLease180):Result<Unit>{
@@ -915,9 +998,13 @@ class ProductProcessSupervisor {
         lock.lock()
         try{if(target.unifiedKind!=ValueKind.Object || processRequestText180(target,"id")!=state.id ||
                 target.field("generation").getOrThrow().asNumberText()!=state.generation.toString() ||
-                target.field("pid").getOrThrow().asNumberText()!=state.pid.toString() ||
+                target.field("pid").getOrThrow().asNumberText()!=targetPidLocked180(state, processRequestText180(request,"op")).toString() ||
                 processRequestText180(target,"start_identity")!=state.startIdentity){
                 return supervisorError<Unit>("hub.process_target_changed","actual process incarnation changed after canonical preparation")}
+            if (processRequestText180(request, "op") == "restart" &&
+                !restartThreadMatchesLocked(state, lease.rootThread.value)) {
+                return supervisorError<Unit>("hub.process_restart_not_admitted", "restart requires the original Thread")
+            }
             // The entire saved command/network/readiness policy is frozen
             // under the same lock as the actual incarnation, before admission.
             fundNativeSpecTargetBeforeCopy180(state.spec,{bytes,nodes=>lease.retainData180(bytes,nodes)})
@@ -943,24 +1030,23 @@ class ProductProcessSupervisor {
         fund(processInvoice180(spec.networkPolicy.publish.size,4096,4096),spec.networkPolicy.publish.size*8+8)
     }
     private func fundNativeStateSnapshotLocked180(state:ProductDaemonState,lease:HostHubDerivedProcessLease180):Unit{
-        // No list/string/DOM snapshot exists before the exact borrowed extents
-        // are paid. Use scalar calls rather than constructing a text array.
-        lease.retainData180(65536,64)
-        fundNativeText180(lease,state.id);fundNativeText180(lease,state.owner)
-        fundNativeText180(lease,state.state);fundNativeText180(lease,state.exitReason)
-        fundNativeText180(lease,state.readyMatch);fundNativeText180(lease,state.startIdentity)
-        fundNativeText180(lease,state.logPath);fundNativeText180(lease,state.persistenceWarning)
-        fundNativeText180(lease,state.spec.name);fundNativeText180(lease,state.spec.application)
-        fundNativeText180(lease,state.spec.cwd);fundNativeText180(lease,state.spec.readyLog)
-        fundNativeText180(lease,state.spec.readyHost);fundNativeText180(lease,state.spec.restartPolicy)
-        for(text in state.spec.arguments){fundNativeText180(lease,text)}
-        for((name,value) in state.spec.environment){fundNativeText180(lease,name);fundNativeText180(lease,value)}
-        for(binding in state.spec.environmentBindings){fundNativeText180(lease,binding.target);fundNativeText180(lease,binding.source)}
-    }
-    private func fundNativeText180(lease:HostHubDerivedProcessLease180,text:String):Unit{
-        lease.retainData180(processInvoice180(text.size,4,4096),4)
+        // daemonValueLocked publishes a single bounded object (including
+        // readyPending), not the log, path, environment or launch arguments.
+        // Charge its fixed frame once, plus all eight variable UTF-8 fields.
+        // Describe pays for the separate spec before constructing it.
+        lease.retainProcessStorage180(65536)
+        var bytes = processInvoice180(state.id.size, 4, 0)
+        bytes = processInvoice180(state.owner.size, 4, bytes)
+        bytes = processInvoice180(state.state.size, 4, bytes)
+        bytes = processInvoice180(state.exitReason.size, 4, bytes)
+        bytes = processInvoice180(state.readyMatch.size, 4, bytes)
+        bytes = processInvoice180(state.startIdentity.size, 4, bytes)
+        bytes = processInvoice180(state.persistenceWarning.size, 4, bytes)
+        bytes = processInvoice180(state.spec.name.size, 4, bytes)
+        lease.retainData180(bytes, 64)
     }
     private func startNativeProcess180(value:AgentValue,owner:String,lease:HostHubDerivedProcessLease180):Result<ToolResult>{
+        synchronized(lock) { collectFinishedControllersLocked180() }
         let spec=match(decodeNativeProcessSpec180(value,lease)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(item)=>item}
         if(!brokerMode && (spec.persist || spec.detached)){
             return supervisorError<ToolResult>("hub.process_broker_required","persist and detached require the external launch broker")}
@@ -983,10 +1069,11 @@ class ProductProcessSupervisor {
                     return supervisorError<ToolResult>("hub.process_exists","process already exists: "+spec.name)}
                 for(index in 0..daemons.size){if(refEq(daemons[index],existing)){daemons.remove(at:index);break}}
                 case None=>()}
-            lease.retainData180(processInvoice180(owner.size,2,2097152),32)
+            lease.retainProcessStorage180(65536)
+            lease.retainData180(processInvoice180(owner.size,2,0),32)
             daemonCounter+=1
             state=ProductDaemonState(spec,"daemon-"+nowMillis().toString()+"-"+daemonCounter.toString(),owner,logPath:brokerLogPath(spec.name))
-            state.service180=Some(lease);state.nativeSpecification180=Some(value);daemons.add(state)
+            state.service180=Some(lease);daemons.add(state)
         }finally{lock.unlock()}
         let generation=match(launchState(state,false)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(item)=>item}
         let timedOut=hasReadiness(spec) && !waitForReadyOwned180(state,spec.readyTimeoutMillis,generation,lease)
@@ -1028,13 +1115,19 @@ class ProductProcessSupervisor {
         lock.lock()
         try{
             fundNativeStateSnapshotLocked180(state,lease)
-            lease.retainData180(processInvoice180(state.output.size,4,65536),16)
             let reset=cursor>=0 && cursor<state.logBaseCursor
             let offset=if(cursor>=0 && !reset){min(state.output.size,cursor-state.logBaseCursor)}else{0}
-            let text=safeUtf8(state.output.toArray()[offset..state.output.size])
-            nativeProcessObservation180("logs",objectValue([ValueField("name",textValue(state.spec.name)),ValueField("window_text",textValue(text)),
+            // This snapshot is independent of the persistent ring. The
+            // backend loan lasts through the Host's complete owned copy.
+            let paid = lease.temporaryDataPhase180()
+            try {
+                paid.ensureRetainedPeak(65536 + state.output.size + (state.output.size - offset) * 8 + 16 * 512 + 4096)
+            } catch (error: Exception) { paid.close(); throw error }
+            let text = safeUtf8(state.output.toArray()[offset..state.output.size])
+            let facts = objectValue([ValueField("name",textValue(state.spec.name)),ValueField("window_text",textValue(text)),
                 ValueField("cursor",integerValue(state.logBaseCursor+state.output.size)),ValueField("timed_out",boolValue(timedOut)),
-                ValueField("state",textValue(state.state)),ValueField("reset",boolValue(reset))]))
+                ValueField("state",textValue(state.state)),ValueField("reset",boolValue(reset))])
+            nativeProcessObservation180("logs", facts, payload: Some(ToolResultPayloadLease({ => paid.close() })))
         }finally{lock.unlock()}
     }
     private func nativeProcessWait180(request:AgentValue,state:ProductDaemonState,lease:HostHubDerivedProcessLease180):Result<ToolResult>{
@@ -1066,9 +1159,10 @@ class ProductProcessSupervisor {
                 ValueField("timed_out",boolValue(timedOut)),ValueField("matched",if(matched==""){nullValue()}else{textValue(matched)})]))
         }finally{lock.unlock()}
     }
-    private func nativeProcessObservation180(op:String,facts:AgentValue):Result<ToolResult>{
+    private func nativeProcessObservation180(op:String,facts:AgentValue,
+        payload!: ?ToolResultPayloadLease = None):Result<ToolResult>{
         Result.Ok(ToolResult("actual-process-resource",objectValue([ValueField("schema",textValue("axyndra.hub-process-observation/v1")),
-            ValueField("op",textValue(op)),ValueField("facts",facts)])))
+            ValueField("op",textValue(op)),ValueField("facts",facts)]), payloadLease: payload))
     }
 
     private func closeActualNativeOwners180():Unit{
@@ -1094,7 +1188,10 @@ class ProductProcessSupervisor {
                 state.actualShutdown180=None<HostHubProcessProducerCell>;case None=>()}
             // Stable caller, closure, native frame and original snapshot
             // metadata are all paid BEFORE constructing/invoking that closure.
-            lease.retainData180(65536+daemons.size*4096,daemons.size*8+32)
+            // One fixed close carrier for this daemon, not a copy of the
+            // supervisor's list for each daemon in that same list.
+            lease.retainProcessStorage180(65536)
+            lease.retainData180(0,32)
             cell=lease.reserveControlBeforeClosure180();cell.fundProducerFrameBeforeEffect180(524288)
             state.actualShutdown180=Some(cell)
         }finally{lock.unlock()}
@@ -1111,7 +1208,7 @@ class ProductProcessSupervisor {
     private func closeActualNativeBody180(state:ProductDaemonState,lease:HostHubDerivedProcessLease180,
         cell:HostHubProcessProducerCell):Unit{
         let launch:?DirectOwnedStartCell180
-        lock.lock();try{state.stopRequested=true;state.nativeRestartPending180=false;launch=state.nativeStartCell180}
+        lock.lock();try{state.stopRequested=true;state.nativeRestartPending180=false;backoffChanged.notifyAll();launch=state.nativeStartCell180}
         finally{lock.unlock()}
         match(launch){case Some(actual)=>
             // This is cleanup of the privately retained original incarnation,
@@ -1140,6 +1237,15 @@ class ProductProcessSupervisor {
 
     private func launchOwnedState180(state:ProductDaemonState,restarting:Bool,lease:HostHubDerivedProcessLease180,
         expectedGeneration!:Int64=-1):Result<Int64>{
+        // Serialize only the large pre-launch frame. Pumps, monitoring,
+        // readiness waits and cleanup run outside this gate.
+        synchronized(launchGate180) {
+            launchWithScratch180(state, restarting, lease, expectedGeneration)
+        }
+    }
+    private let launchGate180 = Mutex()
+    private func launchWithScratch180(state: ProductDaemonState, restarting: Bool,
+        lease: HostHubDerivedProcessLease180, expectedGeneration: Int64): Result<Int64> {
         let caller:HostHubProcessProducerCell
         lock.lock();try{
             match(state.actualLaunchCaller180){case Some(previous)=>
@@ -1187,6 +1293,12 @@ class ProductProcessSupervisor {
                 return supervisorError<Int64>("hub.process_launch_superseded","process launch was stopped or superseded")}
             if(state.nativeGeneration180!=0 && state.nativeJoinedGeneration180!=state.nativeGeneration180){
                 return supervisorError<Int64>("hub.process_producers_retained","previous actual incarnation producers have not returned")}
+            if (state.logWindowPayment.isNone()) {
+                let window = lease.temporaryDataPhase180()
+                try { window.ensureRetainedPeak(2 * maxLogBytes) }
+                catch (error: Exception) { window.close(); throw error }
+                state.logWindowPayment = Some(window)
+            }
             state.launching=true
         }finally{lock.unlock()}
         let generation=match(lease.beginPhysicalLaunch180()){
@@ -1207,7 +1319,8 @@ class ProductProcessSupervisor {
         lock.lock();try{state.actualMonitor180=Some(monitorCell)}finally{lock.unlock()}
         let readyCell=if(hasReadiness(state.spec)){Some(lease.reserveProducerBeforeClosure180())}else{None<HostHubProcessProducerCell>}
         lock.lock();try{state.actualReadiness180=readyCell}finally{lock.unlock()}
-        lease.retainData180(4096,8)
+        lease.retainProcessStorage180(4096)
+        lease.retainData180(0,8)
         let launchCell=DirectOwnedStartCell180()
         lock.lock();try{state.nativeStartCell180=Some(launchCell)}finally{lock.unlock()}
         let closeCell=lease.reserveProducerBeforeClosure180()
@@ -1530,10 +1643,16 @@ class ProductProcessSupervisor {
             // All get aliases above are confined to helpers that have returned.
             match(joinNativeIncarnation180(state)){case Result.Err(_)=>return;case Result.Ok(_)=>()}
             lock.lock()
-            let restart=try{state.nativeRestartPending180 && !state.stopRequested}finally{lock.unlock()}
-            if(!restart){return}
-            let exponent=min(state.consecutiveFailures,5);var delay:Int64=1000
-            for(_ in 0..exponent){delay*=2};sleep(Duration.millisecond*min(delay,30000))
+            try {
+                if (!state.nativeRestartPending180 || state.stopRequested) { return }
+                var delay: Int64 = 1000
+                for (_ in 0..min(state.consecutiveFailures, 5)) { delay *= 2 }
+                let generation = state.generation
+                let interrupted = { => state.stopRequested || !state.nativeRestartPending180 ||
+                    state.generation != generation }
+                let _ = backoffChanged.waitUntil(interrupted, timeout: Duration.millisecond * min(delay, 30000))
+                if (interrupted()) { return }
+            } finally { lock.unlock() }
             match(lease.check()){case Result.Err(_)=>return;case Result.Ok(_)=>()}
             lock.lock();let current=try{!state.stopRequested && state.nativeRestartPending180}finally{lock.unlock()}
             if(!current){return}
@@ -1618,8 +1737,23 @@ class ProductProcessSupervisor {
         lock.lock()
         try{match(state.nativeStartCell180){case Some(cell)=>if(!cell.clearAfterActualIncarnationJoin180()){
                 return supervisorError<Unit>("hub.process_native_copies_retained","original native/network copies remain paid")};case None=>()}
-            state.nativeStartCell180=None<DirectOwnedStartCell180>;state.actualLaunchCaller180=None<HostHubProcessProducerCell>
+            // Both pumps and the monitor have returned. Keep the exact
+            // historical bytes paid before detaching the full working ring.
+            match (state.logWindowPayment) {
+                case Some(window) =>
+                    lease.retainProcessStorage180(state.output.size + 4096)
+                    state.output.compactAfterJoin()
+                    window.close()
+                    state.logWindowPayment = None
+                case None => ()
+            }
             state.retainedOpened180=None;state.actualOutput180=None;state.actualError180=None;state.actualMonitor180=None
+            match (state.nativeStartCell180) {
+                case Some(cell) => cell.retireClearedNativeStorage()
+                case None => ()
+            }
+            state.nativeStartCell180=None<DirectOwnedStartCell180>;state.actualLaunchCaller180=None<HostHubProcessProducerCell>
+            state.joinedPid180 = state.nativePid180
             state.actualReadiness180=None;state.actualClose180=None;state.actualNetworkRelease180=None;state.nativePid180=0;state.nativeStartIdentity180=""
             state.nativeJoinedGeneration180=state.nativeGeneration180}
         finally{lock.unlock()}
@@ -1649,7 +1783,13 @@ class ProductProcessSupervisor {
         while(true){
             match(lease.check()){case Result.Err(_)=>return false;case Result.Ok(_)=>()}
             if(readyProbeOwned180(state,generation,lease,phase)){persistState(state);return true}
-            lock.lock();let done=try{state.generation!=generation || state.stopRequested || daemonTerminal(state.state)}finally{lock.unlock()}
+            // The controller joins this waiter before it can launch the
+            // replacement. The exited generation can no longer become ready.
+            lock.lock()
+            let done = try {
+                state.generation != generation || state.stopRequested || state.nativeRestartPending180 ||
+                    daemonTerminal(state.state)
+            } finally { lock.unlock() }
             if(done || nowMillis()-started>=timeoutMillis){return false};sleep(Duration.millisecond*20)}
         false
     }
@@ -1724,6 +1864,10 @@ class ProductProcessSupervisor {
         lock.lock()
         try {
             state.stopRequested = true
+            if (state.nativeRestartPending180) {
+                state.nativeRestartPending180 = false
+                backoffChanged.notifyAll()
+            }
             process = state.process
             recoveredPid = state.pid
             recoveredIdentity = state.startIdentity
@@ -1844,7 +1988,10 @@ class ProductProcessSupervisor {
                     )
                 }
                 let settleStarted = nowMillis()
-                while (!daemonTerminal(daemonState(state)) &&
+                // Terminal state is published before the monitor returns.
+                // Give its controller the remainder of the same settlement
+                // window to join the actual producers before a restart.
+                while ((!daemonTerminal(daemonState(state)) || !reapNativeRestartController180(state)) &&
                     nowMillis() - settleStarted < 1000) {
                     sleep(Duration.millisecond * 10)
                 }
@@ -2217,16 +2364,12 @@ class ProductProcessSupervisor {
         lock.lock()
         try {
             if (state.generation != generation) { return }
+            let discarded = max(0, bytes.size - (maxLogBytes - state.output.size))
             for (byte in bytes) { state.output.add(byte) }
-            var truncated = false
-            while (state.output.size > maxLogBytes) {
-                state.output.remove(at: 0)
-                state.logBaseCursor += 1
-                truncated = true
-            }
+            state.logBaseCursor += discarded
             if (brokerMode && state.logPath != "") {
                 try {
-                    if (truncated) {
+                    if (discarded > 0) {
                         File.writeTo(state.logPath, state.output.toArray())
                     } else {
                         File.appendTo(state.logPath, bytes)
@@ -2841,11 +2984,10 @@ class ProductProcessSupervisor {
                 state.logBaseCursor += max(0, info.size)
                 return
             }
-            let bytes = match(brokerRootData180){case Some(root)=>
-                let text=readActualProcessBrokerFile180(state.logPath,maxLogBytes,root)
-                root.retainRootData180(text.size*2+4096);text.toArray()
-                case None=>File.readFrom(state.logPath)}
-            for (byte in bytes) { state.output.add(byte) }
+            match (brokerRootData180) {
+                case Some(root) => state.output.restore(readActualBrokerLog180(state.logPath, maxLogBytes, root))
+                case None => for (byte in File.readFrom(state.logPath)) { state.output.add(byte) }
+            }
         } catch (_: Exception) {}
     }
 

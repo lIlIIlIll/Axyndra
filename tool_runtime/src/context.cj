@@ -487,6 +487,24 @@ public class ToolInvocationContext {
     private var invocationActionFrames159: Int64 = 0
     private var invocationRetirementClaimed159 = false
     private var retainedInvocationChildren159: Int64 = 0
+    private var preparationSeen = false
+    private var scopedChildPreparation = false
+
+    func recordDerivedPreparation(scoped: Bool): Unit {
+        toolSnapshotLock159.lock()
+        try {
+            scopedChildPreparation = !preparationSeen && scoped
+            preparationSeen = true
+        } finally { toolSnapshotLock159.unlock() }
+    }
+
+    // Only the owner of a private single-use child may call this after the
+    // whole execution and result helper returns. Other views keep their debt.
+    public func returnPrivateChildAfterExecution(): Unit {
+        toolSnapshotLock159.lock()
+        let scoped = try { scopedChildPreparation } finally { toolSnapshotLock159.unlock() }
+        if (scoped) { returnOwnedToolSetFrame159() }
+    }
     private var deferredInvocationPayment159: ?SharedToolSetSnapshot159 = None<SharedToolSetSnapshot159>
     // Compatibility exports explicitly keep historical aliases paid. Internal
     // producers forward independent shares through the closed methods below.
@@ -1316,14 +1334,19 @@ public class ToolInvocationContext {
                 "tool.scheduler_unavailable", "derived parent requires its actual scheduler frame"))
         }
         let parent = prepared.source.parentOperationId.getOrThrow()
-        match (prepared.withCallInput({ input => enter(parent, prepared.operationId, DerivedToolFrameName(input), true) })) {
+        let managedLeaf = prepared.isManagedChannelLeaf()
+        match (prepared.withCallInput({ input =>
+            enter(parent, prepared.operationId, DerivedToolFrameName(input, managedLeaf), true)
+        })) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => ()
         }
         let outcome: Result<ToolResult> = try { action() } catch (_: Exception) {
             Result.Err(AgentError(AgentErrorKind.RecoveryRequired, "tool.derived_executor_failed",
                 "derived executor escaped after its actual handoff"))
         }
-        match (prepared.withCallInput({ input => enter(parent, prepared.operationId, DerivedToolFrameName(input), false) })) {
+        match (prepared.withCallInput({ input =>
+            enter(parent, prepared.operationId, DerivedToolFrameName(input, managedLeaf), false)
+        })) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => ()
         }
         outcome

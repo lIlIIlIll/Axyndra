@@ -125,26 +125,30 @@ public func canonicalAgentValueMatches(value: AgentValue, canonical: String): Bo
 
 private class ModelCanonicalComparisonWriter {
     private let canonical: String
+    private let data: Array<Byte>
     private var offset: Int64 = 0
     private var matches = true
-    init(canonical: String) { this.canonical = canonical }
+    init(canonical: String) {
+        this.canonical = canonical
+        data = unsafe { canonical.rawData() }
+    }
+    private func boundary(end: Int64): Bool {
+        end == data.size || (data[end] & 0xC0) != 0x80
+    }
     private func text(value: String): Unit {
         if (!matches) { return }
-        if (value.size > canonical.size - offset) { matches = false; return }
-        let actual = unsafe { value.rawData() }
-        let expected = unsafe { canonical.rawData() }
-        for (index in 0..actual.size) {
-            if (actual[index] != expected[offset + index]) { matches = false; return }
-        }
-        offset += actual.size
+        if (value.size > data.size - offset) { matches = false; return }
+        let end = offset + value.size
+        matches = boundary(end) && canonical[offset..end] == value
+        offset = end
     }
     // The witness already contains the frame length. Check it against the
     // bytes actually compared instead of measuring the whole subtree again.
     private func frameEnd(): Int64 {
         let first = offset
         var bytes: Int64 = 0
-        while (offset < canonical.size) {
-            let ch = canonical[offset]
+        while (offset < data.size) {
+            let ch = data[offset]
             if (ch == b':') { break }
             if (ch < b'0' || ch > b'9' || (offset != first && bytes == 0)) { return -1 }
             let digit = Int64(ch - b'0')
@@ -187,18 +191,21 @@ private class ModelCanonicalComparisonWriter {
             case JsonKind.Object =>
                 text("{")
                 let object = value.asObject()
-                var previous: Int64 = -1
-                for (_ in 0..object.size()) {
+                // JsonObject keys are unique. Strict witness order and the exact
+                // field count let us look up each live value without sorting again.
+                var previous = ""
+                for (index in 0..object.size()) {
                     if (!matches) { return }
-                    var selected: Int64 = -1
-                    for (index in 0..object.size()) {
-                        let afterPrevious = previous < 0 || object.nameAt(index) > object.nameAt(previous) ||
-                            (object.nameAt(index) == object.nameAt(previous) && index > previous)
-                        if (afterPrevious && (selected < 0 || object.nameAt(index) < object.nameAt(selected) ||
-                            (object.nameAt(index) == object.nameAt(selected) && index < selected))) { selected = index }
+                    let end = frameEnd()
+                    if (end < 0 || !boundary(end)) { matches = false; return }
+                    let key = canonical[offset..end]
+                    if (index > 0 && key <= previous) { matches = false; return }
+                    previous = key
+                    offset = end
+                    match (object.get(key)) {
+                        case Some(item) => child(item)
+                        case None => matches = false; return
                     }
-                    if (selected < 0) { throw IllegalStateException("canonical model object changed during comparison") }
-                    frame(object.nameAt(selected)); child(object.valueAt(selected)); previous = selected
                 }
                 text("}")
         }

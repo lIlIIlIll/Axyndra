@@ -6,6 +6,9 @@
   version = "1.0.0"
   output-type = "executable"
   link-option = "-lsqlite3"
+  # This standalone driver does not inherit the host workspace's release flags.
+  compile-option = "-O2"
+  override-compile-option = "-O2"
 
 [dependencies]
   "agent_client" = { path = "../../agent_client", output-type = "static" }

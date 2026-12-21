@@ -5,6 +5,7 @@ import agent_plugin_registry
 import agent_domain.*
 import agent_extension_runtime.*
 import agent_store.*
+import persistence_runtime.SqliteRunRepository
 import tool_runtime.*
 import std.collection.*
 import std.convert.*
@@ -63,7 +64,10 @@ class OwnedDapProductFixture {
         }catch(error:Exception){opened.close();throw error}
     }
     func name():String{actual.name("debug")}
-    func start(thread:String):ToolResult{managedCompleted(actual.start(thread))}
+    func startSucceeded(thread: String): Bool {
+        let result = managedCompleted(actual.start(thread))
+        try { !result.isError } finally { result.releasePayload() }
+    }
     func input(action:String,fields!:Array<ValueField>=[]):AgentValue{
         let values=ArrayList<ValueField>([ValueField("action",textValue(action))]);values.add(all:fields);objectValue(values.toArray())
     }
@@ -129,11 +133,139 @@ class OwnedDapProductFixture {
 
 @Test
 class PluginDapOwnedHostedTests {
+    private func pendingAdapter(f: OwnedDapProductFixture, thread: String): (ApplicationSession, OperationId) {
+        @Expect(f.startSucceeded(thread))
+        let session = f.actual.product.applicationSession(sessionId: Some(SessionId(thread)))
+        session.setThinking(ThinkingLevel.Off)
+        f.actual.product.fixtureProbe.getOrThrow().enqueueToolCallReply("nested-review", f.name(),
+            f.input("launch", fields: [ValueField("program", textValue(f.actual.files.workspace + "/main.py")),
+                ValueField("timeout", integerValue(5))]))
+        lifecycleTestRequire(session.submit("Review the adapter without launching it."))
+        let parent = session.approval().getOrThrow().operationId
+        lifecycleTestRequire(session.decide(parent.value, ApprovalDecision.Approve))
+        @Expect(session.approval().getOrThrow().toolName, HOST_MANAGED_CHANNEL_SPAWN_TOOL)
+        (session, parent)
+    }
+
+    @TestCase
+    func lostAdapterResponseCannotReplayAnApprovedWrite(): Unit {
+        let f = OwnedDapProductFixture(approval: ApprovalMode.AlwaysAsk, mode: "lost_initialize_response")
+        let thread = "dap-child-no-replay"
+        try {
+            let (session, parent) = pendingAdapter(f, thread)
+            let spawnReview = session.approval().getOrThrow()
+            lifecycleTestRequire(session.decide(spawnReview.operationId.value, ApprovalDecision.Approve))
+            let write = session.approval().getOrThrow()
+            @Expect(write.toolName, HOST_MANAGED_CHANNEL_WRITE_TOOL)
+            let result = session.decide(write.operationId.value, ApprovalDecision.Approve)
+            @Expect(result.isError())
+            @Expect(result.error().getOrThrow().kind, AgentErrorKind.RecoveryRequired)
+            f.actual.awaitCommand("initialize", 1)
+            @Expect(f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL), 1)
+            @Expect(f.receipts(f.name()), 0)
+            let run = f.actual.database.query("SELECT run_id FROM operations WHERE id=?",
+                [SqlParameter.Text(parent.value)])[0].required(0)
+            let before = ownedDapEpochLedger(f.actual.database, run)
+            @Expect(session.decide(write.operationId.value, ApprovalDecision.Approve).isError())
+            @Expect(session.decide(parent.value, ApprovalDecision.Approve).isError())
+            @Expect(ownedDapEpochLedger(f.actual.database, run), before)
+            @Expect(f.actual.commandCount("initialize"), 1)
+            @Expect(f.actual.commandCount("launch"), 0)
+            @Expect(f.actual.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='managed_channel_actual_terminal_v1'"), 0)
+        } finally { f.close() }
+    }
+
+    @TestCase
+    func revokedNestedAdapterCannotSpawnOnLateApproval(): Unit {
+        let f = OwnedDapProductFixture(approval: ApprovalMode.AlwaysAsk)
+        let thread = "dap-child-revoked"
+        try {
+            let (session, _) = pendingAdapter(f, thread)
+            let child = session.approval().getOrThrow()
+            f.stop(thread)
+            @Expect(session.decide(child.operationId.value, ApprovalDecision.Approve).isError())
+            @Expect(f.actual.observed().size, 0)
+            @Expect(f.actual.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='operation_execution_handoff' " +
+                "AND operation_id IN (SELECT operation_id FROM derived_operation_admissions)"), 0)
+            @Expect(f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL), 0)
+        } finally { f.close() }
+    }
+
+    @TestCase
+    func productRestartCannotRecreateAWaitingAdapterFromItsSavedDecision(): Unit {
+        let f = OwnedDapProductFixture(approval: ApprovalMode.AlwaysAsk)
+        let thread = "dap-child-reopen"
+        try {
+            let (session, _) = pendingAdapter(f, thread)
+            let child = session.approval().getOrThrow()
+            let row = f.actual.database.query("SELECT run_id FROM operations WHERE id=?",
+                [SqlParameter.Text(child.operationId.value)])[0]
+            let run = row.required(0)
+            let before = ownedDapEpochLedger(f.actual.database, run)
+            lifecycleTestRequire(f.actual.product.close())
+            let files = f.actual.files
+            let reopened = lifecycleTestRequire(openProduct(config: ProductConfig(workspaceRoot: files.workspace,
+                settingsRoot: files.settings, stateRoot: files.root + "/state", fixture: true,
+                approvalMode: ApprovalMode.AlwaysAsk, asyncEnabled: false)))
+            try {
+                let restored = reopened.applicationSession(sessionId: Some(SessionId(thread)))
+                let result = restored.decide(child.operationId.value, ApprovalDecision.Approve)
+                @Expect(result.isError())
+                @Expect(result.error().getOrThrow().kind, AgentErrorKind.RecoveryRequired)
+                @Expect(f.actual.observed().size, 0)
+                @Expect(f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL), 0)
+                @Expect(ownedDapEpochLedger(f.actual.database, run), before)
+                @Expect(f.actual.database.query("SELECT 1 FROM approval_decisions WHERE operation_id=?",
+                    [SqlParameter.Text(child.operationId.value)]).size, 0)
+            } finally { lifecycleTestRequire(reopened.close()) }
+        } finally { f.close() }
+    }
+
+    @TestCase
+    func reopenedChildReviewRetainsParentUntilExactRejection(): Unit {
+        let f = OwnedDapProductFixture(approval: ApprovalMode.AlwaysAsk)
+        let thread = "dap-nested-rejection"
+        try {
+            let (session, parent) = pendingAdapter(f, thread)
+            let child = session.approval().getOrThrow()
+            let db = SqliteDatabase(f.actual.files.root + "/state/state.db")
+            let run = try {
+                let row = db.query("SELECT run_id FROM operations WHERE id=? AND state='waiting_approval'",
+                    [SqlParameter.Text(child.operationId.value)])[0]
+                let id = RunId(row.required(0))
+                let reopened = lifecycleTestRequire(SqliteRunRepository(db).continuation(id))
+                @Expect(reopened.approval.operationId.value, child.operationId.value)
+                @Expect(reopened.approval.argumentHash, child.argumentHash)
+                let durable = decodeDurableRunContinuation(db.query("SELECT payload FROM run_continuations WHERE run_id=?",
+                    [SqlParameter.Text(id.value)])[0].required(0))
+                let debt = durable.workDebt
+                @Expect(debt.unsettledOperations.size, 2)
+                @Expect(debt.unsettledOperations[0].value, parent.value)
+                @Expect(debt.unsettledOperations[1].value, child.operationId.value)
+                @Expect(debt.pendingApprovals.size, 2)
+                id
+            } finally { db.close() }
+            @Expect(session.decide(parent.value, ApprovalDecision.Approve).isError())
+            @Expect(session.approval().getOrThrow().operationId.value, child.operationId.value)
+            lifecycleTestRequire(session.decide(child.operationId.value, ApprovalDecision.Reject))
+            @Expect(f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL, outcome: "rejected"), 1)
+            @Expect(f.actual.database.query("SELECT 1 FROM run_continuation_facts p " +
+                "JOIN run_continuation_facts c ON c.run_id=p.run_id AND c.revision=p.revision+1 " +
+                "JOIN run_continuation_facts r ON r.run_id=p.run_id AND r.revision=c.revision+1 " +
+                "WHERE p.run_id=? AND p.digest=r.digest AND c.digest!=p.digest AND p.payload=r.payload",
+                [SqlParameter.Text(run.value)]).size, 1)
+            @Expect(session.decide(child.operationId.value, ApprovalDecision.Approve).isError())
+            @Expect(f.actual.observed().size, 0)
+            @Expect(f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL), 0)
+            f.stop(thread)
+        } finally { f.close() }
+    }
+
     @TestCase
     func installedOwnedPathExecutesAllTwentyEightActionsAndExactCurrentFrames():Unit{
         let f=OwnedDapProductFixture(multiple:true);let thread="dap-owned-28"
         try{
-            @Expect(!f.start(thread).isError);@Expect(f.actual.commandCount("initialize"),0)
+            @Expect(f.startSucceeded(thread));@Expect(f.actual.commandCount("initialize"),0)
             let launched=f.launch(thread,"owned-launch")
             @Expect(!launched.isError);@Expect(lifecycleText(launched.output,"action"),"launch")
             @Expect(lifecycleText(launched.output.field("snapshot").getOrThrow(),"adapter"),"secondary")
@@ -200,7 +332,7 @@ class PluginDapOwnedHostedTests {
     func actualParentRejectionAndEachFrozenChildApprovalCannotBorrowOtherWrites():Unit{
         let f=OwnedDapProductFixture(approval:ApprovalMode.AlwaysAsk);let thread="dap-owned-approval"
         try{
-            @Expect(!f.start(thread).isError)
+            @Expect(f.startSucceeded(thread))
             let session=f.actual.product.applicationSession(sessionId:Some(SessionId(thread)))
             session.setThinking(ThinkingLevel.Off)
             let input=f.input("launch",fields:[ValueField("program",textValue(f.actual.files.workspace+"/main.py")),ValueField("timeout",integerValue(5))])
@@ -232,7 +364,7 @@ class PluginDapOwnedHostedTests {
             let f=OwnedDapProductFixture(approval:ApprovalMode.AlwaysAsk)
             let thread="dap-owned-phase-approval-"+target
             try{
-                @Expect(!f.start(thread).isError)
+                @Expect(f.startSucceeded(thread))
                 let session=f.actual.product.applicationSession(sessionId:Some(SessionId(thread)))
                 session.setThinking(ThinkingLevel.Off)
                 f.actual.product.fixtureProbe.getOrThrow().enqueueToolCallReply("exact-phase",f.name(),
@@ -274,7 +406,7 @@ class PluginDapOwnedHostedTests {
     func completeAdapterFailureIsKnownAndKeepsParsedResponseDistinctFromWriteAck():Unit{
         let f=OwnedDapProductFixture();let thread="dap-owned-error"
         try{
-            @Expect(!f.start(thread).isError);@Expect(!f.launch(thread,"launch-error").isError)
+            @Expect(f.startSucceeded(thread));@Expect(!f.launch(thread,"launch-error").isError)
             let before=f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL)
             let failed=f.call(thread,"actual-error",f.input("custom_request",fields:[ValueField("command",textValue("fixture/error")),ValueField("arguments",objectValue([]))]))
             @Expect(failed.isError);@Expect(failed.output.field("success").getOrThrow().asBool(),false)
@@ -316,7 +448,7 @@ class PluginDapOwnedHostedTests {
     func otherActualThreadCannotUseTheInstalledAdapterOrMintItsNextEffect():Unit{
         let f=OwnedDapProductFixture();let original="dap-owned-thread-original"
         try{
-            @Expect(!f.start(original).isError);@Expect(!f.launch(original,"original-launch").isError)
+            @Expect(f.startSucceeded(original));@Expect(!f.launch(original,"original-launch").isError)
             let spawns=f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL)
             let writes=f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL)
             @Expect(!f.visible("dap-owned-other-thread"))
@@ -335,7 +467,7 @@ class PluginDapOwnedHostedTests {
     func lateResponseAfterWrittenCancellationCannotCommitKnownOrReviveOldEndpoint():Unit{
         let f=OwnedDapProductFixture();let thread="dap-owned-late"
         try{
-            @Expect(!f.start(thread).isError);@Expect(!f.launch(thread,"launch-late").isError)
+            @Expect(f.startSucceeded(thread));@Expect(!f.launch(thread,"launch-late").isError)
             let before=f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL)
             let session=f.actual.product.applicationSession(sessionId:Some(SessionId(thread)))
             f.actual.product.fixtureProbe.getOrThrow().enqueueToolCallReply("late-response",f.name(),
@@ -358,38 +490,111 @@ class PluginDapOwnedHostedTests {
         }finally{f.close()}
     }
 
+    private func reviewedAction(f: OwnedDapProductFixture, session: ApplicationSession, id: String,
+        input: AgentValue, effects: Array<String>): Result<ApplicationResponse> {
+        let tool = f.name()
+        f.actual.product.fixtureProbe.getOrThrow().enqueueToolCallReply(id, tool, input)
+        lifecycleTestRequire(session.submit("Review the installed debugger action " + id))
+        let parent = session.approval().getOrThrow()
+        @Assert(parent.toolName, tool)
+        @Assert(parent.callId, id)
+        let reviewed = HashSet<String>()
+        reviewed.add(parent.operationId.value)
+        var result = session.decide(parent.operationId.value, ApprovalDecision.Approve)
+        for (expected in effects) {
+            lifecycleTestRequire(result)
+            let child = session.approval().getOrThrow()
+            @Assert(child.toolName, expected)
+            @Assert(reviewed.add(child.operationId.value))
+            result = session.decide(child.operationId.value, ApprovalDecision.Approve)
+        }
+        result
+    }
+
+    private func reviewedLaunch(f: OwnedDapProductFixture, thread: String, id: String, adapter!: String = ""): ApplicationSession {
+        let session = f.actual.product.applicationSession(sessionId: Some(SessionId(thread)))
+        session.setThinking(ThinkingLevel.Off)
+        let input = f.input("launch", fields: [ValueField("program", textValue(f.actual.files.workspace + "/main.py")),
+            ValueField("timeout", integerValue(5))])
+        if (adapter != "") { input.put("adapter", textValue(adapter)) }
+        let write = HOST_MANAGED_CHANNEL_WRITE_TOOL
+        let launched = lifecycleTestRequire(reviewedAction(f, session, id, input,
+            [HOST_MANAGED_CHANNEL_SPAWN_TOOL, write, write, write, write]))
+        @Expect(launched.snapshot.getOrThrow().status == RunState.Completed)
+        let _ = f.canonical(thread, id, false)
+        session
+    }
+
     @TestCase
     func reverseSpawnUsesSameActualNamespaceAndBothIndependentKnownChildOperations():Unit{
-        let f=OwnedDapProductFixture();let thread="dap-owned-reverse"
+        let f=OwnedDapProductFixture(approval: ApprovalMode.AlwaysAsk);let thread="dap-owned-reverse"
         try{
-            @Expect(!f.start(thread).isError);@Expect(!f.launch(thread,"launch-reverse").isError)
+            @Expect(f.startSucceeded(thread))
+            let session = reviewedLaunch(f, thread, "launch-reverse")
             let spawns=f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL);let writes=f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL)
-            let result=f.call(thread,"reverse",f.input("custom_request",fields:[ValueField("command",textValue("fixture/runInTerminal")),ValueField("arguments",objectValue([]))]))
-            @Expect(!result.isError);@Expect(f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL),spawns+1)
+            let input = f.input("custom_request", fields: [ValueField("command", textValue("fixture/runInTerminal")),
+                ValueField("arguments", objectValue([]))])
+            let result = lifecycleTestRequire(reviewedAction(f, session, "reverse", input,
+                [HOST_MANAGED_CHANNEL_WRITE_TOOL, HOST_MANAGED_CHANNEL_SPAWN_TOOL, HOST_MANAGED_CHANNEL_WRITE_TOOL]))
+            @Expect(result.snapshot.getOrThrow().status == RunState.Completed)
+            @Expect(f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL),spawns+1)
             @Expect(f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL),writes+2)
-            let response=result.output.field("response").getOrThrow()
+            let response=f.canonical(thread,"reverse",false).field("response").getOrThrow()
             @Expect(Int64.parse(response.field("confirmedProcessId").getOrThrow().asNumberText())>2)
             @Expect(lifecycleText(response,"command").endsWith("/sleep"));@Expect(lifecycleText(response,"argument"),"30")
             let plans=f.childPlans("reverse");@Expect(plans.size,3)
             var auxiliary:Int64=0;var replies:Int64=0
             for(plan in plans){let operation=plan.field("arguments").getOrThrow().field("operation").getOrThrow()
-                if(lifecycleText(operation,"role")=="auxiliary"){@Expect(operation.field("configured_process").isNone());auxiliary+=1}
-                if(lifecycleText(operation,"id").startsWith("dap-reverse-")){replies+=1}}
+                match (lifecycleText(operation, "kind")) {
+                    case "spawn" =>
+                        @Expect(lifecycleText(operation, "role"), "auxiliary")
+                        @Expect(operation.field("configured_process").isNone())
+                        auxiliary += 1
+                    case "write" =>
+                        if (lifecycleText(operation, "id").startsWith("dap-reverse-")) { replies += 1 }
+                    case _ => throw IllegalStateException("unexpected reverse-request effect")
+                }
+            }
             @Expect(auxiliary,1);@Expect(replies,1)
-            @Expect(!f.call(thread,"reverse-terminate",f.input("terminate")).isError)
+            let terminated = lifecycleTestRequire(reviewedAction(f, session, "reverse-terminate", f.input("terminate"),
+                [HOST_MANAGED_CHANNEL_WRITE_TOOL, HOST_MANAGED_CHANNEL_CLOSE_TOOL]))
+            @Expect(terminated.snapshot.getOrThrow().status == RunState.Completed)
+            let _ = f.canonical(thread, "reverse-terminate", false)
             @Expect(f.receipts(HOST_MANAGED_CHANNEL_CLOSE_TOOL),1);f.stop(thread)
         }finally{f.close()}
     }
 
     @TestCase
     func selectedOperatorsSmallerQuotaRejectsAuxiliaryWithoutBorrowingBaseQuota():Unit{
-        let f=OwnedDapProductFixture(multiple:true,selectedMaximum:1);let thread="dap-owned-selected-quota"
+        let f=OwnedDapProductFixture(approval:ApprovalMode.AlwaysAsk,multiple:true,selectedMaximum:1);let thread="dap-owned-selected-quota"
         try{
-            @Expect(!f.start(thread).isError);@Expect(!f.launch(thread,"selected-quota-launch").isError)
+            @Expect(f.startSucceeded(thread))
+            let session = reviewedLaunch(f, thread, "selected-quota-launch")
             @Expect(f.actual.commandCount("adapter-start"),1)
             let spawns=f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL)
-            @Expect(managedRejected(f.actual.call(thread,"selected-quota-reverse","debug",f.input("custom_request",
-                fields:[ValueField("command",textValue("fixture/runInTerminal")),ValueField("arguments",objectValue([]))]),maxCalls:32)))
+            let input = f.input("custom_request", fields: [ValueField("command", textValue("fixture/runInTerminal")),
+                ValueField("arguments", objectValue([]))])
+            let rejected = reviewedAction(f, session, "selected-quota-reverse", input,
+                [HOST_MANAGED_CHANNEL_WRITE_TOOL, HOST_MANAGED_CHANNEL_SPAWN_TOOL])
+            @Assert(rejected.isError())
+            @Expect(rejected.error().getOrThrow().kind, AgentErrorKind.RecoveryRequired)
+            f.actual.awaitCommand("fixture/runInTerminal", 1)
+            let rows = f.actual.database.query("SELECT p.run_id,p.id,c.id,r.detail FROM derived_operation_admissions a " +
+                "JOIN operations p ON p.id=a.parent_operation_id JOIN operations c ON c.id=a.operation_id " +
+                "JOIN operation_receipts r ON r.operation_id=c.id JOIN operation_receipts pr ON pr.operation_id=p.id " +
+                "JOIN operation_effect_records e ON e.operation_id=c.id WHERE p.state='recovery_required' " +
+                "AND pr.outcome='unknown' AND c.state='failed' AND r.outcome='failed' AND e.tool_id=?",
+                [SqlParameter.Text(HOST_MANAGED_CHANNEL_SPAWN_TOOL)])
+            @Assert(rows.size, 1)
+            let failure = decodeStoredValue(rows[0].required(3))
+            @Expect(lifecycleText(failure, "code"), "plugin.lifecycle_capacity")
+            @Expect(!failure.field("started").getOrThrow().asBool())
+            let before = ownedDapEpochLedger(f.actual.database, rows[0].required(0))
+            for (index in [1, 2]) {
+                @Expect(session.decide(rows[0].required(index), ApprovalDecision.Approve).isError())
+            }
+            @Expect(ownedDapEpochLedger(f.actual.database, rows[0].required(0)), before)
+            @Expect(f.actual.commandCount("fixture/runInTerminal"), 1)
             @Expect(f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL),spawns)
             @Expect(f.actual.commandCount("runInTerminal"),0)
             @Expect(f.actual.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'"),1)
@@ -401,10 +606,12 @@ class PluginDapOwnedHostedTests {
     @TestCase
     func explicitAdapterChoiceChangedConfigurationAndDisableCannotRetargetOldResource():Unit{
         for(mode in ["configuration","disable"]){
-            let f=OwnedDapProductFixture(multiple:true);let thread="dap-owned-revoke-"+mode
+            let f=OwnedDapProductFixture(approval: ApprovalMode.AlwaysAsk, multiple:true);let thread="dap-owned-revoke-"+mode
             try{
-                @Expect(!f.start(thread).isError);let launched=f.launch(thread,"explicit-primary",adapter:"primary")
-                @Expect(!launched.isError);@Expect(lifecycleText(launched.output.field("snapshot").getOrThrow(),"adapter"),"primary")
+                @Expect(f.startSucceeded(thread))
+                let _ = reviewedLaunch(f, thread, "explicit-primary", adapter: "primary")
+                let launched = f.canonical(thread, "explicit-primary", false)
+                @Expect(lifecycleText(launched.field("snapshot").getOrThrow(),"adapter"),"primary")
                 let plans=f.childPlans("explicit-primary");var selected:Int64=0
                 for(plan in plans){let operation=plan.field("arguments").getOrThrow().field("operation").getOrThrow()
                     if(lifecycleText(operation,"kind")=="spawn"){@Expect(lifecycleText(operation,"configured_process"),"stdio");selected+=1}}
@@ -433,7 +640,7 @@ class PluginDapOwnedHostedTests {
         for(mode in ["wrong-sequence","wrong-command","duplicate","truncated"]){
             let f=OwnedDapProductFixture();let thread="dap-owned-corrupt-"+mode
             try{
-                @Expect(!f.start(thread).isError);@Expect(!f.launch(thread,"launch-corrupt").isError)
+                @Expect(f.startSucceeded(thread));@Expect(!f.launch(thread,"launch-corrupt").isError)
                 let writes=f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL)
                 let command="fixture/"+mode
                 @Expect(managedRejected(f.actual.call(thread,"corrupt-frame","debug",f.input("custom_request",
@@ -454,7 +661,7 @@ class PluginDapOwnedHostedTests {
     func realPartialPipeWriteCannotTurnAnUnacknowledgedResponseIntoKnown():Unit{
         let f=OwnedDapProductFixture(payload:true,mode:"partial_write");let thread="dap-owned-partial-write"
         try{
-            @Expect(!f.start(thread).isError);@Expect(!f.launch(thread,"launch-partial").isError)
+            @Expect(f.startSucceeded(thread));@Expect(!f.launch(thread,"launch-partial").isError)
             let completed=f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL)
             let expression=String.fromUtf8(Array<Byte>(262144,repeat:b'x'))
             @Expect(managedRejected(f.actual.call(thread,"partial-no-ack","debug",f.input("evaluate",

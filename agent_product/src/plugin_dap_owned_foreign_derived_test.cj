@@ -37,7 +37,7 @@ class PluginDapOwnedForeignDerivedTests {
             let openedRight=OwnedDapProductFixture();right=Some(openedRight)
             lifecycleTestRequire(left.actual.product.observeManagedCleanupForFixture(leftWindow))
             lifecycleTestRequire(openedRight.actual.product.observeManagedCleanupForFixture(rightWindow))
-            @Expect(!left.start("actual-left-scope").isError);@Expect(!openedRight.start("actual-right-scope").isError)
+            @Expect(left.startSucceeded("actual-left-scope"));@Expect(openedRight.startSucceeded("actual-right-scope"))
             let leftExecution=spawn{left.launch("actual-left-scope","actual-left-derived")}
             let rightExecution=spawn{openedRight.launch("actual-right-scope","actual-right-derived")}
             try{

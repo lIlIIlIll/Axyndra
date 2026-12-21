@@ -263,6 +263,17 @@ public class HostPluginLifecycleLaunchGrant <: HostNativeServiceEndpointGrant & 
     private let resolvedWorkingDirectory: String
     private let executableInput: String
     private let executable: HostPluginLifecycleExecutable
+    private var managedImage: ?HostManagedExecutableImage = None
+    // Called once before publication. This grant outlives physical cleanup,
+    // so the immutable comparison bytes retain their own metadata share.
+    func captureManagedImage(metadata: LogicalJsonOwnerReservation): Unit {
+        if (executable.size < 1 || executable.size > 8388608) { return }
+        let payment = metadata.deriveRetainedLease()
+        try {
+            payment.ensureRetainedPeak(executable.size + 131072)
+            managedImage = Some(HostManagedExecutableImage(executable, payment))
+        } catch (error: Exception) { payment.close(); throw error }
+    }
     private let planText: String
     private let environment: HostLifecycleEnvironment
     private let registryAdmission: ?() -> Result<PluginRegistryExecutionFence>
@@ -288,6 +299,14 @@ public class HostPluginLifecycleLaunchGrant <: HostNativeServiceEndpointGrant & 
             hostLifecycleResources(plan.field("resources").getOrThrow()),
             hostLifecycleText(plan,"permission_domain"),registryAdmission:registryAdmission)
     }
+    func useConfiguredImage(base: HostPluginLifecycleLaunchGrant): Unit {
+        // Called before publication. Each ceiling still resolves its own cwd,
+        // mounts and executable and compares every byte on every check.
+        if (base.managedSameConfiguredOwner(this) && executable.resolved == base.executable.resolved &&
+            executable.size == base.executable.size && executable.digest == base.executable.digest) {
+            managedImage = base.managedImage
+        }
+    }
     func managedSameConfiguredOwner(actual:HostPluginLifecycleLaunchGrant):Bool{
         refEq(configuration,actual.configuration) && targetThread.value==actual.targetThread.value &&
             instanceIdentity==actual.instanceIdentity && resolvedWorkspaceRoot==actual.resolvedWorkspaceRoot
@@ -311,7 +330,11 @@ public class HostPluginLifecycleLaunchGrant <: HostNativeServiceEndpointGrant & 
         match (registryAdmission) { case Some(acquire) => acquire(); case None =>
             hostPluginResourceError("plugin.registry_owner_missing", "lifecycle launch requires its actual installed generation") }
     }
-    public func stillCurrent(): Result<Unit> {
+    public func stillCurrent(): Result<Unit> { checkExecutableCurrent(None) }
+
+    // An adapter uses the configured service's resolved absolute executable.
+    // Verify both frozen identities against the same fresh full-file read.
+    func checkExecutableCurrent(adapter: ?HostPluginLifecycleExecutable): Result<Unit> {
         let current = match (enterRegistryEffect()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }; current.close()
         match (configuration.stillCurrent()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         match (environment.stillCurrent()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
@@ -322,9 +345,18 @@ public class HostPluginLifecycleLaunchGrant <: HostNativeServiceEndpointGrant & 
             }
             hostLifecycleRequire(hostLifecycleDirectory(authoredWorkingDirectory) == resolvedWorkingDirectory,
                 "plugin.lifecycle_cwd_changed")
-            let current = hostLifecycleServiceExecutable(executableInput, resolvedWorkingDirectory)
+            let current = hostLifecycleServiceExecutable(executableInput, resolvedWorkingDirectory, image: managedImage)
             hostLifecycleRequire(current.resolved == executable.resolved && current.digest == executable.digest && current.size == executable.size,
                 "plugin.lifecycle_executable_changed")
+            match (adapter) {
+                case Some(actual) =>
+                    if (actual.authored != current.resolved || actual.resolved != current.resolved ||
+                        actual.digest != current.digest || actual.size != current.size ||
+                        canonicalize(Path(actual.authored)).toString() != current.resolved) {
+                        return hostLifecycleLeaseError("managed_channel.executable_changed")
+                    }
+                case None => ()
+            }
             Result.Ok(())
         } catch (error: Exception) { hostLifecycleCaught(error) }
     }
@@ -524,6 +556,51 @@ func hostLifecycleReadConfiguration(settingsRoot: String): HostPluginLifecycleCo
 }
 
 public func hostLifecycleExecutable(authored: String, maximumBytes!: Int64 = HOST_PLUGIN_LIFECYCLE_EXECUTABLE_BYTES): HostPluginLifecycleExecutable {
+    readLifecycleExecutable(authored, maximumBytes, None)
+}
+
+foreign func memcmp(left: CPointer<UInt8>, right: CPointer<UInt8>, bytes: UIntNative): Int32
+
+class HostManagedExecutableImage {
+    private let data: Array<Byte>
+    private let payment: LogicalJsonOwnerReservation
+    let digest: String
+    init(expected: HostPluginLifecycleExecutable, payment: LogicalJsonOwnerReservation) {
+        this.payment = payment
+        let bytes = Array<Byte>(expected.size, repeat: 0)
+        let file = File(expected.resolved, OpenMode.Read)
+        try {
+            var offset: Int64 = 0
+            while (offset < bytes.size) {
+                let count = file.read(bytes[offset..])
+                hostLifecycleRequire(count > 0, "plugin.lifecycle_executable_changed")
+                offset += count
+            }
+            hostLifecycleRequire(file.read(Array<Byte>(1, repeat: 0)) == 0, "plugin.lifecycle_executable_changed")
+        } finally { file.close() }
+        let hash = SHA256()
+        hash.write(bytes)
+        hostLifecycleRequire(lifecycleDigestHex(hash) == expected.digest, "plugin.lifecycle_executable_changed")
+        data = bytes
+        digest = expected.digest
+    }
+    func matches(offset: Int64, chunk: Array<Byte>): Bool {
+        if (offset < 0 || chunk.size > data.size - offset) { return false }
+        let size = UIntNative(chunk.size)
+        unsafe {
+            let frozen = acquireArrayRawData(data)
+            try {
+                let current = acquireArrayRawData(chunk)
+                try { memcmp(frozen.pointer + offset, current.pointer, size) == 0 }
+                finally { releaseArrayRawData(current) }
+            } finally { releaseArrayRawData(frozen) }
+        }
+    }
+    func complete(size: Int64): Bool { size == data.size }
+}
+
+private func readLifecycleExecutable(authored: String, maximumBytes: Int64,
+    image: ?HostManagedExecutableImage): HostPluginLifecycleExecutable {
     hostLifecycleRequire(maximumBytes > 0 && maximumBytes <= HOST_PLUGIN_LIFECYCLE_EXECUTABLE_BYTES,
         "plugin.lifecycle_executable_limit")
     hostLifecyclePath(authored)
@@ -531,7 +608,8 @@ public func hostLifecycleExecutable(authored: String, maximumBytes!: Int64 = HOS
     let info = FileInfo(resolved)
     hostLifecycleRequire(info.isRegular() && info.canExecute(), "plugin.lifecycle_executable_invalid")
     hostLifecycleRequire(info.size <= maximumBytes, "plugin.lifecycle_executable_limit")
-    let hash = SHA256()
+    let hash = if (image.isSome()) { None<SHA256> } else { Some(SHA256()) }
+    var equal = true
     let file = File(resolved, OpenMode.Read)
     var total: Int64 = 0
     try {
@@ -540,22 +618,37 @@ public func hostLifecycleExecutable(authored: String, maximumBytes!: Int64 = HOS
             let count = file.read(buffer)
             if (count == 0) { break }
             hostLifecycleRequire(count <= maximumBytes - total, "plugin.lifecycle_executable_limit")
-            total += count; hash.write(buffer[..count])
+            match (image) {
+                case Some(frozen) => if (!frozen.matches(total, buffer[..count])) { equal = false }
+                case None => hash.getOrThrow().write(buffer[..count])
+            }
+            total += count
         }
     } finally { file.close() }
     let after = FileInfo(resolved)
     hostLifecycleRequire(total == info.size && after.size == info.size && after.isRegular() && after.canExecute() &&
         canonicalize(Path(authored)).toString() == resolved, "plugin.lifecycle_executable_changed")
+    let digest = match (image) {
+        case Some(frozen) =>
+            hostLifecycleRequire(equal && frozen.complete(total), "plugin.lifecycle_executable_changed")
+            frozen.digest
+        case None => lifecycleDigestHex(hash.getOrThrow())
+    }
+    HostPluginLifecycleExecutable(authored, resolved, digest, total)
+}
+
+private func lifecycleDigestHex(hash: SHA256): String {
     let hex = "0123456789abcdef".toArray()
     let encoded = ArrayList<Byte>()
     for (byte in hash.finish()) { encoded.add(hex[Int64(byte) / 16]); encoded.add(hex[Int64(byte) % 16]) }
-    HostPluginLifecycleExecutable(authored, resolved, String.fromUtf8(encoded.toArray()), total)
-    }
+    String.fromUtf8(encoded.toArray())
+}
 
 // Match the sandbox's cwd-first/fixed-system lookup without consulting the
 // parent environment. Persist and recheck the selected absolute bytes before
 // handoff; a newly shadowing candidate invalidates an already approved grant.
-func hostLifecycleServiceExecutable(authored: String, cwd: String): HostPluginLifecycleExecutable {
+func hostLifecycleServiceExecutable(authored: String, cwd: String,
+    image!: ?HostManagedExecutableImage = None): HostPluginLifecycleExecutable {
     hostLifecyclePathInput(authored)
     let candidates = ArrayList<String>()
     candidates.add(hostLifecycleRelativePath(cwd, authored))
@@ -564,7 +657,7 @@ func hostLifecycleServiceExecutable(authored: String, cwd: String): HostPluginLi
     }
     for (candidate in candidates where exists(Path(candidate))) {
         if (FileInfo(candidate).isDirectory()) { continue }
-        return hostLifecycleExecutable(candidate)
+        return readLifecycleExecutable(candidate, HOST_PLUGIN_LIFECYCLE_EXECUTABLE_BYTES, image)
     }
     throw IllegalArgumentException("plugin.lifecycle_executable_invalid")
 }

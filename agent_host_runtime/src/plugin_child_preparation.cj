@@ -82,6 +82,10 @@ func hostCanonicalizePluginChild111(host: HostJavaScriptPluginHost, operations: 
         case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
     let provider = configuration.preparationProvider(localTool)
     let resultWriter = configuration.permitsService(localTool, "child.result.write")
+    if (configuration.permitsService(localTool, "process.service") ||
+        configuration.permitsService(localTool, "process.observe")) {
+        host.bindCliProcessWorkers180(context.sessionId.value, call, namespace, generation, localTool, provider)
+    }
     if (resultWriter) {
         // A result observation never stands in for another service's context.
         for (service in ["child.start", "child.wait", "peer.list", "peer.receive", "peer.send", "job.list", "job.wait", "peer.wait", "job.cancel", "process.service", "process.observe"]) {
@@ -99,10 +103,11 @@ func hostCanonicalizePluginChild111(host: HostJavaScriptPluginHost, operations: 
         return hostCanonicalizePeerResume111(host,operations,configuration,generation,localTool,context,call,binding,options) }
     // This existing pure Provider path has no observer or service grant. It
     // can propose data, but cannot create a canonical Source or child Run.
-    let response = match (hostQueryPluginPolicy(host, namespace, provider, configuration.packageDigest,
+    let response = match (queryPluginPolicy193(host, namespace, provider, configuration.packageDigest,
         objectValue([ValueField("schema", textValue("axyndra.primitive-preparation-query/v1")),
             ValueField("tool", textValue(localTool)), ValueField("input", call.arguments), ValueField("options", options)]),
-        ThreadId(context.sessionId.value), context.cancellation, call.callId)) {
+        ThreadId(context.sessionId.value), context.cancellation, call.callId, None,
+        processProjection180.isSome() && isWorkflowProcessTool180(namespace, localTool))) {
         case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
     try {
         if (response.binding.namespace != namespace || response.binding.contribution != provider ||

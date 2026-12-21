@@ -2,7 +2,7 @@ package agent_host_runtime
 
 import agent_domain.*
 import agent_runtime.*
-import agent_store.withStoredPluginChildPlan
+import agent_store.{withStoredPluginChildPlan, DurableOperationStore, HubProcessStoreFailure180}
 import agent_plugin_registry.*
 import agent_extension_runtime.*
 import tool_runtime.*
@@ -218,7 +218,7 @@ public class HostPluginChildAdmission111 {
             prepared.source.parentOperationId.getOrThrow(), prepared.operationId, context.runId,
             ThreadId(context.sessionId.value), context.epoch, proof) })
     }
-    public func acquireHubProcessService180():Result<HostHubDerivedProcessLease180>{
+    public func acquireHubProcessService180(persistentOnly!: Bool = false):Result<HostHubDerivedProcessLease180>{
         lock.lock()
         try{
             if(claimed || pluginPrimitivePlanService111(prepared.operationPlan)!="process.service"){
@@ -230,7 +230,8 @@ public class HostPluginChildAdmission111 {
             // Pay the actual full original frozen input and retained controller
             // before constructing the lease, callback or producer registry.
             meter.retainValue151(1,prepared.operationPlan.canonicalArguments)
-            meter.fundAdditional151(65536,32)
+            meter.fundProcessStorage180(65536)
+            meter.fundAdditional151(0,32)
             host.holdProcessPaymentBeforeAllocation180(meter)
             let source=prepared.source.operationRoot.getOrThrow()
             let parent=prepared.source.parentOperationId.getOrThrow()
@@ -239,6 +240,43 @@ public class HostPluginChildAdmission111 {
                 case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
             try{
                 match(check()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+                // No lease has been constructed or handed to a process producer.
+                if (persistentOnly && localTool == "hub_process" && configuration.namespace == "axyndra:workflow" &&
+                    (match (source) { case OperationRootSource.Direct(_) => true; case _ => false })) {
+                    let request = prepared.operationPlan.canonicalArguments.field("intent").getOrThrow()
+                        .field("input").getOrThrow().field("request").getOrThrow()
+                    if (httpIntentText(request, "op") == "start" && !request.field("spec").getOrThrow()
+                        .field("persist").getOrThrow().asBool()) {
+                        claimed = true
+                        let store = match (operations as DurableOperationStore) {
+                            case Some(value) => value
+                            case None => return hostChildRecovery111("broker refusal requires the actual Store")
+                        }
+                        let settled = try {
+                            prepared.withReceiptBinding(false, { binding =>
+                                store.refuseEphemeralBrokerStart180(source, parent, child, context.runId,
+                                    ThreadId(context.sessionId.value), context.epoch, prepared.operationPlan, binding)
+                            })
+                        } catch (failure: HubProcessStoreFailure180) {
+                            // No process producer exists yet. Hand the original SQL
+                            // failure to the Direct consumer before settling Unknown.
+                            let sink = match (context.paidExecutionFailureConsumer173()) {
+                                case Some(value) => value
+                                case None => throw failure
+                            }
+                            let marker = [None<AgentError>]
+                            if (!failure.admitFailure180({ consumer =>
+                                match (sink.captureExecutionFailure173(context, prepared.call.callId, consumer, false)) {
+                                    case Result.Ok(value) => marker[0] = Some(value); true
+                                    case Result.Err(_) => false
+                                }
+                            })) { throw failure }
+                            return Result.Err(marker[0].getOrThrow())
+                        }
+                        if (settled.isError()) { return hostChildRecovery111("broker refusal could not settle") }
+                        return Result.Err(brokerPersistRequired180())
+                    }
+                }
                 match(port.reserveHubProcessService180(source,parent,child,context.runId,
                     ThreadId(context.sessionId.value),context.epoch,prepared.operationPlan)){
                     case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
@@ -257,12 +295,14 @@ public class HostPluginChildAdmission111 {
                         throw LogicalJsonPayloadError("process caller capability invoice overflow")}
                     originBytes+=512+capability.resource.size*8}
                 if(context.capabilities.values.size>(Int64.Max-64)/2){throw LogicalJsonPayloadError("process capability nodes overflow")}
-                meter.fundAdditional151(originBytes,context.capabilities.values.size*2+64)
+                // originBytes already includes 8x text and per-capability storage.
+                meter.fundProcessStorage180(originBytes)
+                meter.fundAdditional151(0,context.capabilities.values.size*2+64)
                 let scope=HostHubProcessOriginScope180(host,configuration,generation,localTool,context,binding())
                 let actualLease=HostHubDerivedProcessLease180(port,source,parent,child,scope.runId,
                     ThreadId(scope.sessionId.value),scope.epoch,prepared.operationPlan,
                     {=>scope.current180()},{=>scope.enterActualEffect180()},meter,configuration)
-                host.registerActualProcessLease180(actualLease)
+                host.registerActualProcessLease180(actualLease, meter)
                 match(actualLease.registerActualRevocation180(host,generation,scope.cancellation)){
                     case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
                 return Result.Ok(actualLease)
@@ -282,7 +322,8 @@ public class HostPluginChildAdmission111 {
             // Pay the actual full original frozen input and retained controller
             // before constructing the lease, callback or producer registry.
             meter.retainValue151(1,prepared.operationPlan.canonicalArguments)
-            meter.fundAdditional151(65536,32)
+            meter.fundProcessStorage180(65536)
+            meter.fundAdditional151(0,32)
             host.holdProcessPaymentBeforeAllocation180(meter)
             let source=prepared.source.operationRoot.getOrThrow()
             let parent=prepared.source.parentOperationId.getOrThrow()
@@ -309,12 +350,14 @@ public class HostPluginChildAdmission111 {
                         throw LogicalJsonPayloadError("process caller capability invoice overflow")}
                     originBytes+=512+capability.resource.size*8}
                 if(context.capabilities.values.size>(Int64.Max-64)/2){throw LogicalJsonPayloadError("process capability nodes overflow")}
-                meter.fundAdditional151(originBytes,context.capabilities.values.size*2+64)
+                // originBytes already includes 8x text and per-capability storage.
+                meter.fundProcessStorage180(originBytes)
+                meter.fundAdditional151(0,context.capabilities.values.size*2+64)
                 let scope=HostHubProcessObservationOriginScope197(host,configuration,generation,localTool,context,binding())
                 let actualLease=HostHubDerivedProcessLease180(port,source,parent,child,scope.runId,
                     ThreadId(scope.sessionId.value),scope.epoch,prepared.operationPlan,
                     {=>scope.current180()},{=>scope.enterActualEffect180()},meter,configuration)
-                host.registerActualProcessLease180(actualLease)
+                host.registerActualProcessLease180(actualLease, meter)
                 match(actualLease.registerActualRevocation180(host,generation,scope.cancellation)){
                     case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
                 return Result.Ok(actualLease)
@@ -706,12 +749,16 @@ public class HostPluginChildAdmission111 {
             canonicalAgentValue(binding())==canonicalAgentValue(start.binding())
         } finally { start.lock.unlock() }
     }
-    func retainTaskOutput204(value: AgentValue, isError: Bool): Result<ToolResult> {
+    func retainTaskOutput204(value: AgentValue, isError: Bool, fundWire!: Bool = false): Result<ToolResult> {
         let owner = configuration.inputTemporaryPayment111(1048576)
         let copy = try { HostPaidValueProjection151(owner) } catch (error: Exception) { owner.close(); throw error }
         var published = false
         try {
             copy.retainValue151(1, value); copy.projectValue151(1)
+            if (fundWire) {
+                let shape = copy.measureBorrowedValue151(value)
+                copy.fundAdditional151(shape.bytes * 2 + 4096, 8)
+            }
             let cell = HostFrozenAwaitResultCell166()
             copy.withValue151({ data => cell.value = Some(data) })
             let identity = callId
@@ -1210,9 +1257,14 @@ class HostPluginChildExecutor111 <: ToolExecutor {
         }
         let result = match (outcome) { case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
         try {
-            // The independent returned graph and encoded response stay funded
-            // after the backend payload is consumed. Legacy response callbacks
-            // have no data-ACK contract: do not refund this retained copy.
+            let service = httpIntentText(intent, "service")
+            if (service == "process.observe" || service == "process.service") {
+                // The broker takes this independent projection through SQL,
+                // wire encoding and the whole Native invocation. It never
+                // releases the separate launch authority or raw input debt.
+                return admission.retainTaskOutput204(result.output, result.isError, fundWire: true)
+            }
+            // Other legacy callbacks have no response retirement contract.
             Result.Ok(ToolResult(prepared.call.callId, admission.retainOutput(result.output), isError: result.isError))
         } finally { result.releasePayload() }
     }
@@ -1257,7 +1309,7 @@ func hostChildServiceContext111(root: PreparedToolInvocation, context: ToolInvoc
 func hostExecutePluginChild111(catalog: ToolCatalog, pipeline: ToolPipeline, operations: OperationRuntimePort,
     identity: HostPluginServiceIdentity, context: ToolInvocationContext, root: PreparedToolInvocation,
     invocationId: String, requestId: String, service: String, arguments: AgentValue,
-    admitted: (OperationId) -> Unit): JavaScriptHostResult<String> {
+    admitted: (OperationId) -> Unit, retainWire: (ToolResultPayloadLease) -> Unit): JavaScriptHostResult<String> {
     if (identity.namespace == "axyndra:workflow" &&
         hostWorkflowTaskDataSelected204(identity.host, identity.namespace, "task", identity.generation) &&
         root.textEquals(PreparedMetadataText.CallName, "plugin.axyndra:workflow.task")) {
@@ -1265,7 +1317,7 @@ func hostExecutePluginChild111(catalog: ToolCatalog, pipeline: ToolPipeline, ope
             identity, context, root, plan, invocationId, requestId, service, arguments, admitted) })
     }
     hostExecuteLegacyChildFrame204(catalog, pipeline, operations, identity, context, root,
-        invocationId, requestId, service, arguments, admitted)
+        invocationId, requestId, service, arguments, admitted, retainWire)
 }
 func hostExecuteTaskChildFrame204(catalog: ToolCatalog, pipeline: ToolPipeline, operations: OperationRuntimePort,
     identity: HostPluginServiceIdentity, context: ToolInvocationContext, root: PreparedToolInvocation,
@@ -1317,7 +1369,7 @@ func hostExecuteTaskChildFrame204(catalog: ToolCatalog, pipeline: ToolPipeline, 
 func hostExecuteLegacyChildFrame204(catalog: ToolCatalog, pipeline: ToolPipeline, operations: OperationRuntimePort,
     identity: HostPluginServiceIdentity, context: ToolInvocationContext, root: PreparedToolInvocation,
     invocationId: String, requestId: String, service: String, arguments: AgentValue,
-    admitted: (OperationId) -> Unit): JavaScriptHostResult<String> {
+    admitted: (OperationId) -> Unit, retainWire: (ToolResultPayloadLease) -> Unit): JavaScriptHostResult<String> {
     if (!httpIntentExactFields(arguments, ["intent_id"]) || httpIntentText(arguments, "intent_id") != requestId) {
         return hostPluginServiceError("child.intent_identity", "child service selects only its exact frozen intent ID") }
     let prefix = "plugin." + identity.namespace + "."
@@ -1330,6 +1382,24 @@ func hostExecuteLegacyChildFrame204(catalog: ToolCatalog, pipeline: ToolPipeline
         return hostPluginServiceError("child.intent_service_changed","requested service differs from the exact frozen intent") }
     let childContext = match (hostChildServiceContext111(root, context)) {
         case Result.Err(error) => return hostPluginServiceAgentError(error); case Result.Ok(item) => item }
+    let result = hostExecuteLegacyChildContext(catalog, pipeline, operations, context, childContext,
+        root, invocationId, requestId, service, value, admitted, retainWire)
+    // The private process child has no later consumer of this wrapper.
+    // Long-lived process leases capture independent origin facts; callbacks
+    // that retain an invocation own their own shares. Unknown exits stay held.
+    if ((service == "process.observe" || service == "process.service") && childContext.hasOwnedToolSetSnapshot159()) {
+        match (result) {
+            case JavaScriptHostResult.Ok(_) => childContext.returnPrivateChildAfterExecution()
+            case JavaScriptHostResult.Err(_) => ()
+        }
+    }
+    result
+}
+
+private func hostExecuteLegacyChildContext(catalog: ToolCatalog, pipeline: ToolPipeline, operations: OperationRuntimePort,
+    context: ToolInvocationContext, childContext: ToolInvocationContext, root: PreparedToolInvocation,
+    invocationId: String, requestId: String, service: String, value: AgentValue,
+    admitted: (OperationId) -> Unit, retainWire: (ToolResultPayloadLease) -> Unit): JavaScriptHostResult<String> {
     let (childId, key) = root.withCallInput({ input => resolverChildServiceIds(input, requestId) })
     let call = ToolCall(childId, HOST_PLUGIN_CHILD_TOOL111, value)
     let child = match (pipeline.prepareDerived(context, childContext, call, root, key)) {
@@ -1349,6 +1419,8 @@ func hostExecuteLegacyChildFrame204(catalog: ToolCatalog, pipeline: ToolPipeline
         case Result.Err(error) => return hostFailPluginChild111(operations, context, root, child, error)
         case Result.Ok(_) => return hostFailPluginChild111(operations, context, root, child,
             AgentError(AgentErrorKind.RecoveryRequired, "child.outcome_unknown", "child primitive did not deliver its actual result")) }
+    let handed = (service == "process.observe" || service == "process.service") && output.payloadLease.isSome()
+    if (handed) { retainWire(output.payloadLease.getOrThrow()) }
     try {
         if (output.isError) { return hostFailPluginChild111(operations, context, root, child,
             AgentError(AgentErrorKind.RecoveryRequired, "child.outcome_unknown", "child backend did not acknowledge the actual launch")) }
@@ -1360,7 +1432,7 @@ func hostExecuteLegacyChildFrame204(catalog: ToolCatalog, pipeline: ToolPipeline
             operations.settleDerivedOperation(context.runId, root.operationId, receipt, binding) })) {
             case Result.Err(error) => return hostFailPluginChild111(operations, context, root, child, error); case Result.Ok(_) => () }
         hostPluginServiceResult(requestId, service, call.callId, receipt.receiptId, output.output, false)
-    } finally { output.releasePayload() }
+    } finally { if (!handed) { output.releasePayload() } }
 }
 
 func hostFailPluginChild111(operations: OperationRuntimePort, context: ToolInvocationContext,
@@ -1382,6 +1454,11 @@ func hostFailPluginChild111(operations: OperationRuntimePort, context: ToolInvoc
             "the admitted child has no known completed launch or cleanup acknowledgement",
             fields: [ErrorField("cause_code", error.code)])) }
     hostPluginServiceAgentError(error)
+}
+
+func brokerPersistRequired180(): AgentError {
+    AgentError(AgentErrorKind.InvalidInput, "hub.process_broker_persist_required",
+        "the external launch broker only accepts persistent processes")
 }
 
 func hostChildRecovery111<T>(message: String): Result<T> {

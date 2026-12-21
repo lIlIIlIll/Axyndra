@@ -59,14 +59,25 @@ func hostManagedChannelContext(context:ToolInvocationContext,parent:PreparedTool
 
 func hostManagedChannelVerifyExecuting(port:OperationRuntimePort,context:ToolInvocationContext,
     parent:PreparedToolInvocation,childContext:ToolInvocationContext,child:PreparedToolInvocation,
-    current:()->Result<Unit>):Result<Unit>{
-    match(hostManagedChannelContext(context,parent,childContext,child)){case Result.Err(error)=>return Result.Err(error);case _=>()}
-    match(current()){case Result.Err(error)=>return Result.Err(error);case _=>()}
-    port.verifyManagedChannelOwnedEffectExecuting(parent.source.operationRoot.getOrThrow(),parent.operationId,
+    current:()->Result<Unit>, active:()->Result<Unit>):Result<Unit>{
+    // This transaction only observes the executing child. Never call the
+    // Registry or hash executables while holding its SQL mutex. Keep the
+    // complete checks on both sides, including after the final row.
+    let boundary = { =>
+        match (hostManagedChannelContext(context, parent, childContext, child)) {
+            case Result.Err(error) => Result<Unit>.Err(error)
+            case Result.Ok(_) => current()
+        }
+    }
+    match (boundary()) { case Result.Err(error) => return Result.Err(error); case _ => () }
+    let proof = port.verifyManagedChannelOwnedEffectExecuting(parent.source.operationRoot.getOrThrow(),parent.operationId,
         child.operationId,context.runId,ThreadId(context.sessionId.value),context.epoch,parent.operationPlan,
         child.operationPlan,child.source.requestKey,child.call.callId,child.approval,{=>
-            match(hostManagedChannelContext(context,parent,childContext,child)){case Result.Err(error)=>return Result.Err(error);case _=>()}
-            current()})
+            if (hostManagedChannelCallerCancelled(context) || hostManagedChannelCallerCancelled(childContext)) {
+                return hostLifecycleIoCancelled<Unit>()
+            }
+            active()})
+    match (proof) { case Result.Err(error) => Result.Err(error); case Result.Ok(_) => boundary() }
 }
 
 // Structural retained-memory measurement, without constructing a canonical
@@ -146,13 +157,32 @@ class HostManagedProcessGrant <: HostLifecycleProcessLaunchGrant{
         this.operation=Some(operation);this.retainedExecutable=Some(executable);this.retainedCwd=Some(cwd);this.retainedConfiguredRequest=Some(request);this.held=Some(owner)
         actualAdapter=adapter;retainedCeiling=ceiling
     }
+    // One process ledger per physical adapter, never per namespace or PID.
+    // An auxiliary share pays its own complete retained graph and survives
+    // adapter retirement until that auxiliary's own physical cleanup ACK.
+    func reserveAuxiliaryProcessData(): Result<LogicalJsonOwnerReservation> {
+        if (role != "adapter" || !beginBorrow()) {
+            return hostLifecycleLeaseError("managed_channel.actual_adapter_changed")
+        }
+        try { Result.Ok(held.getOrThrow().derivePaidDataPhase328(1)) }
+        catch (_: LogicalJsonPayloadError) { hostLifecycleLeaseError("managed_channel.grant_capacity") }
+        finally { endBorrow() }
+    }
     static func prepare(base:HostPluginLifecycleLaunchGrant,context:ToolInvocationContext,parent:PreparedToolInvocation,
         childContext:ToolInvocationContext,child:PreparedToolInvocation,port:OperationRuntimePort,
         current:()->Result<Unit>,adapter!:?HostPluginLifecycleLease=None<HostPluginLifecycleLease>,
         ceiling!:?HostPluginLifecycleLaunchGrant=None<HostPluginLifecycleLaunchGrant>):Result<HostManagedProcessGrant>{
-        match(hostManagedChannelVerifyExecuting(port,context,parent,childContext,child,current)){
+        match(hostManagedChannelVerifyExecuting(port,context,parent,childContext,child,
+            { => managedLaunchCurrent(base, current) }, current)){
             case Result.Err(error)=>return Result.Err(error);case _=>()}
-        let owner=try{reserveNativeDocumentPayload(1)}catch(_:Exception){return hostLifecycleLeaseError("managed_channel.grant_capacity")}
+        let owner = match (adapter) {
+            case Some(actual) => match (actual.reserveAuxiliaryProcessData()) {
+                case Result.Err(error) => return Result.Err(error)
+                case Result.Ok(value) => value
+            }
+            case None => try { reserveNativeDocumentPayload(1) }
+                catch (_: LogicalJsonPayloadError) { return hostLifecycleLeaseError("managed_channel.grant_capacity") }
+        }
         var adopted=false
         try{
             let binding=child.operationPlan.canonicalArguments.field("binding").getOrThrow()
@@ -233,7 +263,8 @@ class HostManagedProcessGrant <: HostLifecycleProcessLaunchGrant{
                         field.value.unifiedKind!=ValueKind.Text || field.value.text.contains("\u{0}")){
                         return hostLifecycleLeaseError("managed_channel.auxiliary_environment_invalid")}}
             }
-            match(hostManagedChannelVerifyExecuting(port,context,parent,childContext,child,current)){
+            match(hostManagedChannelVerifyExecuting(port,context,parent,childContext,child,
+            { => managedLaunchCurrent(base, current) }, current)){
                 case Result.Err(error)=>return Result.Err(error);case _=>()}
             if(auxiliary){match(adapter.getOrThrow().verifyManagedResource(context,parent,binding,port)){
                 case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}}
@@ -242,21 +273,41 @@ class HostManagedProcessGrant <: HostLifecycleProcessLaunchGrant{
         }catch(_:Exception){hostLifecycleLeaseError("managed_channel.grant_invalid")}
         finally{if(!adopted){owner.close()}}
     }
-    func enterRegistryEffect():Result<PluginRegistryExecutionFence>{
-        if(!beginBorrow()){return hostLifecycleLeaseError("managed_channel.grant_released")}
-        try{
-            match(verifyExecuting()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
-            match(stillCurrent()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
-            let fence=match(base.enterRegistryEffect()){
-                case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
-            match(verifyExecuting()){case Result.Err(error)=>fence.close();return Result.Err(error);case Result.Ok(_)=>()}
-            match(stillCurrent()){case Result.Err(error)=>fence.close();return Result.Err(error);case Result.Ok(_)=>()}
-            Result.Ok(fence)
-        }finally{endBorrow()}
+    func enterRegistryEffect(): Result<PluginRegistryExecutionFence> {
+        enterCurrentEffect({ => verifyExecuting() })
+    }
+
+    // The launch is already committed. Every later write must prove its own
+    // executing child on both sides of the installed adapter's registry pin.
+    func enterWriteEffect(verifyWrite: () -> Result<Unit>): Result<PluginRegistryExecutionFence> {
+        if (role != "adapter") { return hostLifecycleLeaseError("managed_channel.write_required") }
+        return enterCurrentEffect(verifyWrite)
+    }
+
+    private func enterCurrentEffect(verify: () -> Result<Unit>): Result<PluginRegistryExecutionFence> {
+        if (!beginBorrow()) { return hostLifecycleLeaseError("managed_channel.grant_released") }
+        try {
+            match (verify()) { case Result.Err(error) => return Result.Err(error); case _ => () }
+            match (stillCurrent()) { case Result.Err(error) => return Result.Err(error); case _ => () }
+            let fence = match (base.enterRegistryEffect()) {
+                case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
+            var transferred = false
+            try {
+                match (verify()) { case Result.Err(error) => return Result.Err(error); case _ => () }
+                match (stillCurrent()) { case Result.Err(error) => return Result.Err(error); case _ => () }
+                transferred = true
+                Result.Ok(fence)
+            } finally { if (!transferred) { fence.close() } }
+        } finally { endBorrow() }
+    }
+    private static func managedLaunchCurrent(base: HostPluginLifecycleLaunchGrant,
+        active: () -> Result<Unit>): Result<Unit> {
+        match (active()) { case Result.Err(error) => Result.Err(error); case Result.Ok(_) => base.stillCurrent() }
     }
     func verifyExecuting():Result<Unit>{
         if(!beginBorrow()){return hostLifecycleLeaseError("managed_channel.grant_released")}
-        try{hostManagedChannelVerifyExecuting(port,context,parent,childContext,child,currentCallback.getOrThrow())}
+        try{hostManagedChannelVerifyExecuting(port,context,parent,childContext,child,
+            { => managedLaunchCurrent(base, currentCallback.getOrThrow()) }, currentCallback.getOrThrow())}
         finally{endBorrow()}
     }
     func stillCurrent():Result<Unit>{
@@ -281,18 +332,23 @@ class HostManagedProcessGrant <: HostLifecycleProcessLaunchGrant{
         try{immutableShutdownIdentityCurrent()}finally{endBorrow()}
     }
     private func immutableShutdownIdentityCurrent():Result<Unit>{
-        match(base.stillCurrent()){case Result.Err(error)=>return Result.Err(error);case _=>()}
-        match(retainedCeiling){case Some(value)=>match(value.stillCurrent()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()};case None=>()}
-        try{
-            let operationValue=operation.getOrThrow()
-            let observed=if(role=="auxiliary"){
-                hostLifecycleServiceExecutable(hostLifecycleText(operationValue,"executable"),cwd)
-            }else{hostLifecycleExecutable(executable.authored)}
-            let observedCwd=if(role=="auxiliary"){
-                hostLifecycleDirectory(hostLifecycleRelativePath(context.cwd,hostLifecycleText(operationValue,"cwd")))
-            }else{hostLifecycleDirectory(cwd)}
-            if(observed.resolved!=executable.resolved || observed.digest!=executable.digest || observed.size!=executable.size ||
-                observedCwd!=cwd){return hostLifecycleLeaseError("managed_channel.executable_changed")}
+        if (retainedCeiling.isSome()) {
+            match (base.stillCurrent()) { case Result.Err(error) => return Result.Err(error); case _ => () }
+        }
+        let adapter = if (role == "adapter") { Some(executable) } else { None<HostPluginLifecycleExecutable> }
+        match (processCeiling.checkExecutableCurrent(adapter)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
+        }
+        try {
+            let observedCwd = if (role == "auxiliary") {
+                let operationValue = operation.getOrThrow()
+                let observed = hostLifecycleServiceExecutable(hostLifecycleText(operationValue, "executable"), cwd)
+                if (observed.resolved != executable.resolved || observed.digest != executable.digest ||
+                    observed.size != executable.size) { return hostLifecycleLeaseError("managed_channel.executable_changed") }
+                hostLifecycleDirectory(hostLifecycleRelativePath(context.cwd, hostLifecycleText(operationValue, "cwd")))
+            } else { hostLifecycleDirectory(cwd) }
+            if (observedCwd != cwd) { return hostLifecycleLeaseError("managed_channel.executable_changed") }
             Result.Ok(())
         }catch(_:Exception){hostLifecycleLeaseError("managed_channel.executable_changed")}
     }

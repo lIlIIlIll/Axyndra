@@ -16,7 +16,7 @@ class PluginDapOwnedPhysicalCloseTests {
         let entered=AtomicBool(false);let release=AtomicBool(false)
         try{
             lifecycleTestRequire(f.actual.product.observeManagedCleanupForFixture(probe))
-            @Expect(!f.start(thread).isError);@Expect(!f.launch(thread,"actual-native-custody").isError)
+            @Expect(f.startSucceeded(thread));@Expect(!f.launch(thread,"actual-native-custody").isError)
             @Expect(probe.count(),1);let original=probe.at(0)
             let borrowing=spawn{original.withPhysicalCustodyBorrow({=>
                 entered.store(true);let until=MonoTime.now()+Duration.second*15

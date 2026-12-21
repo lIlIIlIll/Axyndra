@@ -34,10 +34,18 @@ public class HostPaidValueProjection151 {
         if (bytes < 0 || nodes < 0 || bytes > (Int64.Max - 4096) / 8 ||
             nodes > (Int64.Max - 4096 - bytes * 8) / 512) {
             throw LogicalJsonPayloadError("projection allocation invoice overflow") }
-        let additional = bytes * 8 + nodes * 512 + 4096
+        addInvoice(bytes * 8 + nodes * 512 + 4096)
+    }
+    private func addInvoice(additional: Int64): Unit {
         if (retained > Int64.Max - additional) { throw LogicalJsonPayloadError("projection retained SUM overflow") }
         owner.ensureRetainedPeak(retained + additional)
         retained += additional
+    }
+    // Already expanded storage invoices stay in the same retained SUM.
+    func fundProcessStorage180(bytes: Int64): Unit {
+        if (bytes < 0) { throw LogicalJsonPayloadError("negative process storage invoice") }
+        lock.lock()
+        try { available(); addInvoice(bytes) } finally { lock.unlock() }
     }
     public func fundAdditional151(bytes: Int64, nodes: Int64): Unit {
         lock.lock()

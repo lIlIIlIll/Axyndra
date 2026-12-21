@@ -328,7 +328,7 @@ func launchDirectPersistentProcess(
             true,
             releaseAction: { => releaseDirectNetworkUnlessHeld180(networkLease,ownedStartCell180) },
             ownedReleaseAction180:match(resourceLease180){
-                case Some(_)=>Some({=>releaseDirectOwnedNetwork180(networkLease)})
+                case Some(_)=>Some({=>releaseDirectOwnedNetwork180(ownedStartCell180.getOrThrow())})
                 case None=>None<()->Result<Unit>>}
         )
         match(ownedStartCell180){case Some(cell)=>cell.retainReturnedHandle180(handle);case None=>()}
@@ -610,6 +610,23 @@ class DirectOwnedStartCell180 {
     private var unlaunchedReleaseReturned180=false
     private var unlaunchedReleaseFailure180:?Exception=None<Exception>
     init(){}
+    private var nativePayment: ?LogicalJsonOwnerReservation = None
+    private var nativeBytes: Int64 = 262144 + 32 * 512 + 4096
+    func fundNativeCarrier(lease: HostHubDerivedProcessLease180): Unit {
+        let paid = lease.temporaryDataPhase180()
+        nativePayment = Some(paid)
+        paid.ensureRetainedPeak(nativeBytes)
+    }
+    func fundNativeStorage(bytes: Int64): Unit {
+        if (bytes < 0 || nativeBytes > Int64.Max - bytes) {
+            throw LogicalJsonPayloadError("native process storage invoice overflow")
+        }
+        nativePayment.getOrThrow().ensureRetainedPeak(nativeBytes + bytes)
+        nativeBytes += bytes
+    }
+    func retireClearedNativeStorage(): Unit {
+        match (nativePayment) { case Some(paid) => paid.close(); nativePayment = None; case None => () }
+    }
     func installNativeCustodyBeforeStart180(value:ProcessNativeStartCustody180):Unit{
         lock.lock();try{if(nativeCustody180.isSome()){throw IllegalStateException("native start holder already installed")};nativeCustody180=Some(value)}
         finally{lock.unlock()}
@@ -687,8 +704,8 @@ class DirectOwnedStartCell180 {
         try{releaseOpenedNetworkWholeHelper180()}
         catch(error:Exception){lock.lock();try{openedReleaseFailure180=Some(error)}finally{lock.unlock()};throw error}
         lock.lock();try{
-            // Only the partial-wrapper monitor calls this after real wait,
-            // both complete pump Futures and the actual FD-close helper.
+            // Both the returned handle and partial-open monitor reach this
+            // same owner after wait, pump joins and the FD-close helper.
             network=None<DirectNetworkLease>;rawNetworkLease180=None<NetworkGatewayLease>
             gateway180=None<NetworkGatewayPort>;openedReleaseReturned180=true
         }finally{lock.unlock()}
@@ -796,13 +813,15 @@ func startDirectOwnedCommand180(command:ProcessCommand,lease:?HostHubDerivedProc
         let actual=match(cell){case Some(found)=>found;case None=>
             return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,"hub.process_launch_custody_missing",
                 "actual Native process has no preinstalled launch holder"))}
-        value.retainData180(262144,32)
+        actual.fundNativeCarrier(value)
         let native=ProcessNativeStartCustody180()
         actual.installNativeCustodyBeforeStart180(native)
         value.installActualNativeReceiptBeforeEffect180(native.failedStartReceiptBeforeEffect180())
         match(value.withPhysicalEffect180({=>
             actual.enterActualStart()
-            let process=native.start180(command,{bytes=>value.retainData180(bytes,8)})
+            // process4cj already invoices the fixed native carrier, argv and
+            // environment (including 16x text expansion) before allocation.
+            let process=native.start180(command,{bytes=>actual.fundNativeStorage(bytes)})
             actual.retainActualProcess(process)
             Result<Unit>.Ok(())})){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}

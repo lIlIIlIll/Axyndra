@@ -325,10 +325,13 @@ public class ProductNativeToolInvocation {
     public func receiptId(): String {
         lock.lock();try{match(completed){case None=>"";case Some(value)=>value.receiptId}}finally{lock.unlock()}
     }
-    public func cancel(): Result<Unit> {
+    func requestCancellation(): Unit {
         lock.lock();let children=try{artifactReads.toArray()}finally{lock.unlock()}
         for(child in children){let _=child.cancel()}
         let _=cancellation.cancel()
+    }
+    public func cancel(): Result<Unit> {
+        requestCancellation()
         if(owner.approval().isNone()){return Result.Ok(())}
         let actual=owner.cancel()
         match(actual){

@@ -7,7 +7,7 @@ import yjson.*
 import agent_domain.*
 import agent_product.*
 import agent_rpc.*
-import model_adapters.*
+import std.env.getVariable
 import std.fs.*
 import std.sync.*
 
@@ -44,6 +44,7 @@ func runDurableBindingAndOwnershipUnsafeBody113(root: String, control: AcpOwnedW
         Directory.create(path, recursive: true)
     }
     let host = fixtureProduct(settings, state, hostWorkspace)
+    installForkPolicy(host)
     let factoryCount = AtomicInt64(0)
     let sessionCloseCount = AtomicInt64(0)
     let hostCloseCount = AtomicInt64(0)
@@ -61,7 +62,7 @@ func runDurableBindingAndOwnershipUnsafeBody113(root: String, control: AcpOwnedW
             } else {
                 sessionCloseCount.fetchAdd(1)
             }
-            Result.Ok(())
+            product.close()
         }
     )
     let _ = acpCall(server, 1, "initialize", objectValue([]))
@@ -109,6 +110,9 @@ func runDurableBindingAndOwnershipUnsafeBody113(root: String, control: AcpOwnedW
         ValueField("cwd", textValue(firstWorkspace)),
         ValueField("mcpServers", listValue([]))
     ]))
+    if (let Some(error) <- forked.field("error")) {
+        throw IllegalStateException("session/fork failed: " + encodeAgentValue(error))
+    }
     let forkId = forked.field("result").getOrThrow()
         .field("sessionId").getOrThrow().text
     let _ = acpCall(server, 9, "session/close", objectValue([
@@ -137,6 +141,45 @@ func runDurableBindingAndOwnershipUnsafeBody113(root: String, control: AcpOwnedW
         sessionCloseCount.load() == 3 && hostCloseCount.load() == 1,
         "repeated shutdown does not close products again"
     )
+}
+
+// session/fork uses the installed checkpoint-retention provider. All workspace
+// Products in this test open the same user settings after this installation.
+private func installForkPolicy(host: ProductRuntime): Unit {
+    let namespace = "axyndra:compaction"
+    let packageRoot = getVariable("AXYNDRA_COMPACTION_PLUGIN_PACKAGE") ??
+        throw IllegalStateException("ACP fork requires AXYNDRA_COMPACTION_PLUGIN_PACKAGE")
+    let record = match (host.importLocalPlugin(packageRoot)) {
+        case PluginRegistryResult.Ok(value) => value
+        case PluginRegistryResult.Err(error) =>
+            try { throw IllegalStateException("compaction import: " + error.code) } finally { error.close() }
+    }
+    try {
+        expect(record.descriptor.textEquals(PluginDescriptorText.Namespace, namespace), "expected the Compaction package")
+        let digest = match (record.descriptor.copyText(PluginDescriptorText.ContentDigest)) {
+            case PluginRegistryResult.Ok(value) => value
+            case PluginRegistryResult.Err(error) =>
+                try { throw IllegalStateException("compaction digest: " + error.code) } finally { error.close() }
+        }
+        try {
+            let paid = digest.deriveCopiedDataPayment(65536 + digest.byteCount * 256)
+            try {
+                let hash = String.fromUtf8(Array<UInt8>(digest.byteCount, { i => digest.byteAt(i) }))
+                let binding = objectValue([ValueField("namespace", textValue(namespace)),
+                    ValueField("provider", textValue("summarize")), ValueField("package_digest", textValue(hash))])
+                let policy = objectValue([ValueField("version", integerValue(1)),
+                    ValueField("bindings", objectValue([ValueField("compaction", binding)]))])
+                let path = Path(host.settingsRoot).join("plugins").join("policies.json")
+                expect(!exists(path), "ACP fixture must not replace an existing policy")
+                File.writeTo(path, encodeAgentValue(policy).toArray())
+            } finally { paid.close() }
+        } finally { digest.close() }
+    } finally { record.close() }
+    match (host.setPluginEnabled(namespace, true)) {
+        case PluginRegistryResult.Ok(enabled) => enabled.close()
+        case PluginRegistryResult.Err(error) =>
+            try { throw IllegalStateException("compaction enable: " + error.code) } finally { error.close() }
+    }
 }
 
 func runCloseFailureContract(root: String): Unit {

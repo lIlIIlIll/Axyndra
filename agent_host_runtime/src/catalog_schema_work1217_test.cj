@@ -84,6 +84,52 @@ private func catalogSchemaActualBank1217(failedGrowth: Bool): Unit {
 @Test
 class HostRegistryCatalogSchemaWork1217Tests {
     @TestCase
+    func repeatedSchemasKeepPrivateTreesAcrossToolsAndMounts(): Unit {
+        let bank = LogicalJsonOwnerBudget()
+        let root = bank.acquire(4096)
+        let source = root.deriveRetainedLease()
+        source.ensureRetainedPeak(2097152)
+        try {
+            let text = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"string\",\"description\":\"" +
+                String.fromUtf8(Array<UInt8>(65537, repeat: 120u8)) + "\"}}}"
+            let tools = [JavaScriptToolDescriptor("one", inputSchemaJson: text),
+                JavaScriptToolDescriptor("two", inputSchemaJson: text),
+                JavaScriptToolDescriptor("three", inputSchemaJson: text + " ")]
+            var previous: ?AgentValue = None
+            for (version in ["first", "second"]) {
+                let initial = root.deriveRetainedLease()
+                initial.ensureRetainedPeak(65536)
+                let identity = HostRegistryCatalogIdentity159(initial, 65536)
+                identity.beginCatalogConstruction159()
+                let table = HostMountSchemas159(identity, tools)
+                let a = table.reserve(tools[0], version)
+                let first = table.schema(a).value().getOrThrow()
+                let b = table.reserve(tools[1], version)
+                let second = table.schema(b).value().getOrThrow()
+                @Expect(refEq(first, second))
+                if (previous.isSome()) { @Expect(!refEq(first, previous.getOrThrow())) }
+                previous = Some(first)
+                let c = table.reserve(tools[2], version)
+                @Expect(!refEq(first, table.schema(c).value().getOrThrow()))
+                let one = ToolDescriptor(ModelToolDefinition(a.name, "", first), Capability(CapabilityKind.WorkspaceRead),
+                    implementationVersion: version, fundSchemaExport159: table.exportPayment(a))
+                let two = ToolDescriptor(ModelToolDefinition(b.name, "", second), Capability(CapabilityKind.WorkspaceRead),
+                    implementationVersion: version, fundSchemaExport159: table.exportPayment(b))
+                identity.retainCatalogAliases159()
+                identity.returnedCatalogConstruction159()
+                let before = root.retainedCustodyUsage113()[0]
+                let copy = one.definition.inputSchema.field("properties").getOrThrow().field("x").getOrThrow()
+                copy.put("type", textValue("number"))
+                @Expect(root.retainedCustodyUsage113()[0] > before)
+                for (descriptor in [one, two]) {
+                    let x = descriptor.definition.inputSchema.field("properties").getOrThrow().field("x").getOrThrow()
+                    @Expect(x.field("type").getOrThrow().text, "string")
+                    @Expect(x.field("description").getOrThrow().text.size, 65537)
+                }
+            }
+        } finally { source.close(); root.close() }
+    }
+    @TestCase
     func publishedSchemaSurvivesPrivateWorkReturnAndPermitsSameBankReservation(): Unit {
         catalogSchemaActualBank1217(false)
     }

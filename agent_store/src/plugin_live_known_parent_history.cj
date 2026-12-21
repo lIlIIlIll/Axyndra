@@ -333,12 +333,26 @@ func liveKnownPrepayOriginalCanonicalMutation(tx:SqliteTransaction,transition:Th
     let provenance=contextReadMetadataMeasureOwned(tx,"provenance"," FROM items WHERE id=?",
         [SqlParameter.Text(scope.source.itemId().value)],owner,retained,guard)
     bytes=journalStreamAdd(bytes,provenance.bytes)
-    // Fixed wrapper/provenance/Receipt headers are prepaid before the old
-    // encoder constructs them. All full raw values keep their original bounds.
-    bytes=journalStreamAdd(bytes,1048576)
+    // A plain managed ToolResult has six fields and its provenance has
+    // three. Keep 1 MiB of fixed construction storage, but apply the codec
+    // multiplier only to actual data and a 64 KiB framing allowance. Count
+    // repeated IDs separately for the item, provenance and SQL bindings.
+    let origin=item.provenance
+    let plain=isManagedChannelOwnedParentPlan(scope.plan) && origin.directOrigin.isNone() &&
+        origin.continuationOrigin.isNone() && origin.continuationHistory.isNone() &&
+        origin.completedInitiatorHistory173e.isNone()
+    if(plain){
+        bytes=journalStreamAdd(bytes,65536)
+        bytes=journalStreamAdd(bytes,receipt.receiptId.size)
+        match(origin.runId){case Some(id)=>bytes=journalStreamAdd(bytes,id.value.size);case None=>()}
+        match(origin.operationId){case Some(id)=>bytes=journalStreamAdd(bytes,id.value.size);case None=>()}
+    }else{
+        bytes=journalStreamAdd(bytes,1048576)
+    }
     for(text in [receipt.receiptId,receipt.operationId.value,item.id.value,item.threadId.value,item.turnId.value,
         item.provenance.source,scope.operation.value,scope.run.value,scope.thread.value,scope.source.callId()]){
         bytes=journalStreamAdd(bytes,text.size)}
-    if(bytes>(Int64.Max-retained)/12){throw IllegalStateException("known canonical original writer payment overflow")}
-    owner.ensureRetainedPeak(journalStreamAdd(retained,bytes*12));journalStreamCheck(guard)
+    let fixed=if(plain){journalStreamAdd(retained,1048576)}else{retained}
+    if(bytes>(Int64.Max-fixed)/12){throw IllegalStateException("known canonical original writer payment overflow")}
+    owner.ensureRetainedPeak(journalStreamAdd(fixed,bytes*12));journalStreamCheck(guard)
 }

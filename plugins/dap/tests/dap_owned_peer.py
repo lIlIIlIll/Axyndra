@@ -128,6 +128,10 @@ while True:
     args = request.get("arguments", {})
     if command == "initialize":
         assert args["supportsRunInTerminalRequest"] is True
+        if mode == "lost_initialize_response":
+            # Record the complete request above, but never acknowledge it.
+            # A second delivery would leave a second independent transcript row.
+            continue
         reply(request, dict(supportsConfigurationDoneRequest=True, supportsReadMemoryRequest=True,
                             supportsInstructionBreakpoints=True, supportsDataBreakpoints=True,
                             supportsDisassembleRequest=True, supportsWriteMemoryRequest=True,

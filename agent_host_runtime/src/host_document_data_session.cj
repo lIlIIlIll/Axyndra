@@ -48,6 +48,7 @@ public class HostDocumentDataSession {
     private var managedChannelTerminalFile:?HostManagedChannelTerminalFile=None<HostManagedChannelTerminalFile>
     private var managedChannelToolLease:?ToolResultPayloadLease=None<ToolResultPayloadLease>
     private var managedChannelRetainedPeak:Int64=0
+    private var managedOutputCopy: ?LogicalJsonOwnerReservation = None
     private var managedChannelClosedLease:?ToolResultPayloadLease=None<ToolResultPayloadLease>
     // Opt-in SAME Session proposal IO/debt. None preserves every old path.
     private var livePolicyEffectCursor306:?HostLivePolicyProposalCursor306=None<HostLivePolicyProposalCursor306>
@@ -173,6 +174,11 @@ public class HostDocumentDataSession {
             if(managedChannelTerminal.isSome()){
                 managedChannelTerminal=None;managedChannelTerminalFile=None
                 managedChannelToolLease=None;managedChannelRetainedPeak=0
+            }
+            // Only an unpublished copy is still here. Kernel owns any transferred share.
+            match (managedOutputCopy) {
+                case Some(value) => value.close(); managedOutputCopy = None
+                case None => ()
             }
             match(resultReservation){case Some(value)=>value.close();resultReservation=None;case None=>()}
             // An actual captured metadata consumer ACK is distinct from the
@@ -536,7 +542,7 @@ public class HostDocumentDataSession {
     // This decoder retains the COMPLETE descriptor and output in the one
     // original shared Native pool. No Native memory invoice or new pool exists.
     func readPrivateManagedChannelTerminal(writer:HostServiceArtifactWriter,context:ToolInvocationContext,
-        parent:PreparedToolInvocation,current:()->Result<Unit>):Result<AgentValue>{
+        parent:PreparedToolInvocation,resource:HostManagedOwnedChannelResource,current:()->Result<Unit>):Result<AgentValue>{
         let maximum:Int64=8388608
         if(closed || !started || finished || stop.load() || !executionPending.load() || workerCleanup.isSome() ||
             resultReservation.isSome() || managedChannelTerminal.isSome() || managedChannelTerminalFile.isSome()){
@@ -547,7 +553,9 @@ public class HostDocumentDataSession {
         let expected=writer.completedArtifact()
         if(expected.bytes<1 || expected.bytes>maximum){
             return hostPluginResourceError("managed_channel.terminal_limit","complete terminal exceeds the original stored result ceiling")}
-        let owner=reserveNativeDocumentPayload(1)
+        let owner=match(resource.acquireInvocationData()){
+            case Result.Err(error)=>return Result.Err(error)
+            case Result.Ok(value)=>value}
         var transferred=false
         try{
             let references=hostManagedChannelTerminalReferencePeak(context,parent)
@@ -605,14 +613,29 @@ public class HostDocumentDataSession {
         }finally{lock.unlock()}
     }
 
-    func captureManagedChannelOutputLease(onAck:()->Unit):Result<ToolResultPayloadLease>{
+    func captureManagedChannelOutputLease(resource: HostManagedOwnedChannelResource,
+        onAck:()->Unit):Result<(ToolResultPayloadLease, AgentValue)>{
         lock.lock();try{
             if(closed || !finished || !terminal.load() || stop.load() || released || !executionPending.load() ||
                 !outputPending.load() || resultReservation.isNone() || managedChannelTerminal.isNone() ||
-                managedChannelTerminalFile.isNone() || managedChannelToolLease.isSome() || livePolicyToolLease.isSome() ||
+                managedChannelTerminalFile.isNone() || managedChannelToolLease.isSome() || managedOutputCopy.isSome() || livePolicyToolLease.isSome() ||
                 workerCleanup.isSome() || input.isSome() || latestJournalInput.isSome() || !writers.isEmpty()){
                 return hostPluginResourceError("managed_channel.terminal_lease_missing","same physically finished output cannot transfer another lease")}
-            let lease=ToolResultPayloadLease(onAck);managedChannelToolLease=Some(lease);Result.Ok(lease)
+            // Only this independent ToolResult tree crosses into the canonical
+            // receipt and item. Store compares it with the original fixed-FD DOM.
+            let output = managedChannelTerminal.getOrThrow().field("output").getOrThrow()
+            let backing = match (resource.acquireCanonicalCopy()) {
+                case Result.Err(error) => return Result.Err(error)
+                case Result.Ok(value) => value
+            }
+            managedOutputCopy = Some(backing)
+            let copied = copyManagedCanonicalOutput(output, backing)
+            let lease = ToolResultPayloadLease(onAck)
+            managedChannelToolLease = Some(lease)
+            Result.Ok((lease, copied))
+        } catch (_: LogicalJsonPayloadError) {
+            hostPluginResourceError("managed_channel.canonical_backing_capacity",
+                "original shared output allocation cannot retain canonical aliases")
         }finally{lock.unlock()}
     }
 
@@ -641,9 +664,8 @@ public class HostDocumentDataSession {
         finally{lock.unlock()}
     }
 
-    // Canonical Core output aliases remain paid after physical cleanup.
-    // This derives actual allocation custody from the COMPLETE decoded result,
-    // never the small metadata reservation or an invented capacity promise.
+    // Transfer once. The original descriptor, context and proof scratch stay
+    // fully funded by resultReservation through the existing physical ACK.
     func retainManagedChannelCanonicalBacking(lease:ToolResultPayloadLease):Result<LogicalJsonOwnerReservation>{
         lock.lock();try{
             if(closed || !finished || !terminal.load() || released || !executionPending.load() ||
@@ -652,18 +674,14 @@ public class HostDocumentDataSession {
                 managedChannelRetainedPeak<1){
                 return hostPluginResourceError("managed_channel.canonical_backing_missing",
                     "only this same actual decoded output can retain its original allocation")}
-            let original=resultReservation.getOrThrow()
-            let backing=original.deriveRetainedLease()
-            var transferred=false
-            try{
-                // SUM includes original Session data and still-visible Core
-                // aliases until that Session has acknowledged actual cleanup.
-                backing.ensureRetainedPeak(managedChannelRetainedPeak)
-                transferred=true;Result.Ok(backing)
-            }finally{if(!transferred){backing.close()}}
-        }catch(_:Exception){hostPluginResourceError("managed_channel.canonical_backing_capacity",
-            "original shared output allocation cannot retain canonical aliases")}
-        finally{lock.unlock()}
+            let backing = match (managedOutputCopy) {
+                case Some(value) => value
+                case None => return hostPluginResourceError("managed_channel.canonical_backing_missing",
+                    "canonical output allocation was already transferred")
+            }
+            managedOutputCopy = None
+            Result.Ok(backing)
+        } finally { lock.unlock() }
     }
 
     // Source/current/deadline are intentionally absent from own cleanup.

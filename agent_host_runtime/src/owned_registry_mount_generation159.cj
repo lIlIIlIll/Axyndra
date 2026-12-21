@@ -19,6 +19,7 @@ class HostRegistryMountData159 {
     private var dispatchRetired = false
     private var opaqueFailure = false
     private var copiedRuntimeBytes: Int64 = 0
+    private var runtimeCopies: ?LogicalJsonOwnerReservation = None
     var nextRetained159: ?HostRegistryMountData159 = None
 
     init(payment: LogicalJsonOwnerReservation) { this.payment = Some(payment) }
@@ -32,7 +33,11 @@ class HostRegistryMountData159 {
                 throw LogicalJsonPayloadError("runtime copy exceeds the active package bound")
             }
             let next = copiedRuntimeBytes + bytes
-            payment.getOrThrow().ensureRetainedPeak(16384 + 2 * next)
+            // These two physical copies belong to this worker, not to
+            // escaped catalog strings. Keep the dispatch header on the
+            // Registry, but do not pin launch bytes to its high-water mark.
+            if (runtimeCopies.isNone()) { runtimeCopies = Some(reserveNativeControlMetadata(1)) }
+            runtimeCopies.getOrThrow().ensureRetainedPeak(2 * next)
             copiedRuntimeBytes = next
         }
     }
@@ -78,6 +83,10 @@ class HostRegistryMountData159 {
         lock.lock()
         try {
             if (!launchReturned || !dispatchRetired || opaqueFailure) { return None }
+            match (runtimeCopies) {
+                case Some(copies) => copies.close(); runtimeCopies = None
+                case None => ()
+            }
             let original = payment
             payment = None
             original
@@ -145,7 +154,7 @@ func hostStartRegistryJavaScriptHost159(
     payloadLimits!: ?ServicePayloadLimits = None,
     ordinaryToolPayload!: Bool = false,
     providerSequence!: Bool = false,
-    contextSequence!: Bool = false
+    contextSequence!: Bool = false, singleProcessWorker!: Bool = false
 ): JavaScriptHostResult<JavaScriptExtensionHost> {
     let data = try { hostRegistryMountData159(descriptor) }
     catch (_: LogicalJsonPayloadError) {
@@ -156,7 +165,7 @@ func hostStartRegistryJavaScriptHost159(
     let result = try {
         hostStartRegistryJavaScriptFrame159(descriptor, generation, launcher, pin, data,
             timeoutMillis, cancellation, serviceLimits, payloadLimits,
-            ordinaryToolPayload, providerSequence, contextSequence)
+            ordinaryToolPayload, providerSequence, contextSequence, singleProcessWorker)
     } catch (error: Exception) {
         data.returnedLaunch159(opaque: true)
         throw error
@@ -176,10 +185,10 @@ private func hostStartRegistryJavaScriptFrame159(
     data: HostRegistryMountData159, timeoutMillis: Int64,
     cancellation: ?process.CancellationToken, serviceLimits: ?ServiceProtocolLimits,
     payloadLimits: ?ServicePayloadLimits, ordinaryToolPayload: Bool,
-    providerSequence: Bool, contextSequence: Bool
+    providerSequence: Bool, contextSequence: Bool, singleProcessWorker: Bool
 ): JavaScriptHostResult<JavaScriptExtensionHost> {
     hostStartJavaScriptHost(descriptor, generation, HostRegistryProcessLauncher(launcher, pin, data),
-        dispatchFence: Some(HostRegistryDispatchFence(pin, data)), timeoutMillis: timeoutMillis,
+        dispatchFence: Some(HostRegistryDispatchFence(pin, data, singleProcessWorker)), timeoutMillis: timeoutMillis,
         cancellation: cancellation, serviceLimits: serviceLimits, payloadLimits: payloadLimits,
         ordinaryToolPayload: ordinaryToolPayload, providerSequence: providerSequence,
         contextSequence: contextSequence)

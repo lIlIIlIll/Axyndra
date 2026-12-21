@@ -1858,6 +1858,15 @@ public class AgentCore <: AgentRunner {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
+        let resumedProjection = match (control.pendingOwnedExecutionFor(durableApproval.operationId)) {
+            case Some(pending) =>
+                if (pending.publication.projectionDigest != contextReadProjectionDigest(contextProjection) ||
+                    pending.publication.projectionDigest != contextReadProjectionDigest(pending.projection)) {
+                    return Result.Err(coreOwnedLiveOwnerMissing())
+                }
+                pending.projection
+            case None => contextProjection
+        }
         let runToolSet = match (coreActiveRunToolLane159(control.runtime)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
@@ -1877,7 +1886,7 @@ public class AgentCore <: AgentRunner {
             outputSink: toolOutputSink,
             budget: control.ledger,
             budgetModeFn: Some({ => control.budgetMode() }),
-            contextProjection: contextProjection,
+            contextProjection: resumedProjection,
             toolSetSnapshot: runToolSet.legacyToolSetSnapshot159(),
             ownedToolSetSnapshot159: runToolSet.forkOwnedToolSetSnapshot159()
         )
@@ -2784,8 +2793,11 @@ public class AgentCore <: AgentRunner {
             toolLoopState
         )) {
             case Result.Ok(value) => value
+            // An unknown HTTP outcome ends the local attempt, not the remote
+            // uncertainty. Settle this Run through the normal recovery path;
+            // leave unresolved decision and Store failures with their owners.
             case Result.Err(error) => return if (
-                error.kind == AgentErrorKind.RecoveryRequired
+                error.kind == AgentErrorKind.RecoveryRequired && error.code != "http.exchange_outcome_unknown"
             ) {
                 Result.Err(error)
             } else {
@@ -2883,9 +2895,10 @@ public class AgentCore <: AgentRunner {
         let active = match (control.runtime.activeRunControl159()) { case Some(value) => value
             case None => return Result.Err(AgentError(AgentErrorKind.Conflict,
                 "context.update_stale", "context read requires its actual active Run")) }
-        if (active[2].value != run.value || active[3] != epoch ||
-            contextReadProjectionDigest(active[5]) != previousDigest || control.source.token.isCancelled()) {
-            return Result.Err(AgentError(AgentErrorKind.Conflict, "context.update_stale", "context read lost its expected Run or projection")) }
+        match (checkContextReadOwner(active, run, epoch, previousDigest, control.source.token)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
+        }
         let ticket = ContextReadUpdate(control.runtime, run, epoch, previousDigest, read, validity,
             { operation, actualRun => operationRuntime.loadContextReadFact(operation, actualRun) }, sequence: sequence,
             requiredBeforeModel: requiredBeforeModel)
@@ -4373,7 +4386,7 @@ public class AgentCore <: AgentRunner {
             case Result.Ok(OwnedToolPipelineProgress.Waiting(publication)) =>
                 match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink,counter:Some(counter));case None=>()}
                 let next=CorePendingOwnedExecution(CorePreparedTool(pending.work.index,pending.work.committed,
-                    (if(publication.isPreparedPhase()){publication.preparedParent().value().getOrThrow()}else{publication.continuation.parent}), metadataConsumer204: context.paidExecutionFailureConsumer173()),publication,pending.remaining)
+                    (if(publication.isPreparedPhase()){publication.preparedParent().value().getOrThrow()}else{publication.continuation.parent}), metadataConsumer204: context.paidExecutionFailureConsumer173()),publication,pending.remaining,context.contextProjection)
                 match (control.replacePendingOwnedExecution(pending,next)) {
                     case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
                     case Result.Ok(_) => ()
@@ -4391,6 +4404,20 @@ public class AgentCore <: AgentRunner {
                 }
                 let closed=result.closeAfterFailure()
                 match(closed){case Result.Ok(_)=>control.releaseFailureCleanupDebt(debt);case Result.Err(_)=>()}
+                if (error.kind == AgentErrorKind.RecoveryRequired && error.code == "managed_channel.reverse_quota_unresolved" &&
+                    approval.toolName == HOST_MANAGED_CHANNEL_SPAWN_TOOL &&
+                    error.field("child_operation_id") == Some(approval.operationId.value) &&
+                    isManagedChannelOwnedParentPlan(pending.work.operationPlan204())) {
+                    // Only the child is known failed. Canonicalize the already
+                    // written parent as Unknown and leave reconciliation debt.
+                    let committed = commitOwnedParentOutcome(context, control, pending.work,
+                        Result<ToolInvocationResult>.Err(error), OperationAttemptStage.Executing, sink, loopState,
+                        onCanonicalPersisted: { => control.releasePendingOwnedExecution(pending) })
+                    let cause = committed.error() ?? error
+                    return fail(request, context, control, coreOwnedMergeSettlementError(cause,
+                        match(closed){case Result.Err(failure)=>Some(failure);case Result.Ok(_)=>slot.settlementError}),
+                        sink, counter: Some(counter))
+                }
                 return fail(request,context,control,coreOwnedMergeSettlementError(error,match(closed){
                     case Result.Err(failure)=>Some(failure);case Result.Ok(_)=>slot.settlementError}),sink,counter:Some(counter))
             case Result.Ok(OwnedToolPipelineProgress.Retained(result)) =>
@@ -4459,7 +4486,7 @@ public class AgentCore <: AgentRunner {
                 match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink,counter:Some(counter));case None=>()}
                 if (!handoff.started) { return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink,counter:Some(counter)) }
                 let next=CorePendingOwnedExecution(CorePreparedTool(pending.work.index,pending.work.committed,
-                    (if(publication.isPreparedPhase()){publication.preparedParent().value().getOrThrow()}else{publication.continuation.parent}), metadataConsumer204: context.paidExecutionFailureConsumer173()),publication,CoreToolBatchPreparation([],[],None,None,None,[]))
+                    (if(publication.isPreparedPhase()){publication.preparedParent().value().getOrThrow()}else{publication.continuation.parent}), metadataConsumer204: context.paidExecutionFailureConsumer173()),publication,CoreToolBatchPreparation([],[],None,None,None,[]),context.contextProjection)
                 match (control.replacePendingOwnedParentWithExecution(pending,next)) {
                     case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
                     case Result.Ok(_) => ()

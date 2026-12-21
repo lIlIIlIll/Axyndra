@@ -211,6 +211,7 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
     private var currentBashInvocation: ?ProductNativeToolInvocation = None
     private var bashStarting=false
     private var bashCancellationRequested=false
+    private var bashProducerActive=false
     private var askInteractive = false
     private var planModeEnabled = false
     private var planWriteBaseline: Int64 = 0
@@ -768,7 +769,7 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
             return pluginViewObservationError("view.query_invalid", "View input must be a bounded object") }
         match (frontendCancellation180) { case Some(token) => match (token.check()) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }; case None => () }
-        let cancellation = CancellationSource()
+        let cancellation = CancellationSource(parent: frontendCancellation180)
         lock.lock()
         let target = try {
             if (activePluginViewQuery.isSome() || activePluginViewEvent.isSome() || activePluginCommandCancellation.isSome() ||
@@ -780,6 +781,12 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
         } finally { lock.unlock() }
         if (frontend == "views-v1") { revokePluginView() }
         try {
+            // Listing metadata does not mount a View. Join the same deferred
+            // startup as commands, inside this query's cancellation scope.
+            match (product.ensureExecutionReady(cancellation: Some(cancellation.token))) {
+                case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+            match (cancellation.token.check()) {
+                case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
             let mode = workMode()
             var primary = ""; var primaryHash = ""; var planBound = false
             if (mode == "plan") {
@@ -1948,6 +1955,7 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
                 case Result.Err(error)=>return Result.Err(error)
                 case Result.Ok(value)=>
                     currentBashInvocation=Some(value)
+                    bashProducerActive=true
                     if(bashCancellationRequested || id().value!=target.value){let _=value.cancel()}
                     Result.Ok(value)}
         }finally{bashLock.unlock()}
@@ -1959,19 +1967,45 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
 
     private func closeBashInvocation(actual: ProductNativeToolInvocation): Result<Unit> {
         match(actual.close()){
-            case Result.Err(error)=>return Result.Err(error)
+            case Result.Err(error)=>
+                bashLock.lock()
+                try {
+                    if (currentBashInvocation.isSome() && refEq(currentBashInvocation.getOrThrow(),actual)) {
+                        bashProducerActive = false
+                    }
+                } finally { bashLock.unlock() }
+                return Result.Err(error)
             case Result.Ok(_)=>()}
         bashLock.lock()
         try{
             if(currentBashInvocation.isSome() && refEq(currentBashInvocation.getOrThrow(),actual)){
-                currentBashInvocation=None}
+                currentBashInvocation=None;bashProducerActive=false}
         }finally{bashLock.unlock()}
         Result.Ok(())
     }
 
+    // Transfer cleanup to the pending review only if abort didn't already
+    // signal this producer. No executor or cleanup runs under bashLock.
+    private func yieldBashReview(): Bool {
+        bashLock.lock()
+        try {
+            if (bashCancellationRequested) { return false }
+            bashProducerActive = false
+            true
+        } finally { bashLock.unlock() }
+    }
+
     private func completedBashInvocation(actual: ProductNativeToolInvocation): Result<ProcessResult> {
         match(actual.approval()){
-            case Some(approval)=>return Result.Err(AgentError(AgentErrorKind.PermissionDenied,
+            case Some(approval)=>
+                if (!yieldBashReview()) {
+                    match (closeBashInvocation(actual)) {
+                        case Result.Err(error) => return Result.Err(error)
+                        case Result.Ok(_) => return Result.Err(AgentError(AgentErrorKind.Cancelled,
+                            "application.bash_cancelled", "native command was cancelled before approval"))
+                    }
+                }
+                return Result.Err(AgentError(AgentErrorKind.PermissionDenied,
                 "application.bash_approval_required","the retained native command requires its own explicit decision",
                 fields:[ErrorField("operation_id",approval.operationId.value),ErrorField("tool",approval.toolName)]))
             case None=>()}
@@ -2022,10 +2056,22 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
 
     private func decideBashInvocation(actual: ProductNativeToolInvocation, operationId: String,
         decision: ApprovalDecision): Result<ApplicationResponse> {
+        bashLock.lock()
+        try {
+            if (bashProducerActive || bashCancellationRequested || currentBashInvocation.isNone() ||
+                !refEq(currentBashInvocation.getOrThrow(), actual)) {
+                return Result.Err(AgentError(AgentErrorKind.Conflict, "application.bash_busy",
+                    "native command is no longer awaiting this decision"))
+            }
+            bashProducerActive = true
+        } finally { bashLock.unlock() }
         let decided=actual.decide(operationId,decision)
-        if(decided.isError() && actual.approval().isSome()){return Result.Err(decided.error().getOrThrow())}
         match(actual.approval()){
-            case Some(value)=>return Result.Ok(ApplicationResponse(false,approval:Some(value)))
+            case Some(value)=>
+                if (yieldBashReview()) {
+                    if (decided.isError()) { return Result.Err(decided.error().getOrThrow()) }
+                    return Result.Ok(ApplicationResponse(false,approval:Some(value)))
+                }
             case None=>()}
         match(completedBashInvocation(actual)){
             case Result.Err(error)=>Result.Err(error)
@@ -2037,14 +2083,18 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
 
     public func abortBash(): Result<Unit> {
         bashLock.lock()
-        let selected=try{bashCancellationRequested=true;currentBashInvocation}finally{bashLock.unlock()}
-        match(selected){
-            case None=>Result.Ok(())
-            case Some(actual)=>
-                match(actual.cancel()){
-                    case Result.Err(error)=>return Result.Err(error)
-                    case Result.Ok(_)=>()}
-                closeBashInvocation(actual)}
+        let (selected, active) = try {
+            bashCancellationRequested = true
+            (currentBashInvocation, bashProducerActive)
+        } finally { bashLock.unlock() }
+        match (selected) {
+            case None => Result.Ok(())
+            case Some(actual) =>
+                // An executing producer still owns output and the cleanup ACK.
+                // Only a parked review can be withdrawn and closed here.
+                if (active) { actual.requestCancellation(); Result.Ok(()) }
+                else { closeBashInvocation(actual) }
+        }
     }
 
     public func exportHtml(outputPath: String): Result<String> {

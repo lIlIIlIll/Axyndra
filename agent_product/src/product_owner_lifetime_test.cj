@@ -84,6 +84,28 @@ private func ownerLifetimeSocketCase180(lifetime: Bool, reset: Bool, body: Array
 @Test
 class ProductOwnerLifetimeReadTests {
     @TestCase
+    func acceptPressureLeavesNoUnpublishedShareAndPreservesLivePeer(): Unit {
+        let bank = LogicalJsonOwnerBudget(maximumCharged: 16777216)
+        let root = bank.acquire(65536)
+        let peer = root.deriveRetainedLease()
+        let free = 16777216 - root.retainedCustodyUsage113()[0]
+        for (margin in [32768, 0]) {
+            peer.ensureRetainedPeak(free - margin)
+            let before = root.retainedCustodyUsage113()
+            @Expect(reserveBrokerAcceptHeader180(root).isNone())
+            let after = root.retainedCustodyUsage113()
+            @Expect(after[0], before[0])
+            @Expect(after[1], before[1])
+            @Expect(after[2], before[2])
+        }
+        peer.close()
+        let next = reserveBrokerAcceptHeader180(root).getOrThrow()
+        @Expect(root.retainedCustodyUsage113()[2], 2)
+        next.close()
+        root.close()
+        @Expect(bank.usage()[1], 0)
+    }
+    @TestCase
     func emptyLifetimeResetReturnsOnlyAbsenceAfterRealReaderReturn(): Unit {
         ownerLifetimeSocketCase180(true, true, [], "owner.peer_lifetime_absent", true)
     }

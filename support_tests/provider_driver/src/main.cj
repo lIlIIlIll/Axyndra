@@ -4,12 +4,15 @@ import agent_core.*
 import agent_domain.*
 import agent_product.*
 import std.env.*
+import std.fs.*
+import std.sync.AtomicBool
+import std.time.*
 import tool_runtime.*
 
 main(): Int64 {
     let arguments = getCommandLine()
     if (arguments.size != 2) {
-        println("usage: provider_driver cancel|timeout|concurrency")
+        println("usage: provider_driver cancel|cancel-stream|timeout|concurrency")
         return 2
     }
     let command = arguments[1]
@@ -36,23 +39,42 @@ main(): Int64 {
     }
     match (command) {
         case "cancel" => cancelSmoke(product)
+        case "cancel-stream" => cancelSmoke(product, streaming: true)
         case "timeout" => timeoutSmoke(product)
         case "concurrency" => concurrencySmoke(product)
         case _ =>
-            println("usage: provider_driver cancel|timeout|concurrency")
+            println("usage: provider_driver cancel|cancel-stream|timeout|concurrency")
             2
     }
 }
 
-func cancelSmoke(product: ProductRuntime): Int64 {
-    let request = product.request("cancel-smoke")
+func cancelSmoke(product: ProductRuntime, streaming!: Bool = false): Int64 {
+    let request = product.request(if (streaming) { "cancel-stream-smoke" } else { "cancel-smoke" })
+    let started = AtomicBool(false)
     let future = spawn {
-        product.client.start(request, { _ => () })
+        product.client.start(request, { event =>
+            if (event.kind == AgentEventKind.RunStarted && event.runId.value == request.runId.value) {
+                started.store(true)
+            }
+        })
     }
-    sleep(Duration.millisecond * 20)
+    // Scheduling a worker does not establish an active Run. The stream case
+    // additionally requires the local server to have flushed its first frame.
+    let deadline = MonoTime.now() + Duration.second * 5
+    if (!streaming) { sleep(Duration.millisecond * 20) }
+    while (!started.load() || (streaming && !exists(Path("cancel-stream-started")))) {
+        if (MonoTime.now() >= deadline) {
+            let _ = product.client.cancel(request.runId)
+            let _ = future.get()
+            println(if (started.load()) { "cancel smoke failed: no response stream" } else { "cancel smoke failed: no active Run" })
+            return 1
+        }
+        sleep(Duration.millisecond)
+    }
     match (product.client.cancel(request.runId)) {
         case Result.Ok(_) => ()
         case Result.Err(error) =>
+            let _ = future.get()
             printError(error)
             return 1
     }

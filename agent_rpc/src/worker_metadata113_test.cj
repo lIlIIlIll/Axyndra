@@ -12,10 +12,12 @@ import std.unittest.testmacro.*
 // Each retained 16 MiB floor is released explicitly before Product cleanup.
 private func rpcWorkerFillActualBank113(): ArrayList<LogicalJsonOwnerReservation> {
     let held = ArrayList<LogicalJsonOwnerReservation>()
-    for (_ in 0..8) {
-        try { held.add(reserveProductControlMetadata113(4096)) }
-        catch (_: Exception) { return held }
+    let floor: Int64 = 16777216
+    let capacity = productControlMetadataCapacity113()
+    while (capacity - productControlMetadataUsage113()[1] >= floor) {
+        held.add(reserveProductControlMetadata113(4096))
     }
+    @Expect(capacity - productControlMetadataUsage113()[1] < floor)
     held
 }
 private func rpcWorkerReleaseActualBank113(held: ArrayList<LogicalJsonOwnerReservation>): Unit {

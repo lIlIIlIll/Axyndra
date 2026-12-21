@@ -38,6 +38,13 @@ public func writeRunContinuationSnapshotProjection(
             current.turnId.value != runRows[0].required(1)) {
             throw IllegalStateException("Run continuation projection is inconsistent")
         }
+        if (value.kind == RunContinuationKind.WaitingApproval && current.pendingOperationId.isSome() &&
+            current.pendingOperationId.getOrThrow().value != value.approval.operationId.value &&
+            [HOST_MANAGED_CHANNEL_SPAWN_TOOL, HOST_MANAGED_CHANNEL_WRITE_TOOL,
+                HOST_MANAGED_CHANNEL_CLOSE_TOOL].contains(value.approval.toolName)) {
+            publishManagedChildReview(transaction, current, value, requestSnapshot)
+            return
+        }
         requireContinuationForegroundSettled(transaction, current, value, pendingApproval)
         Some(current)
     } else { None }

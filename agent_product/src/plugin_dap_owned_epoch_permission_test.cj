@@ -32,7 +32,7 @@ class PluginDapOwnedEpochPermissionTests {
     func normalCanonicalCapabilityDomainChangeCannotReuseTheOriginalInstalledEndpoint():Unit{
         let f=OwnedDapProductFixture();let thread="dap-owned-capability-domain"
         try{
-            @Expect(!f.start(thread).isError);@Expect(!f.launch(thread,"domain-original-launch").isError)
+            @Expect(f.startSucceeded(thread));@Expect(!f.launch(thread,"domain-original-launch").isError)
             let spawns=f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL)
             let writes=f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL)
             let originalPlans=f.childPlans("domain-original-launch")
@@ -104,7 +104,7 @@ class PluginDapOwnedEpochPermissionTests {
         let thread="dap-owned-cancelled-epoch"
         try{
             lifecycleTestRequire(f.actual.product.observeManagedCleanupForFixture(probe))
-            @Expect(!f.start(thread).isError)
+            @Expect(f.startSucceeded(thread))
             let session=f.actual.product.applicationSession(sessionId:Some(SessionId(thread)))
             session.setThinking(ThinkingLevel.Off)
             f.actual.product.fixtureProbe.getOrThrow().enqueueToolCallReply("epoch-old-launch",f.name(),
@@ -136,7 +136,7 @@ class PluginDapOwnedEpochPermissionTests {
             // Cancellation revoked the actual old endpoint. Publish a new
             // normal service explicitly, then start a new Application Run.
             // Re-publication does not authorize the old frozen child.
-            @Expect(!f.start(thread).isError)
+            @Expect(f.startSucceeded(thread))
             f.actual.product.fixtureProbe.getOrThrow().enqueueToolCallReply("epoch-new-launch",f.name(),
                 f.input("launch",fields:[ValueField("program",textValue(f.actual.files.workspace+"/main.py")),ValueField("timeout",integerValue(5))]))
             lifecycleTestRequire(session.submit("Start the next actual epoch with a new independently approved launch."))

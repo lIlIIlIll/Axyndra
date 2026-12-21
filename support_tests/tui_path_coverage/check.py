@@ -312,6 +312,24 @@ def print_case_list(cases: list[dict[str, Any]]) -> None:
     print(f"cases={len(cases)} paths=43 scenarios=30 tests=30")
 
 
+def view_command(candidate: Path, environment: dict[str, str]) -> list[str]:
+    """Run a sealed installation with its own runtime, or a source build with the pinned SDK."""
+    package = candidate.parent.parent
+    provenance = package / "package-provenance.json"
+    if not provenance.exists():
+        return [str(ROOT / "scripts/pinned_cangjie"), str(candidate), "--cwd", "."]
+    manifest = json.loads(provenance.read_bytes())
+    if candidate != package / "bin/axyndra" or manifest["packaged_binary_sha256"] != hashlib.sha256(candidate.read_bytes()).hexdigest():
+        raise ValueError("View candidate does not match the installed host")
+    for member in ("bin/sandbox-net-bridge", "lib/libprocess4cj_native.so"):
+        path = package / member
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != manifest["host_files"][member]:
+            raise ValueError("View dependency does not match the installed host: " + member)
+    environment["AXYNDRA_NETWORK_BRIDGE"] = str(package / "bin/sandbox-net-bridge")
+    environment["LD_LIBRARY_PATH"] = str(package / "lib")
+    return [str(candidate), "--cwd", "."]
+
+
 def clean_environment(home: Path, workspace: Path, case_dir: Path, *, port: int = 0) -> dict[str, str]:
     """Build a whitelist environment and deliberately drop user credentials/UI."""
     configured_sdk = Path(
@@ -2329,6 +2347,12 @@ def response_behavior(case: dict[str, Any], case_dir: Path) -> tuple[str, dict[s
 
 def relaunch_case(case_run: CaseRun, label: str) -> None:
     """Launch a second real TUI process in the same isolated case."""
+    # remain-on-exit keeps the old pane after the application returns.
+    # Retire that session before stop() loses its name on the next launch.
+    if case_run.tui_started:
+        if not case_run.pane_dead():
+            case_run.normal_exit()
+        case_run.tmux(["kill-session", "-t", "=" + case_run.session], "retire completed TUI session")
     case_run.session = f"{case_run.session}-{label}"
     case_run.tui_started = False
     case_run.launch()
@@ -5799,7 +5823,42 @@ def run_editor_paste(case_run: CaseRun, _: dict[str, Any]) -> None:
     case_run.normal_exit()
 
 
+def install_recovery_provider(case_run: CaseRun) -> None:
+    """Bind the installed Responses plugin to this case's local SSE server."""
+    from support_tests.provider_operator import install_package, write_provider_grants
+
+    package = case_run.candidate.parent.parent / "share/axyndra/plugins/model-providers"
+    if not (package / "axyndra.plugin.json").is_file():
+        package = Path(os.environ["AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE"])
+    record = install_package(case_run.candidate, case_run.home, case_run.workspace, package, "axyndra:model-providers")
+    selection = case_run.case_dir / "provider-selection.json"
+    json_dump(selection, {
+        "namespace": record["namespace"],
+        "package_digest": record["content_digest"],
+        "package_version": record["version"],
+        "providers": {"coverage": {
+            "credential_source": {"environment": "AXYNDRA_TUI_COVERAGE_KEY"},
+            "private_addresses": ["127.0.0.1"],
+        }},
+    })
+    converted = subprocess.run(
+        [sys.executable, str(package / "tools/migrate_configuration.py"),
+         "--providers", str(case_run.home / "providers.yml"),
+         "--models", str(case_run.home / "models.yml"), "--selection", str(selection)],
+        env=case_run.environment, capture_output=True, timeout=case_run.timeout, check=True,
+    )
+    entry = json.loads(converted.stdout)["plugin_entry"]
+    [request] = entry["requests"]
+    port = case_run.environment["TUI_PATH_COVERAGE_PROVIDER_PORT"]
+    if (request["url"] != f"http://127.0.0.1:{port}/v1/responses"
+            or request["methods"] != ["POST"] or request["private_addresses"] != ["127.0.0.1"]):
+        raise CaseFailure("provider grant does not match this case's local Responses endpoint")
+    write_provider_grants(case_run.home, record, entry["configuration"]["model_providers"],
+                          entry["requests"], entry["credentials"])
+
+
 def run_cancel_recovery(case_run: CaseRun, _: dict[str, Any]) -> None:
+    install_recovery_provider(case_run)
     case_run.launch()
     case_run.wait_screen(("Enter send",), "first-frame")
     case_run.send("cancel-request", b"cancel-me\r")
@@ -5820,6 +5879,13 @@ def run_cancel_recovery(case_run: CaseRun, _: dict[str, Any]) -> None:
         "cancel-late" not in strip_ansi(case_run.capture("post-recovery")),
         "late event from cancelled stream is absent from the consumer screen",
     )
+    # A streamed chunk can be visible while the second Run is still working.
+    # Closing at that point would cancel the recovery turn too.
+    case_run.wait_screen(("cancel-recovery-response", "Enter send"), "recovery-ready", timeout=8.0)
+    case_run.normal_exit()
+    with closing(sqlite3.connect((case_run.home / "sessions/state.db").as_uri() + "?mode=ro", uri=True)) as db:
+        states = dict(db.execute("SELECT state, COUNT(*) FROM runs GROUP BY state"))
+    case_run.assertions.check("cancel_recovery_settled", states == {"cancelled": 1, "completed": 1}, str(states))
 
 
 def run_rich_stream(case_run: CaseRun, case: dict[str, Any]) -> None:

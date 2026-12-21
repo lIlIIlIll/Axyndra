@@ -724,9 +724,20 @@ public open class PluginRegistry {
         try { requireOpenLocked(); withWriterFence<RawProductPluginRecord, ProductPluginRecord>({ => importLocalLocked(root, scope) }, { result: PluginImportResult<RawProductPluginRecord> => ownRecordResult78(result) }) } finally { registryLock.unlock() }
     }
 
+    public func importDistributionDefault(root: String, namespace: String): PluginRegistryResult<ProductPluginRecord> {
+        registryLock.lock()
+        try {
+            requireOpenLocked()
+            withWriterFence<RawProductPluginRecord, ProductPluginRecord>({ =>
+                importLocalLocked(root, PluginInstallScope.User, distributionNamespace: Some(namespace))
+            }, { result: PluginImportResult<RawProductPluginRecord> => ownRecordResult78(result) })
+        } finally { registryLock.unlock() }
+    }
+
     private func importLocalLocked(
         root: String,
-        scope: PluginInstallScope
+        scope: PluginInstallScope,
+        distributionNamespace!: ?String = None
     ): PluginImportResult<RawProductPluginRecord> {
         if (pluginScopeEquals(scope, PluginInstallScope.Workspace) && workspaceRoot.trimAscii() == "") {
             return pluginImportError("plugin.workspace_scope_missing", "workspace scope requires an identified workspace root")
@@ -744,6 +755,18 @@ public open class PluginRegistry {
         )) {
             case PluginImportResult.Ok(value) => value
             case PluginImportResult.Err(error) => return PluginImportResult.Err(error)
+        }
+        // The writer fence reloaded both scopes. A stale default cannot
+        // replace an operator choice made after distribution preflight.
+        match (distributionNamespace) {
+            case Some(name) =>
+                if (descriptor.namespace != name) {
+                    return pluginImportError("distribution.package_changed", "distribution namespace changed")
+                }
+                if (hasDistributionDecisionLocked(name)) {
+                    return pluginImportError("plugin.distribution_assembly_not_first", "operator already selected this namespace")
+                }
+            case None => ()
         }
         let record = RawProductPluginRecord(
             descriptor,
@@ -820,6 +843,9 @@ public open class PluginRegistry {
                 let installed = match (importLocalLocked(entry.root, scope)) {
                     case PluginImportResult.Ok(record) => record.descriptor
                     case PluginImportResult.Err(error) => return PluginImportResult.Err(error)
+                }
+                if (hasHistoryLocked(installed.namespace)) {
+                    return pluginImportError("plugin.distribution_assembly_not_first", "operator removed this namespace")
                 }
                 if (!entry.expected.textEquals(PluginDescriptorText.Root, entry.root) ||
                     !entry.expected.textEquals(PluginDescriptorText.Namespace, installed.namespace) ||
@@ -1485,6 +1511,29 @@ public open class PluginRegistry {
             return Some(record)
         }
         None
+    }
+
+    // History without a current record is the persisted uninstall decision.
+    // Never expose history as installed inventory or as execution authority.
+    private func hasHistoryLocked(namespace: String): Bool {
+        for (scope in [PluginInstallScope.User, PluginInstallScope.Workspace]) {
+            match (history.get(pluginHistoryKey(scope, namespace))) {
+                case Some(values) => if (!values.isEmpty()) { return true }
+                case None => ()
+            }
+        }
+        false
+    }
+
+    private func hasDistributionDecisionLocked(namespace: String): Bool {
+        for (record in records where record.descriptor.namespace == namespace) { return true }
+        hasHistoryLocked(namespace)
+    }
+
+    public func hasDistributionDecision(namespace: String): Bool {
+        registryLock.lock()
+        try { requireOpenLocked(); hasDistributionDecisionLocked(namespace) }
+        finally { registryLock.unlock() }
     }
 
     // Includes disabled and shadowed records: distribution defaults must not

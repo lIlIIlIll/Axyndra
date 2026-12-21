@@ -23,6 +23,23 @@ private func processObservationSelectionAccepted197(services: Array<String>, inv
 @Test
 class ActualProcessObservationSelection197Tests {
     @TestCase
+    func payloadSelectionRequiresExactObserverAndValidLimits(): Unit {
+        let accepted = { service: String, contribution: String, size: Int64 =>
+            let selection = processObservationSelection197([service], invocation:
+                if (service == "process.observe") { "workspace.read" } else { "process.spawn" })
+            let tool = selection.field("plugins").getOrThrow().items[0].field("tools").getOrThrow().items[0]
+            let profile = OrdinaryToolPayloadLimits(contribution).value()
+            profile.put("max_service_response_bytes", integerValue(size))
+            tool.put("tool_payload_limits", profile)
+            hostPrimitiveSelections111(selection, "axyndra:workflow",
+                "sha256:" + modelPolicySha256Text("observation-package-197")).isOk()
+        }
+        @Expect(accepted("process.observe", "observe197", 1114112))
+        @Expect(!accepted("process.observe", "foreign", 1114112))
+        @Expect(!accepted("process.service", "observe197", 1114112))
+        @Expect(!accepted("process.observe", "observe197", 1114113))
+    }
+    @TestCase
     func exactObserverSelectionsRespectClosedServiceInventory(): Unit {
         @Expect(processObservationSelectionAccepted197(["process.observe"]))
         @Expect(processObservationSelectionAccepted197(["process.observe"], invocation: "extension.invoke"))

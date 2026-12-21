@@ -1,6 +1,6 @@
 package agent_extension_runtime
 
-import agent_domain.LogicalJsonOwnerReservation
+import agent_domain.{LogicalJsonOwnerReservation, LogicalJsonPayloadError}
 
 import agent_domain.{OrdinaryToolPayloadLimits, ordinaryToolPayloadOffer, validOrdinaryToolPayloadOffer, AgentValue, toolInputAttachmentEvidenceValid, httpIntentText, readonlyDelegationInteger, canonicalAgentValue}
 
@@ -183,6 +183,7 @@ public interface JavaScriptHostRetirableDispatchData159 {
 // Optional DATA-only payer from the actual resident Registry custody.
 // This interface cannot authorize a launch, request write or Source.
 public interface JavaScriptHostResidentMetadata159h {
+    func ownsSingleProcessWorker180(): Bool { false }
     func deriveHookResidentMetadata159h(invoice: Int64): LogicalJsonOwnerReservation
 }
 class JavaScriptHostPipeAdmission <: ProcessWriteAdmission {
@@ -679,6 +680,7 @@ public class JavaScriptExtensionHost {
         let payloadWindow = "native-json-" + invocationId
         var receiver: ?NativePayloadReceiver = None
         var outgoingPayload: ?NativePayloadProcessReservation = None
+        var policyReply: ?NativePayloadProcessReservation = None
         var payloadReturned = false
         try {
             cancellation.check()
@@ -691,7 +693,13 @@ public class JavaScriptExtensionHost {
                 }
                 // Own the existing worker slot and all expanded JSON/copy
                 // accounting before lexical scanning or parsing any input.
-                outgoingPayload = Some(payloadBudget.acquire(argumentsJson.size + 65536))
+                if (identity.kind == "provider" && contentPayload && observer.isNone() && serviceRequestLimit == 0) {
+                    let pair = acquirePolicyFrames180(argumentsJson.size + 65536, max(1, request.maxFrameBytes))
+                    outgoingPayload = Some(pair[0])
+                    policyReply = Some(pair[1])
+                } else {
+                    outgoingPayload = Some(payloadBudget.acquire(argumentsJson.size + 65536))
+                }
                 payloadCheckNodes(argumentsJson)
                 outgoingPayload.getOrThrow().ensureDecoded(argumentsJson.size, logicalJsonNodeCount(argumentsJson))
             }
@@ -711,7 +719,8 @@ public class JavaScriptExtensionHost {
                     payloadWindow, deadline, cancellation, physicalFrameBytes: request.maxFrameBytes,
                     allowServicePayloads: toolPayloadLimits.isSome() && identity.kind == "tool" && !isPrepare && isNativeExecutableHostProfile(request.profile),
                     servicePayloadMaximumBytes: if (toolPayloadLimits.isSome()) { payloadMessageLimit } else { 0 },
-                    reserveMaximum: !isContent))
+                    reserveMaximum: !isContent, policyReply: policyReply))
+                policyReply = None
             }
             let invokeFrame = buildInvocationFrame(invocationId, toolName, identity, arguments,
                 inputAttachment, payloadEnabled, payloadWindow, toolPayloadLimits, context,
@@ -744,7 +753,8 @@ public class JavaScriptExtensionHost {
                     cancellation, finishSource, timeoutSource, cancelAckSource, deadline,
                     serviceRequestLimit, isPrepare, payloadEnabled, payloadWindow, payloadMessageLimit,
                     payloadResultLimit, prepareOutputLimit, toolPayloadLimits,
-                    invocationObserver, receiver, outgoingPayload)
+                    invocationObserver, receiver, outgoingPayload, !payloadEnabled && identity.kind == "tool" &&
+                        (toolName == "hub_process" || toolName == "hub_process_read") && singleProcessWorker180())
                 match (answer) {
                     case JavaScriptHostResult.Ok(_) => payloadReturned = payloadEnabled
                     case JavaScriptHostResult.Err(_) => ()
@@ -785,6 +795,7 @@ public class JavaScriptExtensionHost {
             cancelAckSource.close()
             if (!payloadReturned) {
                 match (outgoingPayload) { case Some(value) => value.close(); case None => () }
+                match (policyReply) { case Some(value) => value.close(); case None => () }
                 match (receiver) { case Some(value) => value.close(); case None => () }
             }
             endInvocation()
@@ -997,7 +1008,7 @@ public class JavaScriptExtensionHost {
         payloadResultLimit: Int64, prepareOutputLimit: Int64,
         toolPayloadLimits: ?OrdinaryToolPayloadLimits,
         invocationObserver: ?JavaScriptHostObserver, receiver: ?NativePayloadReceiver,
-        outgoingPayload: ?NativePayloadProcessReservation
+        outgoingPayload: ?NativePayloadProcessReservation, singleProcessWorker: Bool
     ): JavaScriptHostResult<JavaScriptHostInvocationResult> {
         var retainedResponseBytes: Int64 = 0
         var retainedResponseNodes: Int64 = 0
@@ -1012,13 +1023,15 @@ public class JavaScriptExtensionHost {
             Some({ text => decodeReceiver.getOrThrow().ensurePhysical(text) })
         } else { None }
         while (true) {
-            var message = readMessage(
+            var message = if (singleProcessWorker) {
+                readProcessFrame180(finishSource.token, deadline + 1100)
+            } else { readMessage(
                 finishSource.token,
                 deadline + 1100,
                 maxFrameBytes: if (isPrepare) {
                     if (payloadEnabled) { request.maxFrameBytes } else { min(request.maxFrameBytes, prepareOutputLimit) }
                 } else { 0 }, payloadReserved: payloadEnabled, parseReservation: parseReservation
-            )
+            ) }
             let incomingType = textField(message, "type")
             if (incomingType == "result" && payloadEnabled && textField(message, "payload_window") != payloadWindow) {
                 closeAfterProtocolFailure()
@@ -1554,8 +1567,42 @@ public class JavaScriptExtensionHost {
         }
     }
 
+    func singleProcessWorker180(): Bool {
+        if (request.extensionId != "workflow" || !request.contentPayload) { return false }
+        match (captureHookTimerPayer159h()) {
+            case Some(value) => value.ownsSingleProcessWorker180()
+            case None => false
+        }
+    }
+
+    private func acquirePolicyFrames180(input: Int64, reply: Int64):
+        (NativePayloadProcessReservation, NativePayloadProcessReservation) {
+        if (!singleProcessWorker180()) { return payloadBudget.acquirePolicy(input, reply) }
+        try {
+            let payment = captureHookTimerPayer159h().getOrThrow().deriveHookResidentMetadata159h(1)
+            try { payloadBudget.inner.acquireResidentDuplex(payment, input, reply) }
+            finally { payment.close() }
+        } catch (error: LogicalJsonPayloadError) { throw NativePayloadCapacityError(error.message) }
+    }
+
+    func readProcessFrame180(cancellation: CancellationToken, deadline: Int64): JsonNode {
+        let resident = match (captureHookTimerPayer159h()) {
+            case Some(value) => value
+            case None => throw NativePayloadCapacityError("process worker has no resident payment")
+        }
+        try {
+            let payment = resident.deriveHookResidentMetadata159h(1)
+            try {
+                payloadBudget.inner.withResidentFrame<JsonNode>(payment, request.maxFrameBytes, { frame =>
+                    readMessage(cancellation, deadline, payloadReserved: true, residentFrame: Some(frame))
+                })
+            } finally { payment.close() }
+        } catch (error: LogicalJsonPayloadError) { throw NativePayloadCapacityError(error.message) }
+    }
+
     func readMessage(cancellation: CancellationToken, deadline: Int64, maxFrameBytes!: Int64 = 0,
-        payloadReserved!: Bool = false, parseReservation!: ?(String) -> Unit = None): JsonNode {
+        payloadReserved!: Bool = false, parseReservation!: ?(String) -> Unit = None,
+        residentFrame!: ?LogicalJsonOwnerReservation = None): JsonNode {
         let charge: ?NativePayloadProcessReservation = if ((request.payloadLimits.isSome() || request.contentPayload || request.ordinaryToolPayload) && !payloadReserved) { Some(payloadBudget.acquire(request.maxFrameBytes)) } else { None }
         try {
             let line = readLine(cancellation, deadline, maxFrameBytes: maxFrameBytes)
@@ -1564,12 +1611,16 @@ public class JavaScriptExtensionHost {
                     payloadCheckNodes(line)
                     match (charge) { case Some(value) => value.ensureDecoded(line.size, logicalJsonNodeCount(line)); case None => () }
                     match (parseReservation) { case Some(reserve) => reserve(line); case None => () }
+                    match (residentFrame) { case Some(frame) => frame.ensureDecoded(line.size, logicalJsonNodeCount(line)); case None => () }
                 }
                 let message = parseUnifiedJson(line, maxBytes: request.maxFrameBytes, maxDepth: 32)
                 if (message.unifiedKind != UnifiedJsonKind.Object) {
                     throw IllegalStateException("extension protocol frame must be a JSON object")
                 }
                 message
+            } catch (error: LogicalJsonPayloadError) {
+                if (residentFrame.isSome()) { throw NativePayloadCapacityError(error.message) }
+                throw ProcessError(ProcessErrorKind.Frame, error.message)
             } catch (error: Exception) {
                 throw ProcessError(ProcessErrorKind.Frame, error.message)
             }
@@ -1834,9 +1885,9 @@ func completePluginHostHandshake(request: JavaScriptHostLaunchRequest,
         if (request.contextSequence) { helloFields.add(JsonObjectEntry("context_sequence", jsonString("context-invoke-i63-v1"))) }
         if (request.ordinaryToolPayload) { helloFields.add(JsonObjectEntry("ordinary_tool_payload", ordinaryToolPayloadOffer())) }
         host.writeInvocationLine(jsonObject(helloFields.toArray()).stringify())
-        let ready = host.readMessage(
-            cancellation.token, hostNowMillis() + request.defaultTimeoutMillis
-        )
+        let deadline = hostNowMillis() + request.defaultTimeoutMillis
+        let ready = if (host.singleProcessWorker180()) { host.readProcessFrame180(cancellation.token, deadline) }
+            else { host.readMessage(cancellation.token, deadline) }
         if (isPiJavaScriptHostProfile(request.profile) &&
             textField(ready, "type") == "error" &&
             textField(ready, "protocol") == JAVASCRIPT_EXTENSION_PROTOCOL &&

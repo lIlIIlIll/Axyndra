@@ -117,6 +117,25 @@ class ManagedActualParentPrepareFixture{
 @Test
 class ManagedActualParentPrepareTests{
     @TestCase
+    func installedPlanRefusalCannotSwitchToAvailableDocumentCapacity(): Unit {
+        let f = ManagedActualParentPrepareFixture()
+        let planBank = LogicalJsonOwnerBudget(maximumCharged: 16777216)
+        let pressure = planBank.acquire(1)
+        let actual = DurableOperationStore(f.database, documentPayloadAllocation: Some({ bytes => f.pool.acquire(bytes) }),
+            planExecutionAllocation: Some({ bytes => planBank.acquire(bytes) }))
+        try {
+            let prepare = { => actual.prepareManagedChannelOwnedParent(f.root, f.parent, f.run, f.thread,
+                f.epoch, f.plan, Some(f.approval), { => Result<Unit>.Ok(()) }) }
+            @Expect(prepare().isError())
+            f.empty()
+            pressure.close()
+            @Expect(prepare().isOk())
+            f.waiting()
+            @Expect(planBank.usage()[0], 0)
+            @Expect(planBank.usage()[1], 0)
+        } finally { pressure.close(); f.close() }
+    }
+    @TestCase
     func actualCanonicalUserRootPreparesOneFullWaitingParentAndRejectsForeignTargetThread():Unit{
         let f=ManagedActualParentPrepareFixture()
         try{

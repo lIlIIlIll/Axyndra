@@ -652,7 +652,8 @@ func isAllowedPrivateAddress(value: String): Bool {
     let a = Int64.parse(octets[0])
     let b = Int64.parse(octets[1])
     (a == 10) || (a == 127) || (a == 192 && b == 168) ||
-        (a == 172 && b >= 16 && b <= 31) || (a == 100 && b >= 64 && b <= 127)
+        (a == 172 && b >= 16 && b <= 31) || (a == 100 && b >= 64 && b <= 127) ||
+        (a == 198 && (b == 18 || b == 19))
 }
 
 func validateNetworkHostLiteral(

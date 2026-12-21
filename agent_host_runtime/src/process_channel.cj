@@ -253,6 +253,16 @@ public class HostNativeProcessChannel <: ProcessChannel & HostManagedChannelPhys
         Result.Ok(ProcessChannelRead([], false))
     }
     public func write(bytes: Array<Byte>): Result<Unit> {
+        writeWithAdmission(bytes, registryAdmission)
+    }
+
+    func writeManaged(bytes: Array<Byte>, grant: HostManagedProcessGrant,
+        verify: () -> Result<Unit>): Result<Unit> {
+        writeWithAdmission(bytes, Some({ => grant.enterWriteEffect(verify) }))
+    }
+
+    private func writeWithAdmission(bytes: Array<Byte>,
+        admission: ?() -> Result<PluginRegistryExecutionFence>): Result<Unit> {
         if (bytes.isEmpty() || bytes.size > 65536) {
             return Result.Err(hostNativeChannelError("process.channel_write_bounds", "write requires 1..65536 bytes"))
         }
@@ -268,7 +278,7 @@ public class HostNativeProcessChannel <: ProcessChannel & HostManagedChannelPhys
             inputBytes += bytes.size
         } finally { stateLock.unlock() }
         try {
-            match (registryAdmission) {
+            match (admission) {
                 case Some(acquire) => command.writeStdinAdmitted(bytes.clone(), HostRegistryProcessWriteAdmission(acquire))
                 case None => command.writeStdin(bytes.clone()); command.flushInput()
             }

@@ -40,8 +40,10 @@ public func hostArtifactHex(bytes: Array<Byte>): String {
 
 public func hostOperationStore(database: SqliteDatabase,
     derivedSettlementFailureObserver!: ?(String, String, String, String) -> Unit = None,
-    planExecutionAllocation!: ?(Int64) -> LogicalJsonOwnerReservation = None): DurableOperationStore {
+    planExecutionAllocation!: ?(Int64) -> LogicalJsonOwnerReservation = None,
+    processRegistryAllocation!: ?(Int64) -> LogicalJsonOwnerReservation = None): DurableOperationStore {
     DurableOperationStore(database,
+        processRegistryAllocation: processRegistryAllocation,
         planExecutionAllocation: planExecutionAllocation,
         documentPayloadAllocation: Some({ bytes => reserveNativeDocumentPayload(bytes) }),
         derivedSettlementFailureObserver: derivedSettlementFailureObserver)

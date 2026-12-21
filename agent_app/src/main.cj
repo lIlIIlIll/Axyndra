@@ -2071,7 +2071,7 @@ func runPrint(product: ProductRuntime, prompt: String, failures: CliFailureOutpu
     match (session.resumeStartup()) {
         case Result.Err(error) =>
             if (stream.wroteText) { io.println() }
-            if (!failures.consumeCaller(session, error)) { printError(error, io: io) }
+            if (!failures.consumeCaller(session, error)) { io.println(plainCliFailure(error)) }
             return 1
         case Result.Ok(Some(response)) => match (response.approval) {
             case Some(approval) =>
@@ -2091,7 +2091,7 @@ func runPrint(product: ProductRuntime, prompt: String, failures: CliFailureOutpu
             if (stream.wroteText) {
                 io.println()
             }
-            if (!failures.consumeCaller(session, error)) { printError(error, io: io) }
+            if (!failures.consumeCaller(session, error)) { io.println(plainCliFailure(error)) }
             1
         case Result.Ok(response) =>
             if (stream.wroteText) {
@@ -5070,6 +5070,25 @@ private enum CliFailureAlias113 {
     }
 }
 
+func plainCliFailure(error: AgentError): String {
+    let line = "error[" + error.code + "]: " + error.message
+    if (error.code != "model.plugin_failure") { return line }
+    // Only host literals reach the terminal. Never promote a plugin's code
+    // to the canonical error or use it to decide recovery.
+    let classification = match (error.kind) {
+        case AgentErrorKind.RateLimited => "model.rate_limited"
+        case AgentErrorKind.Authentication => "model.authentication"
+        case AgentErrorKind.Timeout => "model.timeout"
+        case AgentErrorKind.Provider => "model.provider_error"
+        case AgentErrorKind.Transport => "model.transport"
+        case AgentErrorKind.BudgetExceeded =>
+            if ((error.field("provider_code") ?? "") != "model.context_exceeded") { return line }
+            "model.context_exceeded"
+        case _ => return line
+    }
+    line + " (" + classification + ")"
+}
+
 private func renderCliFailure113(error: AgentError, fund: (Int64) -> Result<Unit>, json: Bool): Result<String> {
     let size = error.code.size
     if (size > Int64.Max - error.message.size || size + error.message.size > (Int64.Max - 16384) / 8) {
@@ -5087,7 +5106,7 @@ private func renderCliFailure113(error: AgentError, fund: (Int64) -> Result<Unit
             if (actual.size > (Int64.Max - 16384) / 4) { throw IllegalStateException("CLI failure output extent overflow") }
             match (fund(16384 + actual.size * 4)) {
                 case Result.Err(failure) => Result<String>.Err(failure)
-                case Result.Ok(_) => Result<String>.Ok("error[" + error.code + "]: " + error.message + "\n" + actual) }
+                case Result.Ok(_) => Result<String>.Ok(plainCliFailure(error) + "\n" + actual) }
     }
 }
 
@@ -5516,7 +5535,7 @@ private func originalRegistryPlainProjectionFrame161(result: Result<ApplicationR
             if (stream.wroteText) {
                 appWriteRegistryLineChecked181("", io: io)
             }
-            if (!failures.consumeCaller(session, error)) { appWriteRegistryLineChecked181("error[" + error.code + "]: " + error.message, io: io) }
+            if (!failures.consumeCaller(session, error)) { appWriteRegistryLineChecked181(plainCliFailure(error), io: io) }
             1
         case Result.Ok(response) =>
             if (stream.wroteText) {

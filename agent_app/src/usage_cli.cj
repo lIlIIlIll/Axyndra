@@ -24,12 +24,12 @@ func runUsageCli(
     }
     let parseError = usageParseError(arguments)
     if (parseError != "") {
-        eprintln("error: " + parseError)
-        eprintln("")
-        eprintln("USAGE")
-        eprintln("  $ axyndra usage [ACTION] [FLAGS]")
-        eprintln("")
-        eprintln("Run `axyndra usage --help` for details.")
+        io.eprintln("error: " + parseError)
+        io.eprintln("")
+        io.eprintln("USAGE")
+        io.eprintln("  $ axyndra usage [ACTION] [FLAGS]")
+        io.eprintln("")
+        io.eprintln("Run `axyndra usage --help` for details.")
         return 2
     }
     let action = usageAction(arguments)
@@ -101,7 +101,7 @@ func usageSnapshot(
         } else {
             " for provider \"" + provider + "\""
         }
-        eprintln(
+        io.eprintln(
             "No credentials found" + scope +
                 ". Run `axyndra` and use /login to add accounts."
         )
@@ -112,7 +112,7 @@ func usageSnapshot(
     } else {
         " for provider \"" + provider + "\""
     }
-    eprintln(
+    io.eprintln(
         "No usage data" + scope +
             ". Stored credentials are for providers without a usage endpoint."
     )
@@ -145,7 +145,7 @@ func usageHistory(
         } else {
             " for provider \"" + provider + "\""
         }
-        eprintln(
+        io.eprintln(
             "No usage history recorded" + scope +
                 " yet. Snapshots accumulate whenever usage is fetched " +
                 "(TUI footer, /usage, axyndra usage)."
@@ -184,7 +184,7 @@ func invalidateUsage(
         }
         0
     } catch (error: Exception) {
-        eprintln("Error: cannot invalidate usage cache: " + error.message)
+        io.eprintln("Error: cannot invalidate usage cache: " + error.message)
         1
     }
 }

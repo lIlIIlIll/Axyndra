@@ -333,12 +333,13 @@ public class ProductJsonlRpcServer {
                 }
                 match (session.cancel()) {
                     case Result.Ok(_) =>
+                        withdrawBashReview()
                         if (scheduleDeferred(id, command, message)) { success(id, command) }
                         else { failure(id, command, "RPC server is closing or retiring its prior request") }
                     case Result.Err(error) => failure(id, command, error.message)
                 }
             case "abort" => match (session.cancel()) {
-                case Result.Ok(_) => success(id, command)
+                case Result.Ok(_) => withdrawBashReview(); success(id, command)
                 case Result.Err(error) => failure(id, command, error.message)
             }
             case "approve" | "approve_session" | "reject" =>
@@ -589,7 +590,7 @@ public class ProductJsonlRpcServer {
                 success(id, command)
             case "bash" => startBash(id, command, productTextField(value, "command"))
             case "abort_bash" => match (session.abortBash()) {
-                case Result.Ok(_) => success(id, command)
+                case Result.Ok(_) => withdrawBashReview(); success(id, command)
                 case Result.Err(error) => failure(id, command, error.message)
             }
             case "get_session_stats" => sessionStats(id, command)
@@ -831,6 +832,7 @@ public class ProductJsonlRpcServer {
             case None => true
             case Some(workers) =>
                 for (worker in workers) {
+                    if (worker.operationId != "") { return false }
                     if (!worker.rejectedFrameReturned113 && (worker.future.isNone() || !rpcWorkerReturned113(worker.future))) { return false }
                 }
                 true
@@ -1469,6 +1471,60 @@ public class ProductJsonlRpcServer {
         }
     }
 
+    // Keep the original request on its funded worker until its terminal frame
+    // returns. A decision has an independent transport acknowledgement.
+    private func bashReviewLocked(operationId: String): ?RpcBashWorker {
+        if (let Some(workers) <- bashWorkers) {
+            for (worker in workers where worker.operationId != "" && worker.operationId == operationId) {
+                return Some(worker)
+            }
+        }
+        None
+    }
+
+    private func claimWithdrawnBash(): ?RpcBashWorker {
+        lock.lock()
+        try {
+            if (let Some(workers) <- bashWorkers) {
+                for (worker in workers where worker.operationId != "") {
+                    if (worker.publishing) { continue }
+                    if (worker.announcing) {
+                        worker.withdrawAfterAnnouncement = true
+                    } else {
+                        worker.publishing = true
+                        return Some(worker)
+                    }
+                }
+            }
+            None<RpcBashWorker>
+        } finally { lock.unlock() }
+    }
+
+    private func withdrawBashReview(): Unit {
+        if (let Some(worker) <- claimWithdrawnBash()) {
+            publishWithdrawnBash(worker)
+        }
+    }
+
+    private func publishWithdrawnBash(worker: RpcBashWorker): Unit {
+        emitFrame(failureCode(worker.id, "bash", "application.bash_cancelled",
+            "native command was cancelled before approval"))
+        lock.lock(); try { worker.operationId = "" } finally { lock.unlock() }
+    }
+
+    private func announceBashReview(worker: RpcBashWorker, approval: ApprovalRequest): Unit {
+        // Never hold the worker lock across an output callback. A concurrent
+        // abort leaves the terminal frame to this exact publishing worker.
+        emitFrame(encodeAgentValue(productApprovalFrame(approval)))
+        lock.lock()
+        let withdrawn = try {
+            worker.announcing = false
+            if (worker.withdrawAfterAnnouncement) { worker.publishing = true }
+            worker.withdrawAfterAnnouncement
+        } finally { lock.unlock() }
+        if (withdrawn) { publishWithdrawnBash(worker) }
+    }
+
     private func startDecision(decision: RpcDecision): Bool {
         lock.lock()
         try {
@@ -1478,10 +1534,18 @@ public class ProductJsonlRpcServer {
                 decision.operationId), rpcWorkerDecisionPeak113(decision.decision))
             let paid = match (reserveWorkerMetadataLocked113(peak)) {
                 case Some(value) => value; case None => return false }
+            match (bashReviewLocked(decision.operationId)) {
+                case Some(worker) =>
+                    // The client can receive the approval before emitFrame
+                    // returns. Accept its decision unless abort claimed first.
+                    if (worker.publishing || worker.withdrawAfterAnnouncement) { paid.close(); return false }
+                    worker.publishing = true
+                case None => ()
+            }
             running = true
             startRunWorkerLocked113(paid, peak, { =>
                 let result = session.decide(decision.operationId, decision.decision)
-                publishDecision(decision, result)
+                if (!publishBashDecision(decision.operationId, result)) { publishDecision(decision, result) }
                 match (takeNext(result)) {
                     case Some(prompt) => runPrompts(prompt)
                     case None => ()
@@ -1489,6 +1553,40 @@ public class ProductJsonlRpcServer {
             })
             true
         } finally { lock.unlock() }
+    }
+
+    private func publishBashDecision(operationId: String, result: Result<ApplicationResponse>): Bool {
+        lock.lock()
+        let worker = try {
+            match (bashReviewLocked(operationId)) {
+                case Some(actual) => actual
+                case None => return false
+            }
+        } finally { lock.unlock() }
+        let frame = match (result) {
+            case Result.Err(error) => failureCode(worker.id, "bash", error.code, error.message)
+            case Result.Ok(response) =>
+                match (response.approval) {
+                    case Some(next) =>
+                        lock.lock()
+                        try {
+                            worker.operationId = next.operationId.value
+                            worker.announcing = true
+                            worker.publishing = false
+                        }
+                        finally { lock.unlock() }
+                        announceBashReview(worker, next)
+                        return true
+                    case None => ()
+                }
+                match (decodeAgentValue(response.text)) {
+                    case Result.Ok(value) => success(worker.id, "bash", data: value)
+                    case Result.Err(error) => failureCode(worker.id, "bash", error.code, error.message)
+                }
+        }
+        emitFrame(frame)
+        lock.lock(); try { worker.operationId = "" } finally { lock.unlock() }
+        true
     }
 
     private func publishDecision(
@@ -2097,6 +2195,7 @@ public class ProductJsonlRpcServer {
             }
             case None => ()
         }
+        withdrawBashReview()
         match (failureMessage) {
             case Some(message) => throw IllegalStateException(message)
             case None => ()
@@ -2133,7 +2232,9 @@ public class ProductJsonlRpcServer {
                     let complete = bashWorkers.getOrThrow()[index].rejectedFrameReturned113 ||
                         (bashWorkers.getOrThrow()[index].future.isSome() &&
                             rpcWorkerReturned113(bashWorkers.getOrThrow()[index].future))
-                    if (complete) { rpcCloseWorkerMetadata113(takeReturnedBashMetadataLocked113(index)) }
+                    if (complete && bashWorkers.getOrThrow()[index].operationId == "") {
+                        rpcCloseWorkerMetadata113(takeReturnedBashMetadataLocked113(index))
+                    }
                     else { index += 1 }
                 }
             }
@@ -2144,16 +2245,13 @@ public class ProductJsonlRpcServer {
             try { workerMetadata113.getOrThrow().ensureRetainedPeak(rpcWorkerListPeak113(rpcWorkerAdd113(count, 1))) }
             catch (_: Exception) { paid.close(); return failure(id, command, "RPC worker metadata capacity is exhausted") }
             if (bashWorkers.isNone()) { bashWorkers = Some(ArrayList<RpcBashWorker>()) }
-            let owned = RpcBashWorker(paid)
+            let owned = RpcBashWorker(paid, id)
             // Publish a holder before the actual producer can spawn. An
             // unexpected throw keeps future=None and therefore stays Held.
             bashWorkers.getOrThrow().add(owned)
             match (session.executeBashAsync(source, {result =>
-                try { emitFrame(bashReply(id, command, result)) } finally {
-                    lock.lock()
-                    owned.completed = true
-                    lock.unlock()
-                }
+                let frame = bashReply(owned, command, result)
+                if (frame != "") { emitFrame(frame) }
             })) {
                 case Result.Ok(worker) =>
                     owned.future = Some(worker)
@@ -2170,10 +2268,11 @@ public class ProductJsonlRpcServer {
     }
 
     private func bashReply(
-        id: String,
+        worker: RpcBashWorker,
         command: String,
         execution: Result<ProcessResult>
     ): String {
+        let id = worker.id
         match (execution) {
             case Result.Ok(result) => success(
                 id,
@@ -2195,13 +2294,25 @@ public class ProductJsonlRpcServer {
                 )
             )
             case Result.Err(error) =>
-                if(error.code=="application.bash_approval_required"){
-                    match(session.approval()){
-                        case Some(approval)=>
-                            emitFrame(encodeAgentValue(productApprovalFrame(approval)))
-                            return success(id,command,data:objectValue([ValueField("awaitingApproval",boolValue(true)),
-                                ValueField("operationId",textValue(approval.operationId.value))]))
-                        case None=>()}}
+                if (error.code == "application.bash_approval_required") {
+                    lock.lock()
+                    let pending = try {
+                        let review = session.approval()
+                        if (let Some(approval) <- review) {
+                            for (field in error.fields where field.name == "operation_id" &&
+                                field.value == approval.operationId.value) {
+                                worker.operationId = field.value
+                                worker.announcing = true
+                            }
+                        }
+                        if (worker.operationId != "") { review } else { None<ApprovalRequest> }
+                    } finally { lock.unlock() }
+                    if (let Some(approval) <- pending) {
+                        announceBashReview(worker, approval)
+                        return ""
+                    }
+                    return failureCode(id, command, "application.bash_cancelled", "native command review was withdrawn")
+                }
                 failureCode(id,command,error.code,error.message)
         }
     }
@@ -3698,8 +3809,12 @@ class RpcBashWorker {
     var metadata113: ?LogicalJsonOwnerReservation
     var rejectedBeforeSpawn113 = false
     var rejectedFrameReturned113 = false
-    var completed = false
-    init(paid: LogicalJsonOwnerReservation) { metadata113 = Some(paid) }
+    let id: String
+    var operationId = ""
+    var publishing = false
+    var announcing = false
+    var withdrawAfterAnnouncement = false
+    init(paid: LogicalJsonOwnerReservation, id: String) { metadata113 = Some(paid); this.id = id }
 }
 
 // No cancellation, scheduler flag or callback return can manufacture this

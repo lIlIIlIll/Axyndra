@@ -148,7 +148,9 @@ class WireOutput {
         writeGuarded(value, { => true })
     }
     func writeGuarded(value: JsonNode, allowed: () -> Bool): Unit {
-        let encoded = stringifyUnifiedJson(value)
+        writeEncoded(stringifyUnifiedJson(value), allowed)
+    }
+    private func writeEncoded(encoded: String, allowed: () -> Bool): Unit {
         require(encoded.size <= limits.frame, "dap_plugin.frame_limit")
         lock.lock()
         try { if (!allowed()) { return }; let output = getStdOut(); output.write((encoded + "\n").toArray()); output.flush() }
@@ -169,7 +171,7 @@ class WireOutput {
         if (limits.payload.isSome()) { entries.add(JsonObjectEntry("payload_window", field(invocation, "payload_window"))) }
         let result = jsonObject(entries.toArray())
         let encoded = stringifyUnifiedJson(result)
-        if (encoded.size <= limits.frame) { writeGuarded(result, { => allowed() && MonoTime.now() < fixedDeadline }); return }
+        if (encoded.size <= limits.frame) { writeEncoded(encoded, { => allowed() && MonoTime.now() < fixedDeadline }); return }
         require(limits.payload.isSome() && encoded.size <= limits.payload.getOrThrow().message, "dap_plugin.result_limit")
         let window = text(invocation, "payload_window")
         require(window != "" && window.size <= 256, "dap_plugin.payload_window_invalid")
@@ -201,7 +203,7 @@ class WireOutput {
 // mutator remains running; a silent host can then stall every worker at GC.
 // Poll only a bounded interval, never pin a Cangjie buffer while waiting, and
 // read only after readiness. The one-reader invariant makes that read safe.
-class ProtocolInput <: InputStream {
+class ProtocolInput {
     private var buffered: Array<Byte> = []
     private var offset: Int64 = 0
     private var eof = false
@@ -209,56 +211,51 @@ class ProtocolInput <: InputStream {
     private var frameCharge: ?PayloadCharge = None
     func retainFrame(value: PayloadCharge): Unit { require(frameCharge.isNone()); frameCharge = Some(value) }
     func takeFrameCharge(): ?PayloadCharge { let value = frameCharge; frameCharge = None; value }
-    public func read(buffer: Array<Byte>): Int64 {
-        if (buffer.isEmpty()) { return 0 }
+    func readLine(result: ArrayList<Byte>, maximum: Int64): Bool {
         while (true) {
             match (transferDeadline) { case Some(value) => require(MonoTime.now() < value, "dap_plugin.payload_expired"); case None => () }
             if (offset < buffered.size) {
-                let count = if (buffer.size < buffered.size - offset) { buffer.size } else { buffered.size - offset }
-                for (index in 0..count) { buffer[index] = buffered[offset + index] }
-                offset += count; return count
+                let start = offset
+                while (offset < buffered.size && buffered[offset] != 10u8) { offset++ }
+                require(offset - start <= maximum - result.size, "dap_plugin.frame_limit")
+                result.add(all: buffered[start..offset])
+                if (offset < buffered.size) {
+                    offset++
+                    match (transferDeadline) { case Some(value) => require(MonoTime.now() < value, "dap_plugin.payload_expired"); case None => () }
+                    return true
+                }
             }
-            if (eof) { return 0 }
+            if (eof) { return false }
             if (!waitReadableFd(0, 10)) {
                 sleep(Duration.millisecond)
                 continue
             }
             match (readFdChunk(0, maxBytes: 8192)) {
                 case Some(value) => buffered = value; offset = 0
-                case None => eof = true; return 0
+                case None => eof = true; return false
             }
         }
-        0
+        false
     }
 }
 
 func readFrame(stream: ProtocolInput, maxBytes!: Int64 = FRAME_LIMIT, payloadEnabled!: Bool = false): ?JsonNode {
     let raw: ?PayloadCharge = if (payloadEnabled) { Some(payloadPool.acquire(maxBytes, transfer: false)) } else { None }
     try {
-        let result = ArrayList<Byte>(); let one = Array<Byte>(1, repeat: 0)
-        while (true) {
-            if (stream.read(one) == 0) { require(result.isEmpty(), "dap_plugin.incomplete_frame"); return None }
-            if (one[0] == 10u8) {
-                // Scan the existing raw buffer before UTF8/string/DOM copies.
-                // 512 bytes/token is a conservative accounting coefficient,
-                // not a measured RSS claim. Bounds keep every product <64 MiB.
-                let nodes = if (payloadEnabled) { payloadFrameNodeCount(result) } else { 0 }
-                require(result.size <= 4194304 && nodes <= 65536, "dap_plugin.frame_limit")
-                let retainedCost = if (max(1, result.size) * 8 > result.size * 4 + nodes * 512 + 1048576) {
-                    max(1, result.size) * 8
-                } else { result.size * 4 + nodes * 512 + 1048576 }
-                let charge: ?PayloadCharge = if (payloadEnabled) { Some(payloadPool.acquire((retainedCost + 1) / 2, transfer: false)) } else { None }
-                var transferred = false
-                try {
-                    let source = String.fromUtf8(result.toArray())
-                    if (payloadEnabled) { payloadNodeBound(source) }
-                    let parsed = parseUnifiedJson(source, maxBytes: maxBytes, maxDepth: 32)
-                    match (charge) { case Some(value) => stream.retainFrame(value); transferred = true; case None => () }
-                    return Some(parsed)
-                } finally { if (!transferred) { match (charge) { case Some(value) => value.close(); case None => () } } }
-            }
-            require(result.size < maxBytes, "dap_plugin.frame_limit"); result.add(one[0])
-        }
-        None
+        let result = ArrayList<Byte>()
+        if (!stream.readLine(result, maxBytes)) { require(result.isEmpty(), "dap_plugin.incomplete_frame"); return None }
+        // Charge the complete decoded shape before UTF8/string/DOM copies.
+        let nodes = if (payloadEnabled) { payloadFrameNodeCount(result) } else { 0 }
+        require(result.size <= 4194304 && nodes <= 65536, "dap_plugin.frame_limit")
+        let retainedCost = max(max(1, result.size) * 8, result.size * 4 + nodes * 512 + 1048576)
+        let charge: ?PayloadCharge = if (payloadEnabled) { Some(payloadPool.acquire((retainedCost + 1) / 2, transfer: false)) } else { None }
+        var transferred = false
+        try {
+            let source = String.fromUtf8(result.toArray())
+            if (payloadEnabled) { payloadNodeBound(source) }
+            let parsed = parseUnifiedJson(source, maxBytes: maxBytes, maxDepth: 32)
+            match (charge) { case Some(value) => stream.retainFrame(value); transferred = true; case None => () }
+            Some(parsed)
+        } finally { if (!transferred) { match (charge) { case Some(value) => value.close(); case None => () } } }
     } finally { match (raw) { case Some(value) => value.close(); case None => () } }
 }

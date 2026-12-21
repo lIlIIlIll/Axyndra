@@ -386,7 +386,7 @@ class CoreToolBatchCoordinator {
                             preparation.approvalPrepared,preparation.approvalCall,preparation.deferred)
                         return Result.Ok(CoreToolBatchExecution(coreSortToolOutcomes(outcomes.toArray()),
                             waiting:Some(CorePendingOwnedExecution(CorePreparedTool(work.index,work.committed,
-                                (if(publication.isPreparedPhase()){publication.preparedParent().value().getOrThrow()}else{publication.continuation.parent}), metadataConsumer204: context.paidExecutionFailureConsumer173()),publication,remaining))))
+                                (if(publication.isPreparedPhase()){publication.preparedParent().value().getOrThrow()}else{publication.continuation.parent}), metadataConsumer204: context.paidExecutionFailureConsumer173()),publication,remaining,context.contextProjection))))
                 }
             }
 

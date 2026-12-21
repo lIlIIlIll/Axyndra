@@ -19,8 +19,13 @@ class CorePendingOwnedExecution {
     let publication:OwnedToolExecutionPublication
     let remaining:CoreToolBatchPreparation
     private let resumeClaim=CoreOwnedResumeClaim()
-    init(work:CorePreparedTool,publication:OwnedToolExecutionPublication,remaining:CoreToolBatchPreparation) {
+    // Keep the exact immutable projection borrowed by the Host session. The
+    // saved snapshot verifies its contents; it cannot recreate that identity.
+    let projection: InvocationContextProjection
+    init(work:CorePreparedTool,publication:OwnedToolExecutionPublication,remaining:CoreToolBatchPreparation,
+        projection: InvocationContextProjection) {
         this.work=work;this.publication=publication;this.remaining=remaining
+        this.projection = projection
     }
     func claim():Bool { resumeClaim.claim() }
     func matches(context:ToolInvocationContext,approval:ApprovalRequest):Bool {

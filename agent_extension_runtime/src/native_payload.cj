@@ -84,6 +84,10 @@ class NativePayloadProcessBudget {
     // `actualLargeInputAndServiceResponsesRetainGlobalBytes...`), so giving it a
     // private pool is contract-breaking (measured: 96 -> 88 pass, 8 failures).
     let inner = LogicalJsonProcessBudget(nativePayloadOwnerBudget)
+    func acquirePolicy(request: Int64, reply: Int64): (NativePayloadProcessReservation, NativePayloadProcessReservation) {
+        try { inner.acquireDuplex(request, reply) }
+        catch (error: LogicalJsonPayloadError) { throw NativePayloadCapacityError(error.message) }
+    }
     func acquire(bytes: Int64): NativePayloadProcessReservation {
         try { inner.acquire(bytes) }
         catch (error: LogicalJsonPayloadError) { throw NativePayloadCapacityError(error.message) }
@@ -104,7 +108,8 @@ class NativePayloadReceiver {
     private var serviceReceiver: ?LogicalJsonReceiver = None
     init(budget: NativePayloadProcessBudget, maximumBytes: Int64, window: String,
         deadline: Int64, cancellation: CancellationToken, physicalFrameBytes!: Int64 = 0,
-        allowServicePayloads!: Bool = false, servicePayloadMaximumBytes!: Int64 = 0, reserveMaximum!: Bool = true) {
+        allowServicePayloads!: Bool = false, servicePayloadMaximumBytes!: Int64 = 0, reserveMaximum!: Bool = true,
+        policyReply!: ?NativePayloadProcessReservation = None) {
         if (allowServicePayloads && servicePayloadMaximumBytes < 1) { payloadFailure("service payload has no host-selected message bound") }
         this.serviceBudget = budget; this.serviceWindow = window
         this.serviceMaximum = servicePayloadMaximumBytes; this.servicePhysicalMaximum = physicalFrameBytes
@@ -116,7 +121,10 @@ class NativePayloadReceiver {
         // Pure content ingress may pay only its actual physical frame now.
         // The existing logical begin guard prepays the complete validated
         // declared body before allocation. All other callers keep eager true.
-        let charge = budget.acquire(if (reserveMaximum) { max(maximumBytes, physicalFrameBytes) } else { max(1, physicalFrameBytes) })
+        let charge = match (policyReply) {
+            case Some(value) => value
+            case None => budget.acquire(if (reserveMaximum) { max(maximumBytes, physicalFrameBytes) } else { max(1, physicalFrameBytes) })
+        }
         receiver = try { LogicalJsonReceiver(budget.inner, maximumBytes, window, 1, "result", { =>
             cancellation.check()
             if (hostNowMillis() >= deadline) { throw ProcessError(ProcessErrorKind.DeadlineExceeded, "logical payload deadline elapsed") }

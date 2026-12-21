@@ -1,6 +1,7 @@
 package agent_product
 
 import agent_plugin_registry
+import agent_plugin_registry.pluginScopeEquals
 import agent_domain.*
 import agent_extension_runtime.*
 import tool_runtime.*
@@ -274,6 +275,63 @@ class DistributionExistingNativeRecordTests {
     @TestCase
     func enabledUserRecordKeepsItsActualProcess(): Unit {
         distributionExistingNativeRecordContract(PluginInstallScope.User, true, false)
+    }
+
+    @TestCase
+    func userUninstallSurvivesReopenUntilExplicitImport(): Unit {
+        distributionUninstallContract(PluginInstallScope.User)
+    }
+
+    @TestCase
+    func workspaceUninstallDoesNotCreateUserDefault(): Unit {
+        distributionUninstallContract(PluginInstallScope.Workspace)
+    }
+
+    private func distributionUninstallContract(scope: PluginInstallScope): Unit {
+        let root = pluginContractTemp("distribution-uninstall")
+        let bundle = nativeDistributionTestBundle(root)
+        let namespace = "axyndra:native-command-fixture"
+        let tool = "plugin." + namespace + ".echo"
+        let config = ProductConfig(workspaceRoot: root + "/workspace", settingsRoot: root + "/settings",
+            stateRoot: root + "/state", fixture: true, asyncEnabled: false, distributionRoot: bundle,
+            approvalMode: ApprovalMode.Yolo)
+        try {
+            if (pluginScopeEquals(scope, PluginInstallScope.Workspace)) {
+                if (!exists(Path(root + "/workspace"))) { Directory.create(root + "/workspace", recursive: true) }
+                let registry = ProductPluginRuntime(root + "/settings", root + "/workspace")
+                try {
+                    match (registry.importLocal(bundle + "/source", scope)) {
+                        case PluginRegistryResult.Ok(record) => record.close()
+                        case PluginRegistryResult.Err(error) => try { throw IllegalStateException(error.code) } finally { error.close() }
+                    }
+                } finally { registry.close() }
+            }
+            let first = lifecycleTestRequire(openProduct(config: config))
+            try {
+                @Assert(first.hasInstalledPlugin(namespace: Some(namespace)))
+                @Assert(first.uninstallPlugin(namespace, scope).isOk())
+            } finally { first.close().value().getOrThrow() }
+            let reopened = lifecycleTestRequire(openProduct(config: config))
+            try {
+                @Assert(reopened.ensurePluginInventory().isOk())
+                @Assert(!reopened.hasInstalledPlugin())
+                @Expect(reopened.invokeLocalTool(SessionId("removed"), tool, objectValue([])).isError())
+                match (reopened.importLocalPlugin(bundle + "/source", scope)) {
+                    case PluginRegistryResult.Ok(record) => try {
+                        @Expect(pluginScopeEquals(record.scope, scope))
+                        @Expect(!record.enabled)
+                    } finally { record.close() }
+                    case PluginRegistryResult.Err(error) => try { throw IllegalStateException(error.code) } finally { error.close() }
+                }
+                match (reopened.setPluginEnabled(namespace, true, scope)) {
+                    case PluginRegistryResult.Ok(record) => record.close()
+                    case PluginRegistryResult.Err(error) => try { throw IllegalStateException(error.code) } finally { error.close() }
+                }
+                let result = lifecycleTestRequire(reopened.invokeLocalTool(SessionId("reinstalled"), tool, objectValue([])))
+                try { @Expect(result.output.field("runtime").getOrThrow().text, "native") }
+                finally { result.releasePayload() }
+            } finally { reopened.close().value().getOrThrow() }
+        } finally { remove(root, recursive: true) }
     }
 
     @TestCase

@@ -44,6 +44,39 @@ private func hostMountCatalogFrame159(record: ProductPluginRecord,
     result
 }
 
+// This table lives only in one private construction frame. The first tool's
+// lease owns the decoded tree until the entire identity can retire.
+class HostMountSchemas159 {
+    private let repeated = HashSet<String>()
+    private let decoded = HashMap<String, AgentValue>()
+    private let identity: HostRegistryCatalogIdentity159
+    init(identity: HostRegistryCatalogIdentity159, tools: Array<JavaScriptToolDescriptor>) {
+        this.identity = identity
+        identity.reserveCatalogData159(4096 + tools.size * 512)
+        let seen = HashSet<String>()
+        for (tool in tools) {
+            if (!seen.add(tool.inputSchemaJson)) { repeated.add(tool.inputSchemaJson) }
+        }
+    }
+    func reserve(tool: JavaScriptToolDescriptor, version: String): HostRegistryCatalogToolData159 {
+        identity.reserveTool159(tool, version, reuseDecoded: decoded.contains(tool.inputSchemaJson))
+    }
+    func schema(tool: HostRegistryCatalogToolData159): Result<AgentValue> {
+        let text = tool.inputSchemaJson
+        match (decoded.get(text)) { case Some(value) => return Result.Ok(value); case None => () }
+        let result = decodeAgentValue(text, maxBytes: JAVASCRIPT_EXTENSION_MAX_FRAME_BYTES)
+        match (result) {
+            case Result.Ok(value) => if (repeated.contains(text)) { decoded[text] = value }
+            case Result.Err(_) => ()
+        }
+        result
+    }
+    func exportPayment(tool: HostRegistryCatalogToolData159): ?ToolSchemaExport159 {
+        if (!repeated.contains(tool.inputSchemaJson)) { return None }
+        Some(tool.schemaExport159())
+    }
+}
+
 private func hostMountCatalogIdentityFrame159(record: ProductPluginRecord,
     hostManager: HostJavaScriptPluginHost, catalog: ToolCatalog,
     serviceRuntime: ?HostJavaScriptPluginServiceRuntime, owner: HostRegistryMountDescriptor159,
@@ -71,12 +104,10 @@ private func hostMountCatalogIdentityFrame159(record: ProductPluginRecord,
                 return Result.Err(error)
         }
         let candidates = ArrayList<ToolCatalogRegistration>()
+        let schemas = HostMountSchemas159(identity, tools)
         for (tool in tools) {
-            let toolData = identity.reserveTool159(tool, executorVersion)
-            let schema = match (decodeAgentValue(
-                toolData.inputSchemaJson,
-                maxBytes: JAVASCRIPT_EXTENSION_MAX_FRAME_BYTES
-            )) {
+            let toolData = schemas.reserve(tool, executorVersion)
+            let schema = match (schemas.schema(toolData)) {
                 case Result.Ok(value) =>
                     if (value.unifiedKind != ValueKind.Object) {
                         let _ = hostManager.unmount(identity.namespace)
@@ -222,6 +253,7 @@ private func hostMountCatalogIdentityFrame159(record: ProductPluginRecord,
                     ModelToolDefinition(toolName, toolData.description, schema),
                     if (dataOnly) { Capability(CapabilityKind.WorkspaceRead) } else if(primitiveSelected) { primitiveInvocation } else {
                         Capability(CapabilityKind.ExtensionInvoke, resource: if (documentRequested || primitiveSelected) { identity.namespace } else if (readViewRequested || delegationRequested) { toolName } else { "" }) },
+                    fundSchemaExport159: schemas.exportPayment(toolData),
                     sideEffecting: !dataOnly && !delegationRequested,
                     supervisedExecutionSafe: dataOnly || supervisedRead || supervisedTask,
                     planReviewSafe: dataOnly || supervisedRead,

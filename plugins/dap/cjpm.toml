@@ -4,6 +4,8 @@ name = "dap_plugin"
 version = "1.0.0"
 description = "Independent DAP Native Service on host-admitted channels"
 output-type = "executable"
+compile-option = "-O2"
+override-compile-option = "-O2"
 
 [dependencies]
 "process4cj" = { path = "../../libs/process4cj", output-type = "static" }

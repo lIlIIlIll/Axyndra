@@ -31,7 +31,7 @@ class PluginDapOwnedScopeCleanupTests {
         let f=OwnedDapProductFixture(approval:ApprovalMode.AlwaysAsk,multiple:true)
         let thread="dap-owned-pending-generation"
         try{
-            @Expect(!f.start(thread).isError)
+            @Expect(f.startSucceeded(thread))
             let host=f.actual.product.vnext.javascriptPlugins
             let original=host.instanceGeneration(productRegistryCopyText83(f.actual.record.descriptor.copyText(PluginDescriptorText.Namespace)))
             let session=f.actual.product.applicationSession(sessionId:Some(SessionId(thread)))
@@ -45,7 +45,7 @@ class PluginDapOwnedScopeCleanupTests {
             @Expect(f.actual.product.setPluginEnabled(productRegistryCopyText83(f.actual.record.descriptor.copyText(PluginDescriptorText.Namespace)),false).isOk())
             @Expect(f.actual.product.setPluginEnabled(productRegistryCopyText83(f.actual.record.descriptor.copyText(PluginDescriptorText.Namespace)),true).isOk())
             @Expect(host.instanceGeneration(productRegistryCopyText83(f.actual.record.descriptor.copyText(PluginDescriptorText.Namespace)))>original)
-            @Expect(!f.start(thread).isError)
+            @Expect(f.startSucceeded(thread))
             // The actual old Prepared and approval remain in the Application;
             // no Source or Root is recovered from the observed operation ID.
             let _=session.decide(pending.operationId.value,ApprovalDecision.Approve)
@@ -63,7 +63,7 @@ class PluginDapOwnedScopeCleanupTests {
             let f=OwnedDapProductFixture(approval:ApprovalMode.AlwaysAsk,multiple:true)
             let thread="dap-owned-pending-content-"+mode
             try{
-                @Expect(!f.start(thread).isError)
+                @Expect(f.startSucceeded(thread))
                 let session=f.actual.product.applicationSession(sessionId:Some(SessionId(thread)))
                 session.setThinking(ThinkingLevel.Off)
                 f.actual.product.fixtureProbe.getOrThrow().enqueueToolCallReply("frozen-content",f.name(),
@@ -102,7 +102,7 @@ class PluginDapOwnedScopeCleanupTests {
         for(mode in ["same-data","thread","epoch","permission"]){
             let f=OwnedDapProductFixture();let thread="dap-owned-caller-binding-"+mode
             try{
-                @Expect(!f.start(thread).isError);@Expect(!f.launch(thread,"actual-binding-source").isError)
+                @Expect(f.startSucceeded(thread));@Expect(!f.launch(thread,"actual-binding-source").isError)
                 var original:?AgentValue=None<AgentValue>
                 for(plan in f.childPlans("actual-binding-source")){
                     let arguments=plan.field("arguments").getOrThrow()
@@ -131,7 +131,7 @@ class PluginDapOwnedScopeCleanupTests {
         let thread="dap-owned-active-generation"
         try{
             lifecycleTestRequire(f.actual.product.observeManagedCleanupForFixture(probe))
-            @Expect(!f.start(thread).isError)
+            @Expect(f.startSucceeded(thread))
             let session=f.actual.product.applicationSession(sessionId:Some(SessionId(thread)))
             session.setThinking(ThinkingLevel.Off)
             f.actual.product.fixtureProbe.getOrThrow().enqueueToolCallReply("active-generation-launch",f.name(),
@@ -161,7 +161,7 @@ class PluginDapOwnedScopeCleanupTests {
             @Expect(!f.visible(thread))
             @Expect(f.actual.product.setPluginEnabled(productRegistryCopyText83(f.actual.record.descriptor.copyText(PluginDescriptorText.Namespace)),true).isOk())
             @Expect(host.instanceGeneration(productRegistryCopyText83(f.actual.record.descriptor.copyText(PluginDescriptorText.Namespace)))>original)
-            @Expect(!f.start(thread).isError)
+            @Expect(f.startSucceeded(thread))
             // ApplicationSession still owns the exact old child/control. The
             // newly installed tool with the same name cannot retarget that
             // Prepared, even after the actual endpoint is published again.
@@ -189,7 +189,7 @@ class PluginDapOwnedScopeCleanupTests {
         let entered=AtomicBool(false);let release=AtomicBool(false)
         try{
             lifecycleTestRequire(f.actual.product.observeManagedCleanupForFixture(probe))
-            @Expect(!f.start(thread).isError);@Expect(!f.launch(thread,"blocked-launch").isError)
+            @Expect(f.startSucceeded(thread));@Expect(!f.launch(thread,"blocked-launch").isError)
             let reversed=f.call(thread,"blocked-reverse",f.input("custom_request",fields:[ValueField("command",textValue("fixture/runInTerminal")),ValueField("arguments",objectValue([]))]))
             @Expect(!reversed.isError);@Expect(probe.count(),2)
             let original=probe.at(0)

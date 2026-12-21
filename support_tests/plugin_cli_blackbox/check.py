@@ -248,6 +248,20 @@ class Acceptance:
         require(code != 0 and "tool.not_found" in stdout + stderr, label + " remained callable")
         require(before == self.operation_ids() and self.origin.count() == requests, label + " executed unavailable tool")
 
+    def enable_restored(self, label, original, arguments, services_digest):
+        [restored] = self.plugin_records(label + "-record")
+        require(restored == dict(original, enabled=False),
+                label + " did not restore the exact previous identity disabled")
+        self.expect_unavailable(label + "-awaiting-enable", arguments)
+        services = self.settings / "plugins/services.json"
+        require(sha256(services) == services_digest, label + " changed the operator HTTP configuration")
+        code, stdout, stderr = self.command(label + "-enable", ["plugin", "enable", NAMESPACE, "--scope", "workspace"])
+        require(code == 0, "explicit enable of restored package failed: " + stderr + stdout)
+        [enabled] = self.plugin_records(label + "-enabled")
+        require(enabled == original and enabled["enabled"], "explicit enable changed the restored identity")
+        require(sha256(services) == services_digest, "explicit activation changed separate HTTP grants")
+        return restored, enabled
+
     def lifecycle(self, arguments, old_digest):
         self.origin.mode = "success"
         initial_requests = self.origin.count()
@@ -266,8 +280,7 @@ class Acceptance:
                 require(code == 0 and json.loads(stdout)["name"] == TOOL, "reenabled native tool missing: " + stderr)
         self.mark("disable makes tool unavailable; reenable restores its original contribution")
 
-        # A manifest-only version bump must fail real endpoint activation and
-        # restore the active previous generation, not masquerade as an upgrade.
+        # Failed activation rolls back the package, not its workspace grant.
         broken = self.fixture / "manifest-only-update"
         shutil.copytree(self.args.web_package, broken, symlinks=True)
         manifest = json.loads((broken / "axyndra.plugin.json").read_text())
@@ -276,12 +289,19 @@ class Acceptance:
         code, stdout, stderr = self.command("manifest-only-update-rejected",
             ["plugin", "update", NAMESPACE, str(broken), "--scope", "workspace"])
         require(code != 0, "manifest-only version change incorrectly activated an incompatible endpoint")
-        restored = self.plugin_records("after-failed-update")[0]
-        require(restored["version"] == original["version"] and restored["content_digest"] == old_digest and restored["enabled"],
-                "failed activation did not retain the old enabled package")
+        self.enable_restored("after-failed-update", original, arguments, services_digest)
+        require(self.origin.count() == initial_requests, "failed update or explicit enable performed HTTP")
         code, stdout, stderr = self.command("old-help-after-failed-update", ["plugin", "command", "plugin." + NAMESPACE + ".help"])
         require(code == 0 and "JSON INPUT" in stdout, "old native endpoint unusable after failed update: " + stderr)
-        self.mark("manifest-only incompatible upgrade rejects and retains the callable original endpoint")
+        before = self.operation_ids()
+        code, stdout, stderr = self.command("restored-real-search", ["tools", "invoke", TOOL, arguments], approval="trusted")
+        require(code == 0 and "real tools CLI gateway result" in json.loads(stdout)["content"],
+                "explicitly enabled original endpoint was not callable: " + stderr)
+        require(self.origin.count() == initial_requests + 1, "restored endpoint did not make exactly one HTTP request")
+        self.prove_http(before, "restored")
+        self.mark("failed activation restores the original disabled; explicit enable restores search",
+                  "restored-durable-proof.json")
+        initial_requests = self.origin.count()
 
         code, stdout, stderr = self.command("real-version-update",
             ["plugin", "update", NAMESPACE, str(self.args.updated_web_package), "--scope", "workspace"])
@@ -303,21 +323,7 @@ class Acceptance:
 
         code, stdout, stderr = self.command("rollback", ["plugin", "rollback", NAMESPACE, "--scope", "workspace"])
         require(code == 0, "rollback failed: " + stdout + stderr)
-        rolled_back = self.plugin_records("rolled-back-record")[0]
-        require(rolled_back["version"] == original["version"] and rolled_back["content_digest"] == old_digest and
-                rolled_back["enabled"] is False,
-                "rollback must restore exact prior identity without reviving its superseded workspace activation grant")
-        self.expect_unavailable("rollback-awaiting-enable", arguments)
-        require(sha256(self.settings / "plugins/services.json") == services_digest,
-                "rollback silently rewrote the operator HTTP configuration")
-        code, stdout, stderr = self.command("enable-rolled-back-generation",
-            ["plugin", "enable", NAMESPACE, "--scope", "workspace"])
-        require(code == 0, "explicit enable of rolled-back package failed: " + stderr + stdout)
-        reenabled = self.plugin_records("explicitly-enabled-rollback")[0]
-        require(reenabled["enabled"] and reenabled["content_digest"] == old_digest,
-                "explicit enable did not authorize the exact rolled-back identity")
-        require(sha256(self.settings / "plugins/services.json") == services_digest,
-                "explicit activation changed separate HTTP grants")
+        rolled_back, reenabled = self.enable_restored("rollback", original, arguments, services_digest)
         write_json(self.evidence / "rollback-activation.json", {
             "after_rollback": rolled_back, "after_explicit_enable": reenabled,
             "operator_http_configuration_sha256_before_and_after": services_digest,
@@ -405,7 +411,7 @@ class Acceptance:
                                          "AND kind='operation_execution_handoff'", (operation["id"],)).fetchone()[0] == 1,
                         "actual executor handoff absent or duplicated")
             run = dict(database.execute("SELECT id,state,epoch FROM runs WHERE id=?", (root["run_id"],)).fetchone())
-            if label in ("success", "rollback"):
+            if label in ("success", "restored", "rollback"):
                 require(root["outcome"] == "completed" and run["state"] == "completed", "successful root did not complete")
             write_json(self.evidence / (label + "-durable-proof.json"),
                        {"operations": rows, "admission": dict(admission), "authorization": proof, "run": run})
@@ -423,6 +429,18 @@ class Acceptance:
                     "retired command did not return explicit generic migration diagnostic")
             require(not self.settings.exists(), "retired command initialized product state")
         self.mark("retired search and q fail explicitly without state")
+        # Full installs Web on first use. Establish the same empty namespace
+        # as the standalone host through the operator command, not a lock edit.
+        manifest = self.args.app.parent.parent / "share/axyndra/distribution.json"
+        if manifest.is_file() and any(entry["namespace"] == NAMESPACE
+                                      for entry in json.loads(manifest.read_bytes())["plugins"]):
+            code, stdout, stderr = self.command("bundled-inspect", ["tools", "inspect", TOOL])
+            require(code == 0 and json.loads(stdout)["name"] == TOOL, "bundled Web unavailable: " + stderr)
+            [record] = self.plugin_records("bundled-record")
+            require(record["scope"] == "user" and record["enabled"], "unexpected bundled Web installation")
+            code, stdout, stderr = self.command("bundled-uninstall", ["plugin", "uninstall", NAMESPACE, "--scope", "user"])
+            require(code == 0 and not self.plugin_records("bundled-removed"), "bundled Web uninstall failed: " + stderr)
+            self.mark("bundled native tool is inspectable; user uninstall removes the active record")
         code, stdout, _ = self.command("uninstalled-list", ["tools", "list"])
         require(code == 0 and TOOL not in {item["name"] for item in json.loads(stdout)}, "uninstalled tool leaked")
         code, stdout, stderr = self.command("uninstalled-inspect", ["tools", "inspect", TOOL])
@@ -478,7 +496,8 @@ class Acceptance:
         route = "plugin." + NAMESPACE + ".help"
         require(any(row["route"] == route and row["description"] for row in routes), "native help route absent")
         code, stdout, stderr = self.command("contribution-help", ["plugin", "command", route, "--help"])
-        require(code == 0 and "JSON INPUT" in stdout and TOOL in stdout and "searxng" in stdout,
+        require(code == 0 and "JSON INPUT" in stdout and TOOL in stdout and "searxng" in stdout
+                and all(key + ":" in stdout for key in ("query", "provider", "recency", "limit")),
                 "real native help contribution did not render through command observer: " + stderr)
         code, stdout, stderr = self.command("contribution-search-denied", ["plugin", "command", route, "search query"])
         require(code != 0 and "web_search.command_invalid" in stdout + stderr and self.origin.count() == 0,
@@ -493,6 +512,11 @@ class Acceptance:
                 descriptor["parameters"]["additionalProperties"] is False, "native schema validation changed")
         self.mark("inspect exposes the real seven-field native schema")
         arguments = json.dumps({"query": "tools CLI actual gateway proof", "provider": "searxng"})
+        for bad in ({}, {"query": "query", "provider": "definitely-invalid"}):
+            code, stdout, stderr = self.command("invalid-search-input", ["tools", "invoke", TOOL, json.dumps(bad)])
+            require(code == 1 and "tool.invalid_arguments" in stdout + stderr,
+                    "missing query or invalid provider did not fail schema validation: " + stdout + stderr)
+            require(self.origin.count() == 0, "invalid search input performed HTTP")
         before = self.operation_ids()
         invalid_arguments = ["{", "[]", "null", '[' * 40 + '0' + ']' * 40,
                              json.dumps({"query": "x" * 66000})]

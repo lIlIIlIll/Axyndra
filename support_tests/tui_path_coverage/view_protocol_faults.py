@@ -53,8 +53,14 @@ if not args.worker:
                args.repo / 'support_tests/view_form_fixture/axyndra.plugin.json',
                args.repo / 'support_tests/tui_path_coverage/check.py', Path(custody.__file__),
                args.repo / 'libs/process4cj/native/libprocess4cj_native.so']
+    package = args.candidate.parent.parent
+    if (package / 'package-provenance.json').exists():
+        guarded.extend([package / 'package-provenance.json', package / 'lib/libprocess4cj_native.so',
+                        package / 'bin/sandbox-net-bridge'])
     def identities():
-        return {path.relative_to(args.repo).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest() for path in guarded}
+        return {(path.relative_to(args.repo).as_posix() if path.is_relative_to(args.repo)
+                 else 'package/' + path.relative_to(package).as_posix()): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in guarded}
     before = identities()
     binary_before = hashlib.sha256(args.candidate.read_bytes()).hexdigest()
     started = time.monotonic()
@@ -106,7 +112,7 @@ environment['XDG_RUNTIME_DIR'] = str(runtime)
 for name in ('AXYNDRA_SDK_ROOT', 'AXYNDRA_REQUIRE_EXACT_TOOLCHAIN', 'AXYNDRA_SDK_CHECK_CACHE_DIR'):
     if name in os.environ:
         environment[name] = os.environ[name]
-prefix = [str(args.repo / 'scripts/pinned_cangjie'), str(args.candidate), '--cwd', '.']
+prefix = harness.view_command(args.candidate, environment)
 record = {'scope': 'Actual authenticated private owner TUI socket and typed logical View-action carrier; no internal Product mock or test-only dispatch.',
           'scenario': scenario, 'binary_sha256': hashlib.sha256(args.candidate.read_bytes()).hexdigest(), 'checks': {}}
 process = None

@@ -38,8 +38,11 @@ class HostManagedChannelActualEffectOwner <: AcknowledgedOperationTerminalDataOw
     private var closed=false
     private var borrowed=false
     private var typedAcknowledgementStarted=false
-    init(context:ToolInvocationContext,parent:PreparedToolInvocation,child:PreparedToolInvocation){
-        let paid=reserveNativeDocumentPayload(1)
+    init(context:ToolInvocationContext,parent:PreparedToolInvocation,child:PreparedToolInvocation,
+        sessionPayment:LogicalJsonOwnerReservation){
+        // The session has at most one retained effect. Its own share survives
+        // a session close until the real consumer returns the typed ACK.
+        let paid=sessionPayment.derivePaidDataPhase328(1)
         try{
             let measure=HostManagedGrantRetainedMeasure();measure.add(child.call.arguments);measure.add(child.operationPlan.canonicalArguments)
             match(child.approval){case Some(value)=>measure.add(value.preview);case None=>()}
@@ -49,6 +52,11 @@ class HostManagedChannelActualEffectOwner <: AcknowledgedOperationTerminalDataOw
             catch(error:Exception){paid.close();throw error}
         this.context=Some(retained[0]);ownsRetainedContext159=retained[1];this.parent=Some(parent);this.child=Some(child);payment=paid
         let slot=HostManagedChannelActualEffectLeaseSlot();lease=ToolResultPayloadLease({=>slot.close()});slot.owner=Some(this)
+    }
+    // Decoding and writing the frozen bytes is one synchronous phase of
+    // this effect. Add its peak to the live ACK reservation, never replace it.
+    func writePhase(): LogicalJsonOwnerReservation {
+        payment.derivePaidDataPhase328(1)
     }
     func capture(value:AgentValue):Unit{
         lock.lock();try{

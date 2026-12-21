@@ -29,6 +29,110 @@ func logicalPayloadTestHeader(kind: String, size: Int64, digest: String): AgentV
 @Test
 class LogicalJsonPayloadTests {
     @TestCase
+    func residentFrameRequiresSameBankAndBothTransferSlots(): Unit {
+        let bank = LogicalJsonOwnerBudget(maximumCharged: 16777216, maximumTransfers: 3)
+        let root = bank.acquire(1)
+        let worker = LogicalJsonProcessBudget(bank)
+        let other = LogicalJsonProcessBudget(bank)
+        let foreignLease = LogicalJsonOwnerBudget().acquire(1)
+        let refused = { process: LogicalJsonProcessBudget, source: LogicalJsonOwnerReservation, bytes: Int64 =>
+            try { process.withResidentFrame<Bool>(source, bytes, { _ => false }) }
+            catch (_: LogicalJsonPayloadError) { true }
+        }
+        try {
+            @Expect(refused(worker, foreignLease, 1))
+            @Expect(refused(worker, root, 2097153))
+            @Expect(logicalPayloadUsageEqual(bank.usage(), (1, 16777216)))
+            let first = root.deriveRetainedLease()
+            let second = root.deriveRetainedLease()
+            try {
+                worker.withResidentFrame<Unit>(first, 1048576, { _ =>
+                    @Expect(refused(other, second, 1048576))
+                    worker.withResidentFrame<Unit>(second, 1, { _ =>
+                        @Expect(logicalPayloadUsageEqual(bank.usage(), (3, 16777216)))
+                        @Expect(refused(worker, root, 1))
+                        @Expect(refused(other, root, 1))
+                    })
+                })
+            } finally { first.close(); second.close() }
+            @Expect(logicalPayloadUsageEqual(bank.usage(), (1, 16777216)))
+        } finally { root.close(); foreignLease.close() }
+        @Expect(logicalPayloadUsageEqual(bank.usage(), (0, 0)))
+    }
+    @TestCase
+    func residentDuplexHoldsAggregateSlotsUntilBothConsumersReturn(): Unit {
+        for (reverse in [false, true]) {
+            let bank = LogicalJsonOwnerBudget(maximumCharged: 16777216, maximumTransfers: 3)
+            let root = bank.acquire(1)
+            let worker = LogicalJsonProcessBudget(bank)
+            var refused = false
+            try { let _ = worker.acquireResidentDuplex(root, 1048576, 1048576) }
+            catch (_: LogicalJsonPayloadError) { refused = true }
+            @Expect(refused && logicalPayloadUsageEqual(bank.usage(), (1, 16777216)))
+            let pair = worker.acquireResidentDuplex(root, 1, 1)
+            let first = if (reverse) { pair[1] } else { pair[0] }
+            let last = if (reverse) { pair[0] } else { pair[1] }
+            first.ensureDecoded(1048576, 0)
+            var overflow = false
+            try { last.ensureDecoded(1048576, 0) } catch (_: LogicalJsonPayloadError) { overflow = true }
+            @Expect(overflow)
+            first.close(); first.close(); root.close()
+            @Expect(logicalPayloadUsageEqual(bank.usage(), (3, 16777216)))
+            last.close()
+            @Expect(logicalPayloadUsageEqual(bank.usage(), (0, 0)))
+        }
+    }
+
+    @TestCase
+    func duplexKeepsBothSlotsAndFullSumUntilLastClose(): Unit {
+        for (reverse in [false, true]) {
+            let bank = LogicalJsonOwnerBudget(maximumCharged: 20971520, maximumTransfers: 2)
+            let worker = LogicalJsonProcessBudget(bank)
+            let other = LogicalJsonProcessBudget(bank)
+            let pair = worker.acquireDuplex(1, 1)
+            @Expect(logicalPayloadUsageEqual(bank.usage(), (2, 16777216)))
+            for (process in [worker, other]) {
+                var refused = false
+                try { process.acquire(1).close() } catch (_: LogicalJsonPayloadError) { refused = true }
+                @Expect(refused)
+            }
+            pair[0].ensureDecoded(1310720, 0)
+            pair[1].ensureDecoded(1048576, 0)
+            let held = bank.usage()
+            @Expect(held[1], 18876416)
+            var overflow = false
+            try { pair[1].ensureDecoded(1310720, 0) } catch (_: LogicalJsonPayloadError) { overflow = true }
+            @Expect(overflow)
+            let first = if (reverse) { pair[1] } else { pair[0] }
+            let last = if (reverse) { pair[0] } else { pair[1] }
+            first.close(); first.close()
+            @Expect(logicalPayloadUsageEqual(bank.usage(), held))
+            last.close()
+            @Expect(logicalPayloadUsageEqual(bank.usage(), (0, 0)))
+            worker.acquire(1).close()
+        }
+    }
+
+    @TestCase
+    func duplexRefusalPublishesNeitherTransfer(): Unit {
+        let bank = LogicalJsonOwnerBudget(maximumCharged: 16777216, maximumTransfers: 2)
+        let worker = LogicalJsonProcessBudget(bank)
+        for (reply in [0, 16777217, 1048576]) {
+            var refused = false
+            try { let _ = worker.acquireDuplex(1048576, reply) }
+            catch (_: LogicalJsonPayloadError) { refused = true }
+            @Expect(refused && logicalPayloadUsageEqual(bank.usage(), (0, 0)))
+        }
+        let single = LogicalJsonProcessBudget(bank).acquire(1)
+        var limited = false
+        try { let _ = worker.acquireDuplex(1, 1) } catch (_: LogicalJsonPayloadError) { limited = true }
+        @Expect(limited && logicalPayloadUsageEqual(bank.usage(), (1, 16777216)))
+        single.close()
+        let pair = worker.acquireDuplex(1, 1)
+        pair[0].close(); pair[1].close()
+        @Expect(logicalPayloadUsageEqual(bank.usage(), (0, 0)))
+    }
+    @TestCase
     func realChunkCodecRoundTripKeepsChargeUntilConsumerCloses(): Unit {
         let pool = LogicalJsonOwnerBudget(); let worker = LogicalJsonProcessBudget(pool)
         let source = objectValue([ValueField("text", textValue(String.fromUtf8(Array<Byte>(1048576, repeat: b'x')) + "雪"))]).stringify()

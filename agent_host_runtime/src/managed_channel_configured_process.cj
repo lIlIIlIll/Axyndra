@@ -43,12 +43,18 @@ func hostManagedConfiguredLeasePlan(base:HostPluginLifecycleLaunchGrant,
     let original=base.launchPlan;let actual=selected.launchPlan
     let fields=ArrayList<ValueField>()
     for(field in actual.fields where !["lifetime_ms","max_input_bytes","max_output_bytes","max_instances","startup"].contains(field.name)){fields.add(field)}
-    for(key in ["lifetime_ms","max_input_bytes","max_output_bytes","max_instances"]){
-        fields.add(ValueField(key,integerValue(min(hostLifecycleInt(original,key,1),hostLifecycleInt(actual,key,1)))))}
+    for ((key, maximum) in [("lifetime_ms", 3600000), ("max_input_bytes", HOST_PLUGIN_LIFECYCLE_IO_BYTES),
+        ("max_output_bytes", HOST_PLUGIN_LIFECYCLE_TRANSPORT_OUTPUT_BYTES), ("max_instances", 32)]) {
+        fields.add(ValueField(key, integerValue(min(hostLifecycleInt(original, key, maximum),
+            hostLifecycleInt(actual, key, maximum)))))
+    }
     let left=original.field("startup").getOrThrow();let right=actual.field("startup").getOrThrow()
     let startup=ArrayList<ValueField>()
-    for(key in ["timeout_ms","max_input_bytes","max_output_bytes","max_writes"]){
-        startup.add(ValueField(key,integerValue(min(hostLifecycleInt(left,key,1),hostLifecycleInt(right,key,1)))))}
+    for ((key, maximum) in [("timeout_ms", 60000), ("max_input_bytes", HOST_PLUGIN_LIFECYCLE_IO_BYTES),
+        ("max_output_bytes", HOST_PLUGIN_LIFECYCLE_IO_BYTES), ("max_writes", 256)]) {
+        startup.add(ValueField(key, integerValue(min(hostLifecycleInt(left, key, maximum),
+            hostLifecycleInt(right, key, maximum)))))
+    }
     fields.add(ValueField("startup",objectValue(startup.toArray())))
     objectValue(fields.toArray())
 }

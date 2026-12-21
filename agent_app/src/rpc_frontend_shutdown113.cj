@@ -211,6 +211,15 @@ class RpcFrontendShutdown113 {
                 if (startupReturned.load() && dataClear && workersClear &&
                     session.getOrThrow().queuedCount() == 0 &&
                     (observerPayment180.isNone() || actual.retireFrontendSubscriptions180())) {
+                    // The broker outlives this RPC connection. An EOF with
+                    // an unexecuted review can leave its session service live
+                    // even after every worker returned. Stop only this Thread.
+                    if (observerPayment180.isSome()) {
+                        match (session.getOrThrow().closePluginServices()) {
+                            case Result.Err(error) => captureFailure113(task, error); return
+                            case Result.Ok(_) => ()
+                        }
+                    }
                     cleanupReady.store(true); return
                 }
                 sleep(Duration.millisecond * 10)

@@ -13,14 +13,29 @@ class HostRegistryMountData159Tests {
     func frozenRuntimeCopiesStayChargedUntilTheHostRetires(): Unit {
         let root = reserveNativeControlMetadata(65536)
         try {
+            // The first derivation adds the root's own ledger header. Compare
+            // the same single-owner ledger before and after dispatch.
+            root.deriveRetainedLease().close()
             let baseline = root.retainedCustodyUsage113()[0]
             let data = hostRetainRegistryMountData159(root.deriveRetainedLease())
             let mount = root.retainedCustodyUsage113()[0]
-            data.reserveCopiedRuntimeBytes(4096)
-            data.reserveCopiedRuntimeBytes(16384)
-            data.returnedLaunch159()
-            @Expect(root.retainedCustodyUsage113()[0], mount + 2 * (4096 + 16384))
-            data.retiredDispatch159()
+            let before = nativeControlMetadataUsage113()
+            try {
+                data.reserveCopiedRuntimeBytes(4096)
+                @Expect(nativeControlMetadataUsage113()[1], before[1] + 16777216)
+                data.reserveCopiedRuntimeBytes(9437184)
+                let charged = before[1] + 2 * (4096 + 9437184)
+                @Expect(nativeControlMetadataUsage113()[1], charged)
+                var refused = false
+                try { data.reserveCopiedRuntimeBytes(83886080) }
+                catch (_: LogicalJsonPayloadError) { refused = true }
+                @Expect(refused)
+                data.returnedLaunch159()
+                @Expect(nativeControlMetadataUsage113()[1], charged)
+                @Expect(root.retainedCustodyUsage113()[0], mount)
+            } finally { data.returnedLaunch159(); data.retiredDispatch159() }
+            @Expect(nativeControlMetadataUsage113()[1], before[1])
+            @Expect(nativeControlMetadataUsage113()[0], before[0])
             @Expect(root.retainedCustodyUsage113()[0], baseline)
         } finally { root.close() }
     }

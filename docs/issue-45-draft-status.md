@@ -5929,7 +5929,7 @@ All 11 `PluginDapOwnedHostedTests` cases ran in separate processes on the same s
 | Probe | Logical reservations | Limit (bytes) | Charged (bytes) | Free (bytes) | Shortfall (bytes) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Before the host budget change | 8 of 32 | 150,994,944 | 135,562,656 | 15,432,288 | 1,344,928 |
-| With the transport change | 9 of 32 | 167,772,160 | 152,526,552 | 15,245,608 | 1,531,608 |
+| With the 160 MiB host budget | 9 of 32 | 167,772,160 | 152,526,552 | 15,245,608 | 1,531,608 |
 
 The second refusal hit the byte limit, not the transfer count. Nine minimum charges total 150,994,944 bytes. The remaining 1,531,608 charged bytes are not attributed to individual owners. Fixed buffers also count toward the byte limit. E758 observed **two** reservations on the import path, not nine. Neither snapshot identifies a leak, an oversized owner or the maximum demand. The shared Store error code alone does not identify the failing transaction.
 
@@ -5950,3 +5950,702 @@ The two retirement tests in `d51a68e1` passed. They check the charge returned by
 | After the host budget change, before the transport change | 286 | 257 | 0 | 10 | 19 |
 
 The same 29 case names failed on both sides. Four moved from `LivePolicyCanonicalFixture.latest()` throwing `plugin.document_journal_stream_unverified` to failed `prepareChild` assertions: `ActualCommittedChildApprovalAdmissionAndHandoffRemainDistinct`, `ActualReadFenceChangeRejectsBothFirstPrepareAndPendingResume`, `TriggeredForeignJournalChangeRollsBackWholeKnownRejection` and `UserRejectsUntouchedChildWithActualReservedReceiptAndSameFence`. The catch in `plugin_document_latest_journal_read.cj` covers the entire materialization. No original exception or simultaneous pool measurement established why those four failed earlier.
+
+### E2507 — Local functional checkpoints, not release acceptance
+
+These are separate builds on the local daily SDK `1.3.0-alpha.20261202001009`. The hashes identify the executable under test, not the current PR head. The 54-row inventory has **not** passed on one final package set.
+
+| Path | Evidence and scope | Status |
+| --- | --- | --- |
+| Coding `13b83c759af0…` | `frontend_regressions` ACP, CLI and TUI, both T007 variants, local provider profiles and non-GC entry checks passed. The installed View lifecycle passed 29 checks and its fault matrix passed 22 cases. The non-GC Web test passed 16 checks on this Coding host with separate Web packages, not the required Full distribution. | Partial |
+| RPC and ACP, development host `65b3f518944e…` with packaged dependencies | `support_tests/frontend_regressions/check.py` passed `rpc` and `acp`, with no watcher intervention. The three pre-write RPC cases used fresh installed Shell services. Pending withdrawal and EOF committed cancellation; early abort did not write. After the actual channel write committed, the command ran once, the parent remained `recovery_required/unknown` with `extension.cancelled`, and exit 1 reported `command.cleanup_not_acknowledged`. This is not a successful command or a terminal ACK. | Focused pass |
+| Broker | `c09ad8d8c7f8…` rejected another Thread's restart before stopping the live process. The next `ps` verified the original PID and start identity. Stop and crash recovery passed; the long-operation case still attempted restart from another Thread. With workspace binding on `774d1b24ca1a…`, ACP resumed the original CLI Thread and five independent `ps` calls succeeded. SQL recorded a rejected restart (`policy.query_limit`), not a completed effect, despite the local model's completion text. | Failed |
+| External provider | The local protocol fixtures cannot establish a successful external response. No further model requests were authorized. | Blocked |
+
+### E2508 — Nested managed-channel approval
+
+The original DAP launch used automatic approval despite expecting a user decision. With explicit reviews, `saveContinuation` refused to replace an executing parent that had no terminal result. The managed child now carries both operation debts and binds the parent's sealed continuation fact. A known child receipt restores that fact in the same transaction. Only the parent's own canonical result can settle the parent. A stored snapshot never reconstructs live execution custody.
+
+`PluginDapOwnedHostedTests` passed four isolated cases on the local daily build, including after the read-only guard change: late approval after revocation, Product close and reopen without reconstructing a waiting adapter, exact child rejection after a fresh SQLite read, and parent refusal followed by independent child refusal. Each invocation selected one test from 1,115. These are not a complete Product run. Eight selected `agent_store` managed-channel tests passed on the earlier shared-proof implementation.
+
+The uninstrumented direct contract `0808b9e1fe68…` still failed with `managed_channel.native_phase_unknown`. A separate timed run observed `dap_plugin.prepared_changed` 10.425 seconds after `channel_begin`, beyond the original 10-second command window. The retained database showed completed adapter spawn and one write, each followed by restoration of the original parent digest. The parent was still executing. The cancellation/next-epoch case failed at `model.committed_tool_call_missing`; the partial-write case stopped during launch. Neither proves no replay after an unknown effect.
+
+On Server daily `1.3.0-alpha.20261126001016`, source archive `30bab7324717…` built the three independent packages and the direct contract `57d925ec1528…` under the verified per-run sandbox overlay. The contract failed at DAP import with `plugin.registry_metadata_capacity`. Neither this run nor the local failure reached the Hub assertions. GC and performance remain outside this functional checkpoint.
+
+`lostAdapterResponseCannotReplayAnApprovedWrite` passed separately on the local daily SDK (one selected, 1,115 filtered out). The adapter recorded one complete `initialize` request and withheld the response. The write had one completed receipt, but the parent required recovery. Retrying both approval IDs left the operation ledger unchanged, with no second `initialize`, no `launch` and no known terminal witness. This covers a lost response after a complete write, not a partial write.
+
+### E2509 — Broker restart and log observations (partial)
+
+Local daily SDK, development host `07ee24c4a8c8…` with Coding dependencies.
+These are separate runs of `support_tests/process_broker_blackbox/check.py`
+cases, not a release package verdict.
+
+| Check | Result |
+| --- | --- |
+| Five independent `ps` reads, then `manual-generation` | Passed in isolation. ACP resumed the original CLI Thread, approved the exact restart once, and returned a new ready process. The old PID/start pair disappeared. The ACP output matched the completed parent receipt and the child also completed. Both generations remained in the logs. |
+| `long-operation` | Passed in isolation. Readiness, wait, follow and inherited restart readiness each met their minimum duration. The 30-second restart bound runs from approval to the matching tool output. The approval prompt and subsequent model turn have separate 20-second frame bounds. Both paths require `end_turn`, session close and exit zero. |
+| `run_bounded_log` | Passed in isolation. A full window previously exceeded a single frame after the child had committed. With the exact observation profile negotiated, the cursor reset and Workflow returned `TAIL`. No change to physical frame size, the shared bank, or write authority. |
+| Other isolated controls | Persistent PTY and the persistence warning/retry passed. The watcher reported no intervention or remaining processes for the five passing cases. |
+| Full Broker gate | Failed waiting for the ACP permission frame after five reads. No restart credit for that run. Separate concurrency and backoff checks failed at `owner.peer_disconnected` and `child.outcome_unknown` respectively. Later gates did not run in the full chain. |
+
+An earlier attempt to retire the idle SQL registry exposed a second refusal:
+the controller could not reacquire a 16 MiB floor while checking the original
+Source. Broker SQL metadata now derives from the actual prepaid Broker Root.
+The Store keeps escaped failure cells paid. The isolated SQL refusal and two
+producer controls passed before the transport change. The earlier combined
+Product process group failed three of four cases. Isolated runs also exposed
+missing `payloadLease` assertions and `tool.invalid_arguments`; these were
+not removed or counted as passing.
+
+Public Product test `staleReadinessWaiterCannotAdoptReplacementGeneration`
+passed on `027dedc8cded…`. The same Thread refused a second concurrent Run
+with `runtime.run_already_active`. The original process continued until the
+fixture released it, then exited unsuccessfully. The original waiter reported
+`readyTimedOut`; the automatic replacement acquired the exclusive lock and
+reported ready. This replaces the incompatible cross-Thread restart premise,
+not the separate manual ACP restart or cross-Thread denial checks. Four Host
+observation-selection tests and four primitive configuration tests passed.
+The 54-row package verdict remains open.
+
+### E2510 — Backoff cancellation and repeated log windows
+
+The original CLI stop froze generation 1 with PID zero. Generation 2 started
+82 ms before the child authorization audit. The stale target cannot authorize
+stopping the replacement. The agreed split keeps the CLI automatic restart,
+live PID and persistent record checks, and exercises stop during backoff in
+a public Product session. A stop now wakes the waiting controller. The
+replacement still requires actual producer return.
+
+On local daily, Product test binary `34902ff940fc…` passed both
+`stoppingDuringBackoffCannotReplaceNewProcess` and
+`staleReadinessWaiterCannotAdoptReplacementGeneration` in separate processes.
+The former stopped the restarting process, started a new process with the
+same name, and checked the new identity and the single old launch after
+2.2 seconds. These are two selected cases, not a full Product pass.
+
+Development host `ba4ec25bd358…` passed five isolated Broker cases with the
+Coding dependencies: lifecycle and crash recovery including cross-Thread
+denial, five-read manual restart, long operations, automatic restart with
+persistent readiness, and bounded logs. A partial cursor of 1,114,112 was
+not the end of the stream. The log case now requires the exact final cursor
+1,126,404, reset and `TAIL` twice. Snapshot storage and UTF-8 suffix data
+remain separately paid. All five process watchers reported clean return and
+reaping.
+
+The earlier combined run `c6bb17e46259…` reached `run_persistence_ordering`
+and failed with `owner.peer_disconnected`. The complete chain has not passed
+on the latest host. No release, external provider or DAP credit follows.
+
+### E2511 — Coding Broker, RPC, ACP and View checkpoint
+
+Coding `3a9bc3303e0a…` (nine verified plugins) passed the complete Broker
+black box with checker `3ffc5d5516e6…`. The permission check keeps a real
+RPC client attached while inspecting the live socket. A probe alone may
+return just before idle shutdown. The persistence test still starts 36
+processes from 16 clients with a 30-second limit per start. The same package
+passed frontend RPC, frontend ACP, 29 View lifecycle checks and 22 protocol
+fault scenarios. All five watchers reported exit zero, no timeout, no forced
+cleanup and no surviving, unreaped or unknown processes.
+
+This package predates the managed-channel settlement changes. These receipts
+do not establish the 54-row verdict for a later build.
+
+### E2512 — Managed-channel settlement and reverse launch
+
+The standalone direct runtime contract now uses the host workspace's `-O2`
+settings. The launch deadline remains ten seconds. During child settlement,
+the source and prepared tuple reads check cancellation, deadline and live
+ownership throughout. Full validation brackets those reads and still guards
+receipt writes and commit. The synchronous write buffer adds its peak to
+the actual effect owner. The fixed-FD comparison and canonical history
+comparison each charge their temporary reads to their own live reservation.
+
+On local daily, `0b47a4590e86…` committed the launch parent, two spawns and
+five writes, including the reverse request. The adapter verified the live
+debuggee PID and environment. The output turn failed separately. An isolated
+Hub diagnostic `d476e8f3b412…` passed workspace writes, blocked host writes,
+split-secret redaction, stored source binding and shutdown. It did not run
+the complete sequence.
+
+### E2513 — Local direct sandbox sequence
+
+The local daily build of `support_tests/direct_runtime_sandbox_contract`
+(`adbd4354c3b4…`, `cjpm build -i -j 6`) passed the complete sequence in
+14.94 seconds. The watcher recorded exit zero, no forced cleanup and no
+unknown, surviving or unreaped process. The LSP fixture and regular hover,
+DAP launch, output and termination, and Workflow Hub ran in order. Each
+DAP turn checked its own canonical result against the approved operation.
+The close audit stores a raw lease ID, not a serialized value. The history
+reader now frames those exact bytes and verifies the unique close marker
+against the completed child. No persisted key changed.
+
+The earlier output commit tried to grow a 166,938,960-byte charge by
+2,808,820 bytes. Plain managed results now pay fixed construction space
+separately from the encoded text and repeated IDs. Each installed endpoint
+owns a separate output ledger. Its decoded results and canonical aliases
+keep independent shares until their actual consumers return. The shared
+bank remains 160 MiB. Diagnostic runs measured 131,186,760 bytes before Hub
+start with separate floors and 98,984,548 with the shared output ledger.
+The first Hub logs request still failed until the direct Store retired its
+successful SQL registry after all helpers returned. Pending or escaped
+failures still retain the registry.
+
+Focused daily `cjpm test` runs passed ten Product cases (`9ca9e425d104…`:
+five DAP approval and recovery cases and five real process cases) and eight
+managed Store cases (`351fbf07fd0d…`). Other cases were filtered out.
+The local contract used a scripted model with real installed plugins and
+processes. It does not establish an external provider response.
+
+### E2514 — Unsealed launch files and independent process grants
+
+On Server daily with the E2506 overlay, a pinned service dropped its worker
+after process cleanup without collecting the dispatch fence. The endpoint
+now joins the actual dispatch cleanup before releasing the worker. A separate
+reservation in the same bank covers both unsealed runtime copies throughout
+launch and dispatch. A diagnostic observed 52,666,048 bytes returned per
+LSP launch and 53,141,120 for the DAP bootstrap. Three mount tests passed,
+including refusal and both retirement orders. The copy test now compares the
+same shared ledger before and after launch: the first derivation adds the
+root's own 1,024-byte header.
+
+The next Server refusal was a 16,777,216-byte SQL reservation with
+155,634,616 already charged. Synchronous child checks now use the installed
+plan's payment, acquired before entering SQLite. The adapter and its
+auxiliary process have separate grants and independently retired shares of
+one process ledger. Neither can authorize the other. The operator's
+instance ceiling is still checked before admission.
+
+Local daily `f143dc482fc5…` passed the complete direct contract. Server
+`cb30c882239e…` committed two spawns and three writes. The adapter received
+the reverse reply, but the parent stayed executing. A separate diagnostic
+measured 10,421 ms from dispatching `channel_begin` to dispatching effect 5;
+the plugin returned `dap_plugin.prepared_changed`. This interval includes
+transport, not just the plugin clock. The original ten-second deadline
+remains. Server did not reach Hub. Neither run proves a final package verdict.
+
+### E2515 — Reviewed reverse spawn and operator quota refusal
+
+Two Product cases now submit real fixture-model turns and approve each
+distinct operation. A write carries an ID, not a spawn role; the test
+checks the role and absent `configured_process` on the spawn and counts
+the reverse reply by its write ID. The operator ceiling reader previously
+used 1 as the maximum for every field. It now validates each field against
+the lifecycle schema and still applies the smaller of the two ceilings.
+
+Before settlement was fixed, the selected one-instance limit prevented a
+second process but left two operations open and no unknown receipt. Only a
+quota refusal before launch, with the exact grant's cleanup acknowledged,
+now records the auxiliary as `failed` with `started=false`. The earlier
+write leaves the parent `unknown` and in need of reconciliation. Retrying
+both approval IDs leaves the ledger unchanged and sends no second request.
+
+Local daily workspace `cjpm test -i -m agent_product` with individual filters
+passed both cases and five approval, restart, revocation and no-replay
+controls (ELF `d685180908ee…`). Package-only runs outside the workspace
+had failed during launch and are not passing evidence. Store `df3935ccba03…`
+passed eight managed-channel and ten known-history cases. These are
+targeted results, not complete package suites.
+
+The final local direct contract `c33af9ffcada…` passed in 13.16 seconds
+including LSP, the DAP reverse launch, output, termination and Hub. The
+watcher reported exit zero without timeout, forced cleanup, unknown or
+remaining processes. The ten-second launch limit and five-second Product
+launch cases are unchanged. The Server result in E2514 predates these
+changes. Final Server and single-package release acceptance remain open.
+
+### E2516 — Final-source Server run and unified functional verdict: not accepted
+
+Server daily `1.3.0-alpha.20261126001016` rebuilt the direct contract
+(`8fa476495330…`) under the verified E2506 overlay. The adapter received
+the reverse reply. SQLite recorded two completed spawns and three completed
+writes, but the DAP parent remained executing. The run exited 1 without a
+watcher timeout or surviving processes. It did not reach Hub. This run did
+not measure the plugin clock; E2514's interval is not a measurement of it.
+
+Local daily source manifest `d9a8e0482e29…` produced Coding and Full
+(`bd689a7a9af0…`, nine and seventeen plugins) and Minimal (`f79993bb2c25…`,
+no plugins). The 54-row verdict `d2fef3d62581…` records 41 passes, 12
+failures and one unauthorized external run, not attempted. The 53 local
+rows have receipt hashes. The three profiles retain separate provenance.
+The non-GC projections exclude only the previously deferred blocks.
+
+- Full PTY passed all ten cases. Coding passed five golden scenarios after
+  supplying the hidden `.git/` directory required by path completion. The
+  initial source export lacked that directory. The complete Broker gate
+  passed with the shared local provider helper and clean process custody.
+- The separate retention checker was missing from the export. Its restored
+  version uses the current Workflow wire name and requires a real approval,
+  a process-held lock and a durable reservation before cancellation. R0
+  passed. N1 recorded revocation but both receipts were unknown
+  (`hub.process_canonical_store_failed`); R1–R4 did not run in this attempt.
+  The archived diagnostic does not count. The test-only inputs are hashed
+  separately from the immutable build inputs.
+- Full published Web on first use. The operator uninstalled it successfully,
+  but the next list returned the same enabled User digest. The workspace
+  lifecycle assertions therefore did not run.
+- Both local profile runs exceeded five seconds. ACP timed out on prompt 5.
+  View lifecycle exceeded its case bound; 18 of 22 View fault cases passed.
+  Four timed out importing the fixture before the fault was exercised.
+  The local provider driver built, but its black box failed before proving
+  a Responses turn. Its settings lacked a plugin services grant.
+- Full DAP and LSP timed out in the three-MiB wire cases. MCP lost the peer
+  and observed 13 of 26 expected events. MCP Server returned
+  `mcp_server.payload_expired`. None is classified as a GC failure here.
+- No new external model call was authorized. The earlier
+  `http.exchange_outcome_unknown` belongs to a different binary. Neither
+  local HTTP nor that historical failure proves a current Provider response.
+
+### E2517 — Operator uninstall preserved; unified verdict still not accepted
+
+Default installation now respects a removed namespace in the loaded User
+or Workspace history. It does not publish history as an installation.
+Explicit import and enable remain available. No stored format changed.
+An older host can install the default again on startup.
+
+Local daily source manifest `d2d4a5948ba3…` built Coding and Full host
+`0831ca9b852a…` and Minimal `b4efabb78229…`. All 14 selected
+`DistributionExistingNativeRecordTests` passed in separate processes on
+Product test executable `d4340fc3eed9…`. The combined run did not pass:
+one enable assertion failed, two cases exhausted capacity, and one ran
+without its relative profile. The isolated runs supplied that profile.
+The new cases reopen after removal, explicitly import into the original
+scope, enable and invoke the native tool.
+
+Full passed 17 non-GC Web checks. The CLI uninstalled the bundled User
+record, verified absence, imported at Workspace scope and exercised real
+loopback HTTP, update, rollback, explicit reenable and final uninstall.
+The separately compiled 1.0.1 package passed 30 protocol tests. Four
+durable proofs cover success, HTTP error, restoration and rollback.
+
+Verdict `55d0aea0ee1a…`: **44 of 54 passed**, nine failed, one not run.
+All 53 local receipts matched their hashes. Full passed 21 of 22, Coding
+20 of 28, Minimal three of three. The separate driver failed. The
+unauthorized external Provider row remains unrun.
+
+- Full DAP failed the three-MiB evaluate case. The separate Server daily
+  contract `ab411c06090c…` recorded two completed spawns and three completed
+  writes, then `managed_channel.native_phase_unknown`. The parent remained
+  executing. The watcher confirmed cleanup, not settlement. Hub did not run.
+- Coding failed both local provider profile checks, ACP prompt 5, frontend
+  TUI, View lifecycle and the View fault matrix (10 of 22 passed).
+  The full Broker gate passed. In the distinct retention gate R0, N1 and
+  R1 passed, but R2 start exhausted capacity. R3 and R4 did not run there.
+  A separate R4 diagnostic recorded reservation and revocation, no launch
+  marker and two unknown outcomes, not the required known refusal.
+- The test-only provider inputs `52990aef27b9…` pin the local HTTP grants
+  and Workspace read separately. Three completed Runs returned
+  `responses-ok`, `tool-loop-ok` and `messages-ok`. The Workspace read and
+  its process child both committed the fixture bytes. The cancellation
+  driver failed with `context.update_stale`; later checks did not run.
+  This is local fixture evidence, not an external model response.
+
+### E2518 — Provider cancellation, HTTP recovery and local plan approval
+
+The current local daily selector reported `1.3.0-alpha.14`, which the
+repository SDK gate rejected. Local checks used the previously pinned
+December 2 daily snapshot without changing that gate. The filtered Core
+test passed the current owner, stale Run, epoch and projection checks.
+The driver waits for the actual Run before cancelling. Its early case
+requires no Attempt; the streaming case requires a server-flushed frame
+and exactly one dispatched, user-cancelled Attempt. The controlled timeout
+profile now derives its original Registry DATA before catalog activation.
+
+The CLI preserves `model.plugin_failure` and adds a fixed plain-text
+classification. The focused CLI test passed, including known transport
+and mismatched plugin text. The seven HTTP status and context cases passed.
+On `78c283a0ea78…`, an unverified exchange left a failed Attempt under a
+running Run. The new read-only assertion rejected that database.
+On Coding `a21ed70b3cb8…` (source manifest `26f57f337545…`), both
+cancellations passed and the same interruption produced one dispatched
+failed Attempt, a finished `recovery_required` Run and a failed Turn with
+no active Run. Retry and fallback were both false. No ordinary transport
+failure or successful remote exchange is inferred.
+
+The local release-smoke driver now accepts an explicit loopback port and
+uses only a test credential. The separate loopback run with test manifest
+`7be2adcd8439…` passed Responses, Messages, read, two distinct RPC approvals,
+same-Run committed proposal and application receipts, actual file contents,
+outside-write rejection, cancellation, timeout and concurrency. The packaged
+Workspace test separately checked rejection during preparation and in the
+worker. The complete combined Provider gate still failed: two subsequent
+runs did not observe the first frame within five seconds. A dispatch claim
+alone is not a response.
+
+On this Coding binary, clean relocation, PTY initials and all 22 View
+faults passed. Profile two exceeded five seconds, ACP required cleanup and
+View lifecycle exceeded its bound. Broker retention passed R0, N1, R1 and
+R2, but R3 start exhausted capacity; R4 did not run. Server daily Coding
+`57b056b46a09…` predates the CLI and recovery fixes. Under the pinned
+sandbox overlay, first-use inspection failed with `extension.payload_capacity`
+and the mock listener needed forced cleanup. The fixture now resets an
+inherited ignored SIGTERM, verified locally. No current 54-row pass,
+Server DAP pass or real Provider response is claimed.
+
+### E2519 — Broker retention still fails before the R3 launch
+
+The ordered gate reached R3 on Coding `6de9340b9b21…`. R2 revoked the
+original daemon and R3 enabled Workflow. Run 13 failed without an Operation.
+All four prior daemon records were exited with PID zero. None of those
+facts returns a DATA lease.
+
+A private diagnostic attributed one independent 16 MiB charge to the
+controller's retained Store failure. Broker SQL failure consumers now
+derive independent leases from the same Broker Root as the Store registry.
+The original exception and consumer ACK are still required. Direct callers
+without that Root keep their previous allocator. A separate N1 interleaving
+showed revocation followed by unknown child and parent receipts. Committed
+Source checks now order the local Store read with the revocation mark after
+the live callback returns. Direct validation still runs outside the mutex.
+
+Coding `33bd526d3e75…` (source `ac2667cd9ce3…`) passed R0, N1, R1 and R2
+in sequence. R3 start still failed at `policy.query_limit`; R4 did not run.
+Two Host custody controls and the Product SQL refusal and generation
+revocation tests passed. The original black box exited 1 with clean custody.
+
+A debugger attached to that same executable only after R2 disable. It
+observed two catalog growths of 1,204,592 and 1,211,840 bytes, then
+1,231,216 bytes at `inspectedPackageMatches` during policy lookup.
+`NativePayloadReceiver` requested 16,777,216 bytes with 151,815,318
+already charged against 167,772,160 (short by 820,374). These are growth
+sites, not evidence that the corresponding data can be released.
+The debugger run needed forced cleanup and carries no acceptance credit.
+
+### E2520 — Broker comparison scratch experiment did not clear R3
+
+**Withdrawn.** Only the Boolean current-package comparison borrowed a
+temporary child from the Broker Root. Registry still counted its live SUM.
+The eight selected Registry generation tests passed, including two
+overlapping 4 MiB readers, rejection under pressure, foreign-bank refusal,
+changed package bytes and actual lease return. Architecture passed.
+
+The production Coding build `2a6a492f11bf…` (source `3d7cf2d15bc3…`)
+passed R0, N1, R1 and R2, then failed R3 start at `policy.query_limit`.
+The failed Run had no Operation. The ordered gate never reached R4.
+A separate R4 diagnostic recorded one reservation, one revocation, no
+start marker and unknown parent and child receipts. Both runs exited 1
+with clean process custody. Neither is an acceptance pass.
+
+An after-R2 debugger sample on the production binary saw catalog growth,
+then model-lane snapshot construction and launch inspection. The receiver
+needed 16,777,216 bytes with 154,624,416 charged, exceeding the unchanged
+limit by 3,629,472. This separate run timed out and needed forced cleanup.
+The comparison change has no demonstrated end-to-end capacity benefit.
+
+### E2521 — Workflow remount and pure policy transport reach R4
+
+The non-document sources matched E2519 after withdrawal. The installed
+Workflow handshake supplied identical 2,104-byte schemas for seven Hub
+tools. One mount now shares only the private decoded tree for exact text
+matches. Tags, capabilities, callbacks, wire text and historical owners
+remain separate. Mutable exports pay for independent copies; snapshots
+pay through their existing per-entry meter.
+
+Coding `a3a2f172bd98…` started R3 but failed its authorized send. A separate
+debugger run found 163,991,166 bytes charged before the policy receiver
+requested another 16,777,216. The negotiated, service-free policy request
+and reply now reserve two global and two worker slots on one physical
+ledger. Both decoded peaks add, and only the last close returns the charge.
+Ordinary Tool, service and other content transfers keep separate floors.
+
+On local daily source manifest `4e853368554c…`, filtered `cjpm test` runs
+passed 25 Domain, 29 Extension, 14 Tool and six Host cases. These include
+both close orders, aggregate refusal, real policy release and isolation of
+mutable schema copies larger than 64 KiB. Architecture passed.
+
+The original ordered retention checker on Coding `d5cbb41b5fba…` passed
+R0, N1, R1, R2 and R3. The authorized send wrote exactly `r3-ok` and a
+newline; disable removed the original process and denied a repeat send.
+**R4 failed.** SQLite passed `quick_check` but recorded one reservation
+without a matching revocation for the last Run. Both parent and child
+had `unknown` receipts and required recovery. The start marker was absent.
+The checker exited 1 without timeout, forced cleanup or surviving processes.
+No full retention, Server or unified release pass follows.
+
+### E2522 — Broker retention passed; unified release not accepted (52/54)
+
+The Direct Workflow Broker now rejects a nonpersistent start before
+constructing a launch lease. Store binds the original executing child,
+reserves and revokes the service, and records failure in one transaction.
+The parent requires that child's failed receipt and matching audit pair.
+Neither a plugin error string nor absence of a marker proves nonexecution.
+
+Coding `b5c50030dfd8…` passed the ordered check but a private SQLite
+trigger that aborted revocation left the child executing without a receipt.
+On `e20ca153de8e…` the original SQL failure goes to the Direct consumer.
+The same fault left both receipts unknown, both operations requiring
+recovery, no reservation or revocation committed and no start marker.
+Process custody closed. The clean checker passed R0, N1, R1, R2, R3 and
+R4 in order in 41.69 seconds, including the real send, denied duplicate
+and both failed R4 receipts. The unified run also passed retention.
+Six isolated Product process tests and twelve Store child tests passed.
+An earlier combined Product run on the first build had four errors, not
+a suite pass. Architecture passed.
+
+Local daily build inputs `c76801db2c8b…` produced Coding and Full
+`e20ca153de8e…` and Minimal `c607abac9852…`. The first matrix passed
+51 rows. The local driver first missed the five-second stream marker.
+A standalone run reached nested concurrency but lacked its mediated
+bridge. Only the checker changed (`087f818d693d…`): the loopback smoke
+now starts under the same pinned wrapper. The entire driver passed,
+including cancellation, HTTP recovery, approved writes and concurrency.
+No external model request ran.
+
+The reconciled verdict `63c060b5afbc…` passed 26 Coding, 22 Full, three
+Minimal and one auxiliary row. All 53 available receipt hashes matched.
+Coding View lifecycle exceeded its 20-second watcher limit even when
+the inner case reported success. The isolated run lacked a case report.
+The 22 View fault scenarios passed separately. Real Provider remains
+unrun without authorization.
+
+Server daily `1.3.0-alpha.20261126001016` built the same product sources
+and fresh language packages. Under the verified sandbox overlay the
+direct contract `6f1a2068df91…` exited 1 with clean process custody.
+LSP completed; DAP committed two spawns and three writes. The adapter
+received the reverse response, but the parent remained executing at
+`managed_channel.native_phase_unknown`. Hub did not run. The Full wire
+DAP pass does not establish this separate end-to-end contract.
+
+### E2523 - Direct sandbox passed on Server with freshly built plugins
+
+Server daily `1.3.0-alpha.20261126001016` rebuilt LSP, DAP, Workflow and
+the direct contract from manifest `1ea7e716e292…`. After linking against
+the system SQLite library via a private target alias, the verified E2506
+overlay ran `500bb58df8a9…` in 31.44 seconds. Receipt `ec177308a186…`
+records the final pass marker, exit 0, no timeout, no forced cleanup and
+no unknown or remaining processes. This covers LSP hover, the reviewed
+DAP launch, output and termination, and Hub start, logs and describe,
+including split-secret redaction and workspace versus host writes.
+
+The selected Native Workflow `hub_process` and `hub_process_read` tools
+use separate one-shot preparation and execution workers. Retirement
+requires actual cleanup and dispatch collection. A result lease or a
+daemon is not retired by that collection. Direct process SQL derives
+from the mounted Registry; the Broker still uses its own Root. The
+one-shot handshake, non-logical physical reads and pure preparation
+pair use independently charged shares of the same mounted ledger.
+Worker and aggregate slot limits, decoded peaks and the 160 MiB bank
+are unchanged. The filtered suites passed 27 Domain, 29 Extension,
+14 Tool and six Host cases. Architecture passed.
+
+Earlier failed builds reached different boundaries: a completed child
+with a failed Hub parent on reply allocation, then a completed parent
+followed by a logs handshake refusal. Failure teardown on intermediate
+builds also reported signal 11 and an allocator abort. Neither sample
+is classified as GC or explained by the successful run.
+
+### E2524 — Fixed release set: 53/54, real Provider not authorized
+
+Local December 2 daily snapshot, E2523 source manifest. Coding (nine
+plugins) and Full (17) used `ef1b361926c1…`; Minimal (zero) used
+`ffa72132d58e…`. The first complete inventory (`ee52292a0c8f…`) passed
+49 rows. The Broker watcher rejected an unknown process identity and
+forced cleanup; a local profile disconnected; View exceeded 20 seconds;
+the Todo golden scenario exceeded 45 seconds.
+
+All four passed on a separate serial replay with the same packages,
+checkers and deadlines. View passed 29 checks in 19.23 seconds. This is
+not a clean first run or a stability claim. Reconciled verdict
+`91fee0908f81…` verified all 53 passing receipt hashes: 27 Coding,
+22 Full, three Minimal and one auxiliary. The local SDK driver passed
+both cancellation timelines, unknown-exchange recovery, HTTP error
+classification, proposal and approved application, and concurrency.
+The ordered Broker retention chain passed; independently, an aborted
+revocation kept both outcomes unknown. Six isolated Product process
+tests passed with the packaged Workflow bytes.
+
+`coding/real-provider-short` remains unrun. An authorized new external
+request through the mediated gateway and a verified real response are
+required. No local response or previously uncertain exchange counts.
+The release remains unaccepted and the PR stays Draft.
+
+### E2525 — Authorized real Provider checks failed (53/54)
+
+The E2524 Coding binary `ef1b361926c1…` used the installed provider
+plugin and the mediated gateway for two new `deepseek-v4-flash` marker
+prompts. Each protocol used a fresh workspace with recovery disabled.
+An earlier setup attempt failed before dispatch because the Broker
+socket path was too long.
+
+| Protocol | CLI error | SQLite Run state |
+|---|---|---|
+| Completions | `http.exchange_outcome_unknown` | `recovery_required` |
+| Messages | `model.plugin_failure` | `failed` |
+
+Each Run recorded one failed Attempt with dispatch started and a terminal
+timestamp. Both commands exited 1 without a timeout or forced cleanup.
+Neither returned its marker. A separate event query failed after the Run
+and Attempt reads; no event-level or remote processing claim follows.
+Neither request was retried.
+
+Receipt `3774b81dde2e…` supersedes the unrun status for
+`coding/real-provider-short`. The other 53 receipt hashes still match.
+Verdict `75d07e19e968…` remains **not accepted**.
+
+### E2526 — Explicit Fake-IP grants verified offline
+
+An isolated replay of E2525 reproduced two distinct failures. DeepSeek
+Messages failed before HTTP with `model.request_materialization_failed`
+when the smoke configuration enabled parallel tools. The smoke now matches
+the migrator for all three DeepSeek dialects. With parallel tools disabled,
+Messages reached the same local proxy rejection as Completions: the
+resolved Fake-IP was reserved and not explicitly granted. These are
+offline reproductions, not recovered traces of the original exchanges.
+
+The new Coding build `e8993f7ba0ba…` (manifest `eff9b62e6ec9…`) accepts
+individual Fake-IP exceptions in mediated egress rules. The smoke uses
+`AXYNDRA_REAL_DEEPSEEK_FAKE_IP` only for official HTTPS endpoints.
+All seven `PluginHttpConfigurationTests` passed, including explicit IP
+literals on port 8443. In a loopback-only namespace, an absent or mismatched
+grant produced no connection. With the exact grant the listener received
+one TLS ClientHello with the expected hostname for each of Completions
+and Messages. The listener then closed without serving HTTP. All four
+Runs reported `http.exchange_outcome_unknown`, not a model response.
+
+No external call was made. E2525's 53 passing rows do not qualify this
+new binary; its full matrix and real Provider response remain unverified.
+
+### E2527 — Both authorized real Provider short responses passed
+
+On E2526 Coding `e8993f7ba0ba…`, the installed provider plugin used
+the mediated gateway with one explicitly granted Fake-IP and the
+official DeepSeek HTTPS endpoints. With recovery disabled, Completions
+and Messages each returned the exact distinct marker requested from
+`deepseek-v4-flash`. Receipt `e5736668a352…` binds the CLI output hashes,
+source manifest, package provenance and worker receipts.
+
+For each fresh workspace, SQLite recorded one dispatched and completed
+Attempt, a matching text delta, transport closure, a committed decision
+and a completed Run. Both commands exited 0 with clean process custody.
+No extra model calls were made. This passes `coding/real-provider-short`
+only; it does not transfer the other 53 rows from the earlier build.
+
+### E2528 — Same-artifact qualification: 50/54, not accepted
+
+Of the 53 checks run on the release set, 49 passed.
+Only `coding/real-provider-short` reused E2527. No external model call
+was made. Coding (nine plugins) and Full (17) had byte-identical host
+executables `e8993f7ba0ba…`; Minimal `74d6c04902b0…` came from the same
+sources. The totals were Coding 27/28, Full 20/22, Minimal 3/3 and
+auxiliary 0/1.
+
+The initial verdict `022c2c01dfbc…` and serial replay `895ff49c9856…`
+agreed. All 54 receipt hashes and the four original failure receipts
+were verified. The following failures repeated under the original limits:
+
+| Check | Observed failure |
+|---|---|
+| Coding View lifecycle | The 20-second watcher timed out twice without a case report. Both runs required forced cleanup. The separate 22 fault scenarios passed. |
+| Full DAP | The repeated 3 MiB evaluate case returned `ok=false` at execution. The other 17 tests passed. |
+| Full MCP Server | The 1 MiB result decoder expected a `payload` field that was absent. The other 19 tests passed. |
+| Local SDK driver | The five-second stream cancellation check never saw the local server's first-frame marker. SQLite recorded dispatch and user cancellation both times. Later checks in this driver did not run. |
+
+The driver executable hash was identical across both runs. Its local
+stream failure is separate from the two real responses in E2527.
+No failure is attributed to GC or host load from these results.
+
+`eff9b62e6ec9…` identifies the staged inputs, not an unchanged resolved
+lock graph. The observed Coding build tree `27deef3cbbf5…` differed only
+in `cjpm.lock` (the `yjson_macros` dependency was removed). The harness
+matched staging before the run. After the driver build, `603380744012…`
+differed only in the driver's lock (the `llm4cj` entry was removed).
+Both retained the same `yjson` revision. Package provenance binds the
+source and packaged binaries, not the lock graph. These results apply
+to the measured artifacts, not a claim of reproducible locked builds.
+
+### E2529 — SDK first-frame check passed with all nine Coding plugins
+
+In paired offline diagnostics both E2524 and E2528 drivers missed the
+five-second marker. The E2528 trace reached HTTP open after 4,983 ms.
+It spent 2,241 ms in 84 canonical comparisons. This was not a measured
+server response delay. Disabling Workflow reduced the transcript from
+37,574 to 16,964 bytes; that diagnostic has no acceptance credit.
+
+The comparator now follows the frozen keys in strictly increasing order
+and checks every live value and frame length. It does not cache approval,
+request equality or SQL results. With only this change, the marker arrived
+after 4,734 ms once and was missing on replay. The standalone driver now
+also uses the workspace release flags. The compiler trace showed `-O2`
+as the last optimization option on all 28 compilation commands.
+
+Local December 2 daily, Coding `00a2e5c3e160…`, driver `9256d81b519c…`:
+`support_tests/provider_blackbox/check.sh` passed in a network namespace
+with only loopback. Two additional fresh homes ran the same prefix through
+the cancellation assertions without rebuilding. The server's first-flush
+marker appeared 1,203, 1,859 and 1,118 ms after Run start. All three used
+nine enabled plugins and the original 37,574-byte transcript. SQLite
+confirmed no Attempt for early cancellation and one dispatched,
+user-cancelled Attempt for in-stream cancellation.
+
+Receipt `ee696921f736…` records the timings and build lock deltas.
+The Coding and driver staging manifests differed only in the standalone
+driver manifest. The 14 canonical, 11 resolver and eight dispatch cases
+and the architecture gate passed. No external request was made.
+This is not a new 54-row qualification.
+
+### E2530 - View, DAP and MCP Server passed their original checks
+
+Daily `1.3.0-alpha.20261202001009`, staged manifest `b966fdc12e51…`,
+evidence index `ca89a3667247…`. Coding `818a43095f02…` checked up to
+three bundled packages concurrently, consuming results in manifest order
+before installation. The unchanged View lifecycle checker passed all 29
+checks on three fresh runs in 18.79, 17.77 and 19.10 seconds under the
+20-second limit. All three process custody checks passed.
+
+The standalone DAP and MCP Server packages used release optimization,
+read buffered spans through the next newline and reused encoded results.
+DAP `e1c8a39bfa31…` passed 18/18 including repeated 3 MiB evaluations.
+MCP Server `a520f835d2d3…` passed 20/20 including the 1 MiB result.
+The package checks used the same plugin sources as the final manifest;
+only Product distribution code changed after those builds.
+
+Architecture and the isolated invalid-bundle check passed. All 14 native
+distribution record cases passed separately. A single-process run passed
+10/14: re-enable failed and three later Registry constructors exhausted
+the aggregate budget. The same filter (`DistributionExistingNativeRecordTests.*`)
+and native fixtures reproduced the same four failures on both the prior
+Product test binary `042c7a703d3b…` and candidate `0750df93402d…`.
+Neither aggregate run passed. The build copy removed `yjson_macros` from
+the root and DAP locks, keeping the same `yjson` revision. The source
+locks were unchanged; these results apply to the measured binaries.
+No external model call or new 54-row qualification was made.
+
+### E2531 - Offline qualification: 52/53 first pass, 53/53 after View replay
+
+The E2530 Coding binary `818a43095f02…` also powered Full (17 plugins).
+Minimal `1e951cca07be…` came from the same staged inputs `b966fdc12e51…`.
+Builds and checks ran with loopback only. The real Provider row was not
+run or credited from E2527 because the binary changed.
+
+First verdict `67fb5d5f3667…` passed 52 offline rows. View lifecycle
+passed 29 checks in 15.24 seconds. The separate fault matrix passed
+21/22: `oversized_physical` returned the expected rejection without
+invoking a command, then timed out before confirming frontend recovery.
+The entire group passed 22/22 on a fresh run with the same package,
+checker and deadlines. Recovery returned the submitted field digest,
+created no execution facts and exited naturally. This is not a clean
+first pass or proof that the timeout cannot recur.
+
+Reconciled verdict `602a04339032…` verified all 53 offline receipts:
+27 Coding, 22 Full, three Minimal and one SDK driver. Full passed the
+18 DAP and 20 MCP Server cases. The SDK driver passed both cancellation
+checks and the remaining local blackbox. The overall result stays
+**not accepted (53/54)**. Build copies dropped `yjson_macros` entries
+in four locks and `llm4cj` in the driver lock. Restoring the staged
+locks reproduced the source manifest, not a locked-build guarantee.
+
+### E2532 - Real Provider passed on E2531 Coding; reconciled matrix 54/54
+
+Coding `818a43095f02…` made two authorized `deepseek-v4-flash` requests
+through the mediated gateway, one per protocol, with recovery disabled.
+Each fresh workspace used the installed provider and one explicit address
+grant for the official HTTPS endpoint. Completions (10.709 s) and Messages
+(11.827 s) each returned the exact unique marker on stdout and in the
+stored text deltas. SQLite recorded one dispatched, completed Attempt per
+Run, stream closure, a committed decision and Run completion. Both commands
+exited 0 with clean process custody. Neither request was retried.
+
+Receipt `f97df8e81240…` replaces only the unrun live row. Verdict
+`3d717f8319f1…` passed all 54 non-GC functional rows with the other 53
+unchanged from E2531. This includes the View fault replay, not a clean
+first pass. The E2530 aggregate failures, lock caveat and deferred GC
+and performance work remain outside this result. The PR stays Draft.

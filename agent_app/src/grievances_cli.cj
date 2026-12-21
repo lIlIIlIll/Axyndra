@@ -20,7 +20,7 @@ func runGrievancesCli(
     }
     let action = grievanceAction(arguments)
     if (action != "list" && action != "clean" && action != "push") {
-        eprintln(
+        io.eprintln(
             "error: Expected ACTION to be one of: list, clean, push; " +
                 "got " + action
         )
@@ -28,7 +28,7 @@ func runGrievancesCli(
     }
     match (grievanceUnknownFlag(arguments)) {
         case Some(flag) =>
-            eprintln("error: Nonexistent flag: " + flag)
+            io.eprintln("error: Nonexistent flag: " + flag)
             return 2
         case None => ()
     }
@@ -42,7 +42,7 @@ func runGrievancesCli(
         )) {
             case Result.Ok(value) => value
             case Result.Err(error) =>
-                eprintln("error: " + error.message)
+                io.eprintln("error: " + error.message)
                 return 2
         }
         let tool = grievanceOption(arguments, "--tool", "-t")
@@ -129,11 +129,11 @@ func cleanGrievanceCli(
         (if (tool == "") { 0 } else { 1 }) +
         (if (all) { 1 } else { 0 })
     if (selectors == 0) {
-        eprintln("Specify exactly one of --id, --tool, or --all.")
+        io.eprintln("Specify exactly one of --id, --tool, or --all.")
         return 1
     }
     if (selectors > 1) {
-        eprintln("--id, --tool, and --all are mutually exclusive.")
+        io.eprintln("--id, --tool, and --all are mutually exclusive.")
         return 1
     }
     let id: ?Int64 = if (idText == "") {
@@ -142,7 +142,7 @@ func cleanGrievanceCli(
         match (grievancePositiveInteger(idText, "--id", 0)) {
             case Result.Ok(value) => Some(value)
             case Result.Err(error) =>
-                eprintln("error: " + error.message)
+                io.eprintln("error: " + error.message)
                 return 2
         }
     }
@@ -205,7 +205,7 @@ func pushGrievanceCli(
                 }
                 return 0
             }
-            eprintln(
+            io.eprintln(
                 "Push skipped — axyndra has no configured grievance " +
                     "endpoint."
             )

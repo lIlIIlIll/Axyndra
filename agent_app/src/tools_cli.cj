@@ -14,7 +14,8 @@ func printToolsHelp(io!: CliIo180 = consoleCliIo180): Unit {
     io.println("An approval requirement is reported without executing the tool.")
 }
 
-func runToolsCli(session: ApplicationSession, arguments: Array<String>, io!: CliIo180 = consoleCliIo180): Int64 {
+func runToolsCli(product: ProductRuntime, session: ApplicationSession, arguments: Array<String>,
+    io!: CliIo180 = consoleCliIo180): Int64 {
     if (arguments.isEmpty() || (arguments.size == 1 &&
         (arguments[0] == "--help" || arguments[0] == "-h"))) {
         printToolsHelp(io: io)
@@ -47,19 +48,34 @@ func runToolsCli(session: ApplicationSession, arguments: Array<String>, io!: Cli
     }
     if (arguments.size != 3 || arguments[0] != "invoke" ||
         arguments[1].size == 0 || arguments[1].size > 256 || arguments[2].size > 65536) {
-        eprintln("error: expected tools list, inspect <name>, or invoke <name> '<JSON object>' (up to 64 KiB)")
+        io.eprintln("error: expected tools list, inspect <name>, or invoke <name> '<JSON object>' (up to 64 KiB)")
         return 2
     }
     let input = try { parseUnifiedJson(arguments[2], maxBytes: 65536, maxDepth: 32) }
         catch (_: Exception) {
-            eprintln("error: tool arguments must be bounded valid JSON")
+            io.eprintln("error: tool arguments must be bounded valid JSON")
             return 2
         }
     if (input.unifiedKind != ValueKind.Object) {
-        eprintln("error: tool arguments must be a JSON object")
+        io.eprintln("error: tool arguments must be a JSON object")
         return 2
     }
-    match (session.invokeLocalTool(arguments[1], input)) {
+    // This CLI frontend owns a fresh session. Bind it before effects so a
+    // later ACP resume can verify its real workspace, never a caller-supplied
+    // replacement for an empty binding.
+    match (product.setSessionWorkspace(session.id())) {
+        case Result.Err(error) => printError(error, io: io); return 1
+        case Result.Ok(_) => ()
+    }
+    match (product.vnext.javascriptPlugins.withCliProcessWorkers180(session.id().value, arguments[1],
+        { => invokeCliTool180(session, arguments[1], input, io) })) {
+        case Result.Err(error) => printError(error, io: io); 1
+        case Result.Ok(status) => status
+    }
+}
+
+private func invokeCliTool180(session: ApplicationSession, name: String, input: AgentValue, io: CliIo180): Int64 {
+    match (session.invokeLocalTool(name, input)) {
         case Result.Err(error) =>
             printError(error, io: io)
             1

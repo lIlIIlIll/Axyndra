@@ -165,6 +165,17 @@ by the host. Private targets require explicit `private_addresses`, validated by
 the same gateway as other controlled processes; an ordinary DNS name does not
 implicitly authorize a private address.
 
+If a trusted DNS proxy uses Fake-IP, list each approved IPv4 address from
+`198.18.0.0/15` in the request's `private_addresses`. The gateway still
+rejects unlisted addresses in that range. CIDR entries are not accepted.
+Keep the original HTTPS hostname for certificate verification.
+
+For `support_tests/provider_real_smoke/check.py`, set
+`AXYNDRA_REAL_DEEPSEEK_FAKE_IP` to the single address your proxy assigns
+to `api.deepseek.com`. The exception applies only to the official DeepSeek
+HTTPS endpoints. Update it when the mapping changes, or unset it to remove
+the exception. Loopback fixtures keep their own local grant.
+
 Credential references are bound to this package and its request grant. Only the
 operator selects the source and injection location. Sources are an explicitly
 named host environment variable or a relative regular file under

@@ -628,6 +628,12 @@ public class HostJavaScriptPluginServiceBroker {
         documentLock.lock(); try { documentClosed = true } finally { documentLock.unlock() }
         let returned = clearReturnedChildContextFrame159()
         match (returned) { case Some(value) => value.returnOwnedToolSetFrame159(); case None => () }
+        // The complete invocation, not the service response callback, is
+        // the final reader of the child projection and its encoded frame.
+        match (observationWire) {
+            case Some(lease) => lease.close(); observationWire = None
+            case None => ()
+        }
         // Every real Native/Future/callback helper has returned above. Revoke
         // only this private Task plan borrow before its outer loan may return.
         taskBorrowedPlan204 = None<NormalizedOperationPlan>
@@ -645,7 +651,8 @@ public class HostJavaScriptPluginServiceBroker {
     func retainOwnedAwaitResult166(callId:String,output:AgentValue,isError:Bool):Result<?ToolResult>{
         if (!matchesRootPlan(FrozenPluginPlanRule.PrimitiveChildParent)) { return Result<?ToolResult>.Ok(None<ToolResult>) }
         let service=pluginPrimitivePlanService111(invocationPlan204)
-        if(service!="job.wait" && service!="job.list" && service!="peer.wait" && service!="job.cancel" && service!="peer.send"){
+        if(service!="job.wait" && service!="job.list" && service!="peer.wait" && service!="job.cancel" && service!="peer.send" &&
+            service!="process.service" && service!="process.observe"){
             return Result<?ToolResult>.Ok(None<ToolResult>)}
         if(service=="peer.send" && invocationPlan204.canonicalArguments.field("host_plan").getOrThrow().field("intents").getOrThrow().asArray().get(0).getOrThrow().field("input").getOrThrow().field("await_reply").isNone()) { return Result<?ToolResult>.Ok(None<ToolResult>) }
         match(validatePluginRootAuthority(service)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
@@ -671,7 +678,13 @@ public class HostJavaScriptPluginServiceBroker {
     private let childLock111 = Mutex()
     private var childClosed111 = false
     private var childFailed111 = false
+    private var singleProcessFailure180 = false
     private let childAdmitted111 = ArrayList<OperationId>()
+    private var observationWire: ?ToolResultPayloadLease = None
+    private func retainObservationWire(lease: ToolResultPayloadLease): Unit {
+        if (observationWire.isSome()) { throw IllegalStateException("duplicate process response output") }
+        observationWire = Some(lease)
+    }
     public func finishChild111(): Result<Unit> {
         if (!matchesRootPlan(FrozenPluginPlanRule.PrimitiveChildParent)) { return Result.Ok(()) }
         childLock111.lock()
@@ -680,6 +693,24 @@ public class HostJavaScriptPluginServiceBroker {
             let count=frozenIntentCount()
             match(ownedAwait166){case Some(value)=>if(!value.consumed()){
                 return hostChildRecovery111("Native terminal omitted its actual frozen waiting response")};case None=>()}
+            if (singleProcessFailure180 && childFailed111 && count == 1 && childAdmitted111.size == 1 &&
+                invocationName204 == "plugin.axyndra:workflow.hub_process") {
+                let child = childAdmitted111[0]
+                match (operations.loadDerivedOperationReceipt(child, rootContext.runId)) {
+                    case Result.Ok(Some(receipt)) =>
+                        if (receipt.operationId.value == child.value && receipt.receiptId == "receipt-" + child.value &&
+                            receipt.outcome == OperationOutcome.Failed &&
+                            httpIntentText(receipt.verification, "stage") == "broker_before_lease" &&
+                            httpIntentText(receipt.detail, "code") == "hub.process_broker_persist_required" &&
+                            !receipt.detail.field("started").getOrThrow().asBool()) {
+                            match (operations.loadDerivedOperationState(child, rootContext.runId)) {
+                                case Result.Ok("failed") => return Result.Err(brokerPersistRequired180())
+                                case _ => ()
+                            }
+                        }
+                    case _ => ()
+                }
+            }
             if (childFailed111 || childAdmitted111.size != count) {
                 return hostChildRecovery111("Native terminal did not complete every exact frozen child obligation") }
             let seen=HashSet<String>()
@@ -702,10 +733,16 @@ public class HostJavaScriptPluginServiceBroker {
         childLock111.lock()
         try {
             if (childClosed111 || childFailed111 || !pluginPrimitiveService111(service)) {
+                singleProcessFailure180 = false
                 childFailed111 = true
                 return hostPluginServiceError("child.service_denied", "child profile cannot call another service or outlive its terminal") }
             let result = executeCurrent(invocationId, requestId, service, argumentsJson)
-            match (result) { case JavaScriptHostResult.Err(_) => childFailed111 = true; case JavaScriptHostResult.Ok(_) => () }
+            match (result) {
+                case JavaScriptHostResult.Err(_) =>
+                    childFailed111 = true
+                    singleProcessFailure180 = service == "process.service"
+                case JavaScriptHostResult.Ok(_) => ()
+            }
             result
         } finally { childLock111.unlock() }
     }
@@ -1168,7 +1205,8 @@ public class HostJavaScriptPluginServiceBroker {
             let actual = match (identity) { case Some(value) => value; case None =>
                 return hostPluginServiceError("child.identity_missing", "child broker requires its actual frozen executor") }
             return hostExecutePluginChild111(catalog, pipeline, operations, actual, rootContext, rootPrepared,
-                invocationId, requestId, service, arguments, { operation => childAdmitted111.add(operation) })
+                invocationId, requestId, service, arguments, { operation => childAdmitted111.add(operation) },
+                { lease => retainObservationWire(lease) })
         }
         if (service == "document.store") {
             let actual = match (identity) { case Some(value) => value; case None =>

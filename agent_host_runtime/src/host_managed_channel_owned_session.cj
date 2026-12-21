@@ -46,6 +46,7 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
     private var sequence:Int64=0
     private var opened=false
     private var published=false
+    private var continuationOwnsClose = false
     private var closing=false
     private var released=false
     private var busy=false
@@ -55,7 +56,10 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
     init(service:HostPluginManagedService,host:HostJavaScriptPluginHost,
         resource:HostManagedOwnedChannelResource,endpoint:HostPinnedNativeServiceEndpoint,
         port:OperationRuntimePort,revision:Int64,context:ToolInvocationContext,parent:PreparedToolInvocation){
-        let paid=reserveNativeDocumentPayload(1)
+        let paid = match (resource.acquireInvocationData()) {
+            case Result.Ok(value) => value
+            case Result.Err(error) => throw HostArtifactOperationFailure(error)
+        }
         try{paid.ensureRetainedPeak(hostManagedChannelTerminalReferencePeak(context,parent)+1048576)}
         catch(error:Exception){paid.close();throw error}
         let retained=try{hostManagedSessionRetainInvocationContext159(context)}
@@ -214,6 +218,13 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
         }catch(_:Exception){managedChannelDriverError("managed_channel.actual_progress_failed")}
         finally{endBorrow()}
     }
+    private func scanActive(actualContext: ToolInvocationContext): Result<Unit> {
+        if (hostManagedChannelCallerCancelled(actualContext)) { return hostLifecycleIoCancelled<Unit>() }
+        if (stopped.load() || !resource.isActive() || !endpoint.available()) {
+            return managedChannelDriverError<Unit>("managed_channel.actual_invocation_revoked")
+        }
+        Result.Ok(())
+    }
     public func acceptChild(actualContext:ToolInvocationContext,actualParent:PreparedToolInvocation,
         child:PreparedToolInvocation,result:ToolResult):Result<Unit>{
         if(!beginRetainedContextFrame159()){return managedChannelDriverError("managed_channel.actual_invocation_closed")}
@@ -231,8 +242,11 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
             match(port.verifyManagedChannelOwnedChildTerminal(actualParent.source.operationRoot.getOrThrow(),actualParent.operationId,
                 child.operationId,actualContext.runId,ThreadId(actualContext.sessionId.value),actualContext.epoch,
                 actualParent.operationPlan,child.operationPlan,child.source.requestKey,child.call.callId,result,
-                {=>validate(actualContext,actualParent)})){
+                { => scanActive(actualContext) })){
                 case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+            // Only the just-completed read-only receipt comparison may use
+            // the scan guard. Revalidate before retaining or activating data.
+            match(validate(actualContext,actualParent)){case Result.Err(error)=>return Result.Err(error);case _=>()}
             // Retain only the original Prepared/known-prefix metadata. No child
             // ToolResult/output DOM survives the ended callback or typed ACK.
             let childFields=ArrayList<ValueField>([ValueField("arguments",child.call.arguments),
@@ -258,7 +272,7 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
         if(parent.isNone() || context.isNone() || !refEq(parent.getOrThrow(),actualParent)){
             return hostManagedChannelMissingActualEffect("managed_channel.actual_parent_changed")}
         let actualContext=context.getOrThrow()
-        let owned=try{HostManagedChannelActualEffectOwner(actualContext,actualParent,child)}catch(_:Exception){
+        let owned=try{HostManagedChannelActualEffectOwner(actualContext,actualParent,child,payment)}catch(_:Exception){
             return hostManagedChannelMissingActualEffect("managed_channel.effect_capacity")}
         retainedEffect=Some(owned)
         let outcome=try{
@@ -272,14 +286,58 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
                     return OwnedRetainedToolEffectOutcome(ToolExecutionOutcome(managedChannelDriverError<ToolResult>(
                         "managed_channel.actual_effect_changed")),owned,cleanupLease:Some(owned.lease))}
                 let binding=child.operationPlan.canonicalArguments.field("binding").getOrThrow()
-                let effect=resource.execute(actualContext,actualParent,childContext,child,binding,port)
+                let effect=try { resource.execute(actualContext,actualParent,childContext,child,binding,port,owned) }
+                catch (refusal: HostAuxiliaryQuotaRefusal) {
+                    if (!refEq(refusal.child, child)) { throw refusal }
+                    let failure = settleUnstartedAuxiliary(actualContext, actualParent, child, owned)
+                    return OwnedRetainedToolEffectOutcome(ToolExecutionOutcome(Result<ToolResult>.Err(failure)),
+                        owned, cleanupLease: Some(owned.lease))
+                }
                 match(effect){case Result.Err(error)=>ToolExecutionOutcome(Result<ToolResult>.Err(error))
-                    case Result.Ok(value)=>owned.capture(value);ToolExecutionOutcome(Result.Ok(ToolResult(child.call.callId,value,
-                        receiptId:child.operationId.value,payloadLease:Some(owned.lease))))}
+                    case Result.Ok(value)=>
+                        owned.capture(value)
+                        // Only the actual process adapter can supply the observed
+                        // PID, full write count or physical close acknowledgement.
+                        // Persist its exact output before the Kernel verifies it.
+                        let receipt = VNextOperationReceipt("receipt-" + child.operationId.value,
+                            child.operationId, OperationOutcome.Completed, value,
+                            objectValue([ValueField("known_completion", boolValue(true)),
+                                ValueField("stage", textValue("executing"))]), agentUtcMillis())
+                        match (port.settleManagedChannelOwnedChild(actualParent.source.operationRoot.getOrThrow(),
+                            actualParent.operationId, child.operationId, actualContext.runId,
+                            ThreadId(actualContext.sessionId.value), actualContext.epoch, actualParent.operationPlan,
+                            child.operationPlan, child.source.requestKey, child.call.callId, child.approval, receipt,
+                            { => scanActive(actualContext) },
+                            { => validate(actualContext, actualParent) })) {
+                            case Result.Err(error) => ToolExecutionOutcome(Result<ToolResult>.Err(error))
+                            case Result.Ok(_) => ToolExecutionOutcome(Result.Ok(ToolResult(child.call.callId,value,
+                                receiptId:child.operationId.value,payloadLease:Some(owned.lease))))
+                        }
+                }
             }finally{endBorrow()}
         }catch(_:Exception){ToolExecutionOutcome(managedChannelDriverError<ToolResult>("managed_channel.actual_effect_unknown"))}
         OwnedRetainedToolEffectOutcome(outcome,owned,cleanupLease:Some(owned.lease))
     }
+    private func settleUnstartedAuxiliary(actual: ToolInvocationContext, root: PreparedToolInvocation,
+        child: PreparedToolInvocation, owner: HostManagedChannelActualEffectOwner): AgentError {
+        // The earlier adapter write is real. No fabricated DAP response or
+        // successful child result may advance that outstanding request.
+        let detail = objectValue([ValueField("code", textValue("plugin.lifecycle_capacity")),
+            ValueField("started", boolValue(false))])
+        owner.capture(detail)
+        let receipt = VNextOperationReceipt("receipt-" + child.operationId.value, child.operationId,
+            OperationOutcome.Failed, detail, objectValue([ValueField("stage", textValue("before_spawn"))]), agentUtcMillis())
+        match (port.settleManagedChannelOwnedChild(root.source.operationRoot.getOrThrow(), root.operationId,
+            child.operationId, actual.runId, ThreadId(actual.sessionId.value), actual.epoch, root.operationPlan,
+            child.operationPlan, child.source.requestKey, child.call.callId, child.approval, receipt,
+            { => scanActive(actual) }, { => validate(actual, root) })) {
+            case Result.Err(error) => error
+            case Result.Ok(_) => AgentError(AgentErrorKind.RecoveryRequired,
+                "managed_channel.reverse_quota_unresolved", "adapter request was written but its auxiliary did not start",
+                fields: [ErrorField("child_operation_id", child.operationId.value)])
+        }
+    }
+
     private func materialize(fallbackKind:String,value:AgentValue):Result<HostManagedChannelOwnedTerminal>{
         let actualContext=context.getOrThrow();let actualParent=parent.getOrThrow()
         let record=value.field("protocol_record")
@@ -299,10 +357,10 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
             fields.add(ValueField("protocol_record",objectValue([ValueField("operation_id",textValue(child.operationId.value)),
                 ValueField("request_key",textValue(child.source.requestKey)),ValueField("response",data.field("response").getOrThrow())])))}
         let descriptor=objectValue(fields.toArray());pay(descriptor)
-        let actualSession=match(host.documentDataSession()){
+        let actualSession=match(host.documentDataSession(Some(payment))){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         terminalPhysical=Some(actualSession)
-        let terminal=match(hostMaterializeManagedChannelParentOutput(actualSession,actualContext,actualParent,
+        let terminal=match(hostMaterializeManagedChannelParentOutput(actualSession,actualContext,actualParent,resource,
             {session=>
                 let measure=HostManagedGrantRetainedMeasure();measure.add(descriptor)
                 // Include the complete encoded coexistence before writer bytes
@@ -310,7 +368,8 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
                 pay(descriptor,extraBytes:measure.encodedUpperBound())
                 hostManagedChannelWriteActualDescriptor(session,descriptor,payment)},
             {=>if(stopped.load() || closing){managedChannelDriverError("managed_channel.actual_terminal_stale")}else{Result.Ok(())}},
-            {=>validate(actualContext,actualParent)})){
+            {=>validate(actualContext,actualParent)},
+            if (continuationOwnsClose) { None<HostManagedChannelOwnedSession> } else { Some(this) })){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         match(terminal.dataOwner as HostManagedChannelTerminalDataOwner){case Some(owner)=>outputOwner=Some(owner)
             case None=>return managedChannelDriverError("managed_channel.actual_terminal_owner_changed")}
@@ -382,6 +441,8 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
                 case None=>()}
             // The persistent lifecycle owner and all Session fields stay paid.
             // Publication does not refund or retire the original data aliases.
+            // A resumed result already gets Kernel's post-output custody close.
+            continuationOwnsClose = true
             Result.Ok(())
         }finally{lock.unlock()}
     }

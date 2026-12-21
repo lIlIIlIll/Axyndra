@@ -86,6 +86,18 @@ public class HostProcessSecretChannel <: ProcessChannel & HostManagedChannelPhys
         match (raw.write(bytes)) { case Result.Ok(_) => Result.Ok(())
             case Result.Err(_) => hostProcessEnvironmentChannelError("process.channel_write_unverified") }
     }
+    func writeManaged(bytes: Array<Byte>, grant: HostManagedProcessGrant,
+        verify: () -> Result<Unit>): Result<Unit> {
+        if (closed.load() || failed.load()) { return hostProcessEnvironmentChannelError("process.channel_closed") }
+        let channel = match (raw as HostNativeProcessChannel) {
+            case Some(actual) => actual
+            case None => return hostProcessEnvironmentChannelError("process.channel_write_unverified")
+        }
+        match (channel.writeManaged(bytes, grant, verify)) {
+            case Result.Ok(_) => Result.Ok(())
+            case Result.Err(_) => hostProcessEnvironmentChannelError("process.channel_write_unverified")
+        }
+    }
     public func closeInput(): Result<Unit> {
         if (closed.load() || failed.load()) { return hostProcessEnvironmentChannelError("process.channel_closed") }
         match (raw.closeInput()) { case Result.Ok(_) => Result.Ok(())

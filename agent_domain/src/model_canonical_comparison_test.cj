@@ -45,6 +45,22 @@ class ModelCanonicalComparisonTests {
         @Expect(canonicalAgentValueMatches(changed, witness), false)
     }
     @TestCase
+    func witnessKeysMustCoverTheLiveObjectOnceInCanonicalOrder(): Unit {
+        let value = objectValue([ValueField("b", nullValue()), ValueField("a", nullValue())])
+        let witness = "{1:a4:null1:b4:null}"
+        @Expect(canonicalAgentValueMatches(value, witness))
+        for (invalid in ["{1:b4:null1:a4:null}", "{1:a4:null1:a4:null}",
+            "{1:a4:null1:c4:null}", "{1:a4:null}", "{1:a4:null1:雪4:null}"]) {
+            @Expect(!canonicalAgentValueMatches(value, invalid))
+        }
+        value.put("b", textValue("changed"))
+        @Expect(!canonicalAgentValueMatches(value, witness))
+        let utf8 = objectValue([ValueField("雪", textValue("é")), ValueField("", nullValue())])
+        @Expect(canonicalAgentValueMatches(utf8, canonicalAgentValue(utf8)))
+        @Expect(!canonicalAgentValueMatches(textValue("ab"), "s2:雪"))
+    }
+
+    @TestCase
     func malformedLengthsCannotBorrowBytesFromAdjacentFrames(): Unit {
         let value = listValue([textValue(""), textValue("a")])
         @Expect(canonicalAgentValueMatches(value, "[3:s0:4:s1:a]"), true)

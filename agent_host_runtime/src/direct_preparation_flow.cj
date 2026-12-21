@@ -28,7 +28,10 @@ class HostDirectPreparationFlow {
         this.call = ToolCall(call.callId, call.name, parseUnifiedJson(stringifyUnifiedJson(call.arguments), maxBytes: 8388608))
     }
     func start(readResolution!: ?Result<?ToolPreparationRead> = None): Result<ToolInvocationResult> {
-        match (owner.current()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+        match (owner.current()) {
+            case Result.Err(error) => return executor.preparationInterrupted(context, call, error)
+            case Result.Ok(_) => ()
+        }
         let operationId = OperationId("operation-direct-preparation-" + context.runId.value + "-" + call.callId)
         let source = match (commitDirectPreparationParent(runtime, context, call, operationId)) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }

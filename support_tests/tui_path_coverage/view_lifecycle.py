@@ -81,7 +81,7 @@ environment['XDG_RUNTIME_DIR'] = str(runtime)
 for name in ('AXYNDRA_SDK_ROOT', 'AXYNDRA_REQUIRE_EXACT_TOOLCHAIN', 'AXYNDRA_SDK_CHECK_CACHE_DIR'):
     if name in os.environ:
         environment[name] = os.environ[name]
-prefix = [str(args.repo / 'scripts/pinned_cangjie'), str(args.candidate), '--cwd', '.']
+prefix = harness.view_command(args.candidate, environment)
 record = {'binary_sha256': hashlib.sha256(args.candidate.read_bytes()).hexdigest(),
           'scenario': 'Actual zero-Tool View stays open in RPC while a separate public plugin CLI uses the same canonical owner; no provider or execution facts.',
           'checks': {}}
@@ -188,6 +188,13 @@ try:
                              ('enable', ['enable', 'axyndra:view_form', '--scope', 'user'])]:
         if cli(label, arguments)['exit'] != 0:
             raise ValueError('actual maintenance failed before concurrent case: ' + label)
+    before = cli('before_open', ['list', '--json'])
+    if before['exit'] != 0:
+        raise ValueError('cannot capture installed records before opening View')
+    installed = json.loads(before['stdout'])
+    [view] = [item for item in installed if item['namespace'] == 'axyndra:view_form']
+    if not view['enabled'] or view['scope'] != 'user':
+        raise ValueError('View fixture is not enabled in the intended scope')
     connect('protocol', 'profile')
     document = open_view('open')
     record['view_id'] = document['metadata']['view_id']
@@ -195,8 +202,7 @@ try:
     record['checks']['management_returns_with_live_rpc'] = concurrent['exit'] == 0
     if concurrent['exit'] != 0:
         raise ValueError('public plugin list fails while the real View frontend stays open')
-    namespace = [item['namespace'] for item in json.loads(concurrent['stdout'])]
-    record['checks']['registry_still_current'] = namespace == ['axyndra:view_form']
+    record['checks']['registry_still_current'] = json.loads(concurrent['stdout']) == installed
     fields = {'list': 'a', 'table': 'r', 'input': 'after actual concurrent management 雪'}
     digest = hashlib.sha256(json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     event = {'type': 'plugin_view_action', 'viewId': record['view_id'], 'revision': '1', 'actionId': 'submit', 'fields': fields}
@@ -248,11 +254,18 @@ try:
     installed = cli('updated-record', ['list', '--json'])
     if installed['exit'] != 0:
         raise AssertionError('actual updated registry unavailable')
-    if not json.loads(installed['stdout'])[0]['enabled']:
+    [updated_record] = [item for item in json.loads(installed['stdout'])
+                        if item['namespace'] == 'axyndra:view_form' and item['scope'] == 'user']
+    if updated_record['version'] != manifest['version']:
+        raise AssertionError('updated View record has the wrong version')
+    if not updated_record['enabled']:
         if cli('enable-updated', ['enable', 'axyndra:view_form', '--scope', 'user'])['exit'] != 0:
             raise AssertionError('explicit enable of updated snapshot failed')
     updated = open_view('open-updated')
-    record['checks']['new_snapshot_digest'] = updated['metadata']['package_digest'] != reenabled['metadata']['package_digest']
+    record['checks']['new_snapshot_digest'] = (
+        updated['metadata']['package_digest'] == updated_record['content_digest']
+        and updated['metadata']['package_digest'] != reenabled['metadata']['package_digest']
+    )
     usable(updated, 'updated-command', 'updated_command_usable')
     process.stdin.close()
     process.wait(timeout=6)

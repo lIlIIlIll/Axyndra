@@ -33,6 +33,25 @@ func policyProviderIdentity(): JavaScriptHostInvocationIdentity {
 @Test
 class PluginPolicyProviderTests {
     @TestCase
+    func smallPolicyReplyHoldsTwoTransfersOnOneFloorUntilActualRelease(): Unit {
+        let root = policyProviderFixture("echo")
+        let host = policyProviderHost(root)
+        let baseline = nativePayloadOwnerBudget.usage()
+        try {
+            let result = match (host.invoke("context", "{\"text\":\"paid\"}",
+                identity: policyProviderIdentity(), serviceRequestLimit: 0)) {
+                case JavaScriptHostResult.Ok(value) => value
+                case JavaScriptHostResult.Err(error) => throw IllegalStateException(error.code)
+            }
+            try {
+                @Expect(parseUnifiedJson(result.resultJson).field("text").getOrThrow().text, "paid")
+                @Expect(nativePayloadUsageEqual(nativePayloadOwnerBudget.usage(),
+                    (baseline[0] + 2, baseline[1] + 16777216)))
+            } finally { result.releasePayload() }
+            @Expect(nativePayloadUsageEqual(nativePayloadOwnerBudget.usage(), baseline))
+        } finally { let _ = host.awaitCleanup(timeoutMillis: 2000); remove(root, recursive: true) }
+    }
+    @TestCase
     func manifestUsesExistingProviderKindWithoutInventingToolOrCapability(): Unit {
         let manifest = nativeCommandManifest().replace("\"kind\":\"command\"", "\"kind\":\"provider\"")
         @Expect(match (parsePluginPackageManifest(PluginManifestFamily.Axyndra, manifest)) {

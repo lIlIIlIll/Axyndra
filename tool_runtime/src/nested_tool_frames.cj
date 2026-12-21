@@ -9,7 +9,11 @@ import std.sync.*
 // Saving this view does not retain the call, arguments or a name string.
 public struct DerivedToolFrameName {
     private let input: ToolResolverInput
-    init(input: ToolResolverInput) { this.input = input }
+    let managedLeaf: Bool
+    init(input: ToolResolverInput, managedLeaf: Bool) {
+        this.input = input
+        this.managedLeaf = managedLeaf
+    }
     public func matches(expected: String): Bool { input.textEquals(ToolResolverText.Name, expected) }
     public func startsWith(prefix: String): Bool { input.nameStartsWith(prefix) }
 }
@@ -23,7 +27,11 @@ class NestedToolFrame {
     var executorReturned = false
     var actionReturned = false
     var calls: Int64 = 0
-    init(operationId: OperationId) { this.operationId = operationId }
+    let leaf: Bool
+    init(operationId: OperationId, leaf!: Bool = false) {
+        this.operationId = operationId
+        this.leaf = leaf
+    }
 }
 
 // Host scheduler bookkeeping only. This object never admits an Operation or
@@ -62,7 +70,7 @@ public class NestedToolSlotFrames {
             if (frame.executorReturned || frame.stage != NestedToolFrameStage.Ready) {
                 return denied("run.tool_slot_transition_invalid")
             }
-            if (index == 0 && !rootMayYield) {
+            if (frame.leaf || (index == 0 && !rootMayYield)) {
                 return denied("run.tool_slot_parent_denied")
             }
             // Ordinary root quotas remain enforced by their existing broker.
@@ -124,14 +132,18 @@ public class NestedToolSlotFrames {
     }
 
     public func enter(parent: OperationId, child: OperationId, toolName: String): Result<Unit> {
-        enterPluginFrame(parent, child, toolName.startsWith("plugin."))
+        enterFrame(parent, child, toolName.startsWith("plugin."), false)
     }
 
     public func enter(parent: OperationId, child: OperationId, name: DerivedToolFrameName): Result<Unit> {
-        enterPluginFrame(parent, child, name.startsWith("plugin."))
+        // A raw name never attests a host effect. Only a live, validated
+        // managed child can occupy a non-yielding leaf of its actual root.
+        let leaf = name.managedLeaf && (name.matches(HOST_MANAGED_CHANNEL_WRITE_TOOL) ||
+            name.matches(HOST_MANAGED_CHANNEL_SPAWN_TOOL) || name.matches(HOST_MANAGED_CHANNEL_CLOSE_TOOL))
+        enterFrame(parent, child, name.startsWith("plugin."), leaf)
     }
 
-    private func enterPluginFrame(parent: OperationId, child: OperationId, isPlugin: Bool): Result<Unit> {
+    private func enterFrame(parent: OperationId, child: OperationId, isPlugin: Bool, leaf: Bool): Result<Unit> {
         lock.lock()
         try {
             let index = indexOf(parent)
@@ -139,8 +151,8 @@ public class NestedToolSlotFrames {
                 frames[index].stage != NestedToolFrameStage.Child || frames[index].executorReturned ||
                 frames[index].actionReturned || calls > HOST_DERIVED_MAX_OPERATIONS || frames[index].calls > HOST_DERIVED_MAX_WIDTH ||
                 identities.contains(child.value) || identities.size >= HOST_DERIVED_MAX_OPERATIONS + 1 ||
-                !isPlugin) { return denied("run.tool_frame_invalid") }
-            bounded = true; identities.add(child.value); frames.add(NestedToolFrame(child))
+                !(isPlugin || (leaf && index == 0))) { return denied("run.tool_frame_invalid") }
+            bounded = true; identities.add(child.value); frames.add(NestedToolFrame(child, leaf: leaf))
             Result.Ok(())
         } finally { lock.unlock() }
     }

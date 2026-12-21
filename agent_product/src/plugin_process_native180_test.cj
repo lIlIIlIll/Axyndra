@@ -10,6 +10,38 @@ import std.unittest.testmacro.*
 import yjson.*
 import yjson_support.*
 
+@Test
+class ProductDaemonLogTests {
+    @TestCase
+    func compactedLogKeepsHistoryAcrossReplacement(): Unit {
+        let log = ProductDaemonLog()
+        for (byte in "old\n".toArray()) { log.add(byte) }
+        log.compactAfterJoin()
+        let before = log.toArray()
+        for (byte in "new\n".toArray()) { log.add(byte) }
+        log.compactAfterJoin()
+        @Expect(String.fromUtf8(before), "old\n")
+        @Expect(String.fromUtf8(log.toArray()), "old\nnew\n")
+    }
+    @TestCase
+    func wrappedSnapshotPreservesOrderAndDoesNotAliasLaterAppends(): Unit {
+        let log = ProductDaemonLog()
+        @Expect(log.toArray().isEmpty())
+        for (index in 0..1048576) { log.add(UInt8(index % 251)) }
+        let original = log.toArray()
+        log.add(252)
+        log.add(253)
+        let wrapped = log.toArray()
+        @Expect(wrapped.size, 1048576)
+        @Expect(wrapped[0], 2)
+        @Expect(wrapped[1048573], UInt8(1048575 % 251))
+        @Expect(wrapped[1048574], 252)
+        @Expect(wrapped[1048575], 253)
+        @Expect(original[0], 0)
+        @Expect(original[1], 1)
+    }
+}
+
 // The original installed mixed Native package, real canonical Direct kernel
 // and actual Store. No Source/receipt/history/process is inserted by a test.
 func actualProcessSelection180(f:WorkflowChildFixture111):Unit{
@@ -60,6 +92,114 @@ func actualProcessExpectNoModel180(f:WorkflowChildFixture111):Unit{
 @Test
 class InstalledWorkflowActualProcess180Tests {
     @TestCase
+    func stoppingDuringBackoffCannotReplaceNewProcess(): Unit {
+        let f = WorkflowChildFixture111()
+        let name = "stop-backoff"
+        let call = { id: String, op: String, fields: Array<ValueField> =>
+            let result = hostServiceEntryCompleted(f.product.vnext.executeCanonicalTool(
+                SessionId("backoff-owner"), actualProcessCapabilities180(f),
+                actualProcessCall180(f, id, op, fields), budget: f.budget()))
+            try {
+                @Assert(!result.isError)
+                expectCanonicalReturnedReceipt(f.database, result)
+                let daemon = result.output.field("daemon").getOrThrow()
+                (httpIntentText(daemon, "id"), httpIntentText(daemon, "state"))
+            } finally { result.releasePayload() }
+        }
+        let target = [ValueField("name", textValue(name))]
+        let start = { id: String, script: String, policy: String, ready: String =>
+            call(id, "start", [ValueField("name", textValue(name)), ValueField("application", textValue("/bin/sh")),
+                ValueField("args", listValue([textValue("-c"), textValue(script)])),
+                ValueField("cwd", textValue(f.root)), ValueField("pty", boolValue(false)),
+                ValueField("restart", textValue(policy)), ValueField("ready", objectValue([
+                    ValueField("log", textValue(ready)), ValueField("timeout", integerValue(3))]))])
+        }
+        try {
+            actualProcessSelection180(f)
+            let old = start("old", "echo old >> backoff-launches; exit 1", "on-failure", "UNREACHABLE")
+            @Assert(old[1] == "restarting")
+            let stopped = call("cancel-backoff", "stop", target)
+            @Assert(stopped[0] == old[0] && stopped[1] == "exited")
+            let replacement = start("new", "printf 'NEW_READY\\n'; sleep 30", "no", "NEW_READY")
+            @Assert(replacement[0] != old[0] && replacement[1] == "ready")
+            sleep(Duration.millisecond * 2200)
+            let current = call("current", "describe", target)
+            @Expect(current[0] == replacement[0] && current[1] == "ready")
+            @Expect(String.fromUtf8(File.readFrom(f.root + "/backoff-launches")), "old\n")
+            @Expect(call("stop-new", "stop", target)[1], "exited")
+        } finally { f.close() }
+    }
+
+    @TestCase
+    func staleReadinessWaiterCannotAdoptReplacementGeneration(): Unit {
+        let f = WorkflowChildFixture111()
+        let thread = SessionId("actual-generation-owner")
+        let name = "stale-ready-waiter"
+        let marker = f.root + "/stale-ready-count"
+        let invoke = { id: String, op: String, fields: Array<ValueField> =>
+            hostServiceEntryCompleted(f.product.vnext.executeCanonicalTool(thread, actualProcessCapabilities180(f),
+                actualProcessCall180(f, id, op, fields), budget: f.budget()))
+        }
+        try {
+            actualProcessSelection180(f)
+            // A namespace-local PID cannot identify a Host process. The
+            // original holds this lock until exit; only its successor can
+            // acquire it and emit READY_NEW.
+            let script = "import fcntl, os, time\nfrom pathlib import Path\n" +
+                "lock = open('generation.lock', 'a')\nfcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
+                "if Path('stale-ready-count').exists():\n print('READY_NEW')\n Path('new-start').touch()\n time.sleep(30)\n" +
+                "else:\n print('BOOT_OLD')\n Path('stale-ready-count').touch()\n" +
+                " while not Path('release-old').exists(): time.sleep(.02)\n print('OLD_STILL_RUNNING')\n os._exit(1)\n"
+            let old = spawn { invoke("stale-start", "start", [
+                ValueField("name", textValue(name)), ValueField("application", textValue("/usr/bin/python3")),
+                ValueField("args", listValue([textValue("-u"), textValue("-c"), textValue(script)])),
+                ValueField("cwd", textValue(f.root)), ValueField("pty", boolValue(false)),
+                ValueField("restart", textValue("on-failure")),
+                ValueField("ready", objectValue([ValueField("log", textValue("READY_")), ValueField("timeout", integerValue(8))]))]) }
+            try {
+                let deadline = MonoTime.now() + Duration.second * 3
+                while (!exists(Path(marker)) && MonoTime.now() < deadline) { sleep(Duration.millisecond * 10) }
+                @Assert(exists(Path(marker)))
+                @Assert(old.tryGet().isNone())
+                let denied = f.product.vnext.executeCanonicalTool(thread, actualProcessCapabilities180(f),
+                    actualProcessCall180(f, "stale-restart", "restart", [ValueField("name", textValue(name)),
+                        ValueField("network", objectValue([ValueField("mode", textValue("denied"))]))]), budget: f.budget())
+                @Assert(denied.isError())
+                @Expect(denied.error().getOrThrow().code, "runtime.run_already_active")
+                @Expect(!exists(Path(f.root + "/new-start")) && old.tryGet().isNone())
+                File.writeTo(f.root + "/release-old", "exit".toArray())
+                let previous = old.get(Duration.second * 3)
+                @Assert(!previous.isError)
+                expectCanonicalReturnedReceipt(f.database, previous)
+                @Expect(previous.output.field("readyTimedOut").getOrThrow().asBool())
+                let next = MonoTime.now() + Duration.second * 3
+                while (!exists(Path(f.root + "/new-start")) && MonoTime.now() < next) { sleep(Duration.millisecond * 10) }
+                @Assert(exists(Path(f.root + "/new-start")))
+                let current = invoke("replacement", "describe", [ValueField("name", textValue(name))])
+                try {
+                    @Assert(!current.isError)
+                    let daemon = current.output.field("daemon").getOrThrow()
+                    @Expect(httpIntentText(daemon, "state"), "ready")
+                    @Expect(daemon.field("restartCount").getOrThrow().asInt64(), 1)
+                    @Expect(daemon.field("pid").getOrThrow().asInt64() > 0)
+                } finally { current.releasePayload() }
+                let logs = invoke("stale-logs", "logs", [ValueField("name", textValue(name))])
+                try {
+                    @Assert(!logs.isError)
+                    let text = httpIntentText(logs.output, "text")
+                    @Expect(text.contains("BOOT_OLD") && text.contains("OLD_STILL_RUNNING") && text.contains("READY_NEW"))
+                } finally { logs.releasePayload() }
+                let stop = invoke("stale-stop", "stop", [ValueField("name", textValue(name)),
+                    ValueField("timeout", integerValue(1))])
+                try { @Expect(!stop.isError); expectCanonicalReturnedReceipt(f.database, stop) }
+                finally { stop.releasePayload() }
+            } finally {
+                if (!exists(Path(f.root + "/release-old"))) { File.writeTo(f.root + "/release-old", "exit".toArray()) }
+                old.get().releasePayload()
+            }
+        } finally { f.close() }
+    }
+    @TestCase
     func nullableFrozenOperatorNetworkKeepsActualProcessPreparationPolicy217(): Unit {
         let f = WorkflowChildFixture111()
         try {
@@ -107,7 +247,7 @@ class InstalledWorkflowActualProcess180Tests {
             let send=actualProcessRun180(f,"process-send-180","send",[ValueField("name",textValue("original180")),ValueField("text",textValue("whole 雪 180"))])
             try{@Expect(httpIntentText(send.output.field("daemon").getOrThrow(),"name"),"original180")}finally{send.releasePayload()}
             let wait=actualProcessRun180(f,"process-wait-180","wait",[ValueField("name",textValue("original180")),
-                ValueField("for",textValue("log")),ValueField("pattern",textValue("ECHO180:whole 雪 180")),ValueField("timeout",integerValue(5))])
+                ValueField("pattern",textValue("ECHO180:whole 雪 180")),ValueField("timeout",integerValue(5))])
             try{@Expect(!wait.output.field("timedOut").getOrThrow().asBool())
                 @Expect(wait.output.field("matched").getOrThrow().text.contains("ECHO180:whole 雪 180"))}finally{wait.releasePayload()}
             let logs=actualProcessRun180(f,"process-logs-180","logs",[ValueField("name",textValue("original180")),ValueField("grep",textValue("ECHO180"))])

@@ -11,6 +11,17 @@ import yjson_support.*
 @Derive[Equatable]
 public enum ContextReadUpdateState { Queued | Reading | ReadyAtCut | Applied | Discarded }
 
+// A stale caller cannot observe another Run's cancellation reason.
+func checkContextReadOwner(active: ActiveRunControl159, run: RunId, epoch: Int64,
+    previousDigest: String, token: CancellationToken): Result<Unit> {
+    if (active[2].value != run.value || active[3] != epoch ||
+        contextReadProjectionDigest(active[5]) != previousDigest) {
+        return Result.Err(AgentError(AgentErrorKind.Conflict, "context.update_stale",
+            "context read lost its expected Run or projection"))
+    }
+    token.check()
+}
+
 // A live host continuation, not a durable source or second context registry.
 // Its input has no authority until the one Runtime commits the exact read Item.
 public class ContextReadUpdate {

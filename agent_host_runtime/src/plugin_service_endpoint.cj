@@ -153,6 +153,11 @@ public class HostPinnedNativeServiceEndpoint {
             }
             sleep(Duration.millisecond)
         }
+        // Process cleanup alone does not retire the launch files. Join the
+        // actual dispatch cleanup and clear the fence before dropping the pin.
+        if (!worker.collectCompletedDispatchData159()) {
+            return hostPluginResourceError("plugin.service_cleanup_pending", "native dispatch data remains owned")
+        }
         stateLock.lock()
         let registration = try {
             if (released) { return Result.Ok(()) }

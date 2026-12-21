@@ -101,7 +101,7 @@ func requireManagedChannelCanonicalProtocolWrite(tx:SqliteTransaction,record:Age
 }
 
 func withManagedKnownCanonicalParentCommit(tx:SqliteTransaction,transition:ThreadTransition,
-    scope:OwnedCanonicalParentCommit,allocate:(Int64)->LogicalJsonOwnerReservation,action:()->Unit):Unit{
+    scope:OwnedCanonicalParentCommit,allocate:(Int64)->LogicalJsonOwnerReservation,action:(ApprovalSettlementAppend)->Unit):Unit{
     if(!isManagedChannelOwnedParentPlan(scope.plan) || !scope.matches(transition)){
         throw IllegalStateException("managed canonical scope is not the same actual held invocation")}
     let eligibility=LiveKnownCommitEligibility();let guard={=>liveKnownSettlementGuard(scope,eligibility)}
@@ -141,16 +141,18 @@ func withManagedKnownCanonicalParentCommit(tx:SqliteTransaction,transition:Threa
                 // inside this canonical SQLite transaction.
                 let actual=ToolResult(result.callId,result.output,isError:result.isError,receiptId:scope.operation.value,payloadLease:result.payloadLease)
                 verifyManagedChannelOwnedParentTerminalInTransaction(tx,scope.source,scope.operation,scope.run,scope.thread,scope.epoch,
-                    scope.plan,actual,allocate,guard,terminalKind:kind)
+                    scope.plan,actual,{ bytes => owner.derivePaidDataPhase328(bytes) },guard,terminalKind:kind)
                 if(kind=="protocol"){
                     requireManagedChannelCanonicalProtocolWrite(tx,witness.field("protocol_record").getOrThrow(),scope.operation,scope.run)
                 }else if(witness.field("protocol_record").getOrThrow().unifiedKind!=ValueKind.Null){
                     throw IllegalStateException("nonprotocol terminal cannot claim a response witness")}
                 let immutable=liveKnownHistoryDigest(tx,managedChannelKnownImmutableQueries(scope.operation,scope.run,scope.source.itemId(),scope.plan,owner,retained),owner,retained,guard)
                 liveKnownPrepayOriginalCanonicalMutation(tx,transition,scope,owner,retained,guard)
-                action()
+                let appended = ApprovalSettlementAppend()
+                action(appended)
                 liveKnownRequireCanonical(tx,transition,scope,allocate,owner,retained,guard)
-                if(immutable!=liveKnownHistoryDigest(tx,managedChannelKnownImmutableQueries(scope.operation,scope.run,scope.source.itemId(),scope.plan,owner,retained),owner,retained,guard)){
+                appended.verify(tx)
+                if(immutable!=liveKnownHistoryDigest(tx,managedChannelKnownImmutableQueries(scope.operation,scope.run,scope.source.itemId(),scope.plan,owner,retained,settlement: appended.rowId),owner,retained,guard)){
                     throw IllegalStateException("managed canonical commit changed its whole immutable Source/child history")}
                 journalStreamCheck(guard)
                 if(eligibility.witness){
@@ -186,7 +188,7 @@ func withManagedKnownCanonicalParentCommit(tx:SqliteTransaction,transition:Threa
 // Full original length-framed history, not a newest-N prefix or a count/hash
 // substitute for the actual Source, ordinary approval and Known proof.
 func managedChannelKnownImmutableQueries(parent:OperationId,run:RunId,item:ItemId,plan:NormalizedOperationPlan,
-    owner:LogicalJsonOwnerReservation,retained:Int64):Array<LiveKnownHistoryQuery>{
+    owner:LogicalJsonOwnerReservation,retained:Int64,settlement!: SqlParameter = SqlParameter.Null):Array<LiveKnownHistoryQuery>{
     if(plan.contextReadFacts.size>(Int64.Max-65536)/8192){throw IllegalStateException("actual source history query payment overflow")}
     owner.ensureRetainedPeak(journalStreamAdd(retained,journalStreamAdd(65536,plan.contextReadFacts.size*8192)))
     let ids=[SqlParameter.Text(parent.value),SqlParameter.Text(run.value)]
@@ -212,10 +214,15 @@ func managedChannelKnownImmutableQueries(parent:OperationId,run:RunId,item:ItemI
             "(SELECT operation_id FROM derived_operation_admissions WHERE parent_operation_id=?)",
             ["s.operation_id","s.state","s.revision"],[false,false,false],[SqlParameter.Text(run.value),SqlParameter.Text(parent.value)]),
         LiveKnownHistoryQuery("a.rowid"," FROM audit_events a WHERE a.run_id=? AND (a.operation_id=? OR a.operation_id IN "+
-            "(SELECT operation_id FROM derived_operation_admissions WHERE parent_operation_id=?)) AND a.kind<>?",
-            ["a.id","a.thread_id","a.run_id","a.operation_id","a.kind","a.payload","a.created_at_millis","a.commit_sequence"],
+            "(SELECT operation_id FROM derived_operation_admissions WHERE parent_operation_id=?)) AND a.kind<>? AND a.id IS NOT ?",
+            // Only the close marker stores a raw lease ID. Frame that exact
+            // text for the history scanner without changing the persisted
+            // lookup key or the digest of any other audit kind.
+            ["a.id","a.thread_id","a.run_id","a.operation_id","a.kind",
+             "CASE WHEN a.kind='managed_channel_resource_closed_v1' THEN 's'||length(CAST(a.payload AS BLOB))||':'||a.payload ELSE a.payload END",
+             "a.created_at_millis","a.commit_sequence"],
             [false,false,false,false,false,true,false,false],
-            [SqlParameter.Text(run.value),SqlParameter.Text(parent.value),SqlParameter.Text(parent.value),SqlParameter.Text(MANAGED_KNOWN_CANONICAL_AUDIT)]),
+            [SqlParameter.Text(run.value),SqlParameter.Text(parent.value),SqlParameter.Text(parent.value),SqlParameter.Text(MANAGED_KNOWN_CANONICAL_AUDIT),settlement]),
         LiveKnownHistoryQuery("a.rowid"," FROM approvals a JOIN operations o ON o.id=a.operation_id WHERE o.run_id=? AND o.id IN "+
             "(SELECT operation_id FROM derived_operation_admissions WHERE parent_operation_id=?)",
             ["a.id","a.operation_id","a.operation_digest","a.capability_ceiling","a.decision","a.source","a.expires_at_millis"],

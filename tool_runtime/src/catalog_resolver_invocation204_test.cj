@@ -4,6 +4,7 @@ import agent_domain.*
 import agent_runtime.*
 import agent_ports.*
 import std.collection.*
+import std.sync.Semaphore
 import std.unittest.*
 import std.unittest.testmacro.*
 import yjson.*
@@ -109,6 +110,32 @@ private func resolverReadFrame204(fixture: ResolverInvocationFixture204): Bool {
 
 @Test
 class CatalogResolverInvocation204Tests {
+    @TestCase
+    func auditCallsRemainBoundedWhileReturnedRawDataStaysPaid(): Unit {
+        let budget = LogicalJsonOwnerBudget(maximumCharged: 536870912)
+        let slots = Semaphore(32)
+        let ledger = CatalogAuditLedger204(budget, slots)
+        let other = CatalogAuditLedger204(budget, slots)
+        let held = ArrayList<LogicalJsonOwnerReservation>()
+        for (_ in 0..32) { held.add(ledger.acquire(131072)) }
+        var refused = false
+        try { other.acquire(131072).close() } catch (_: LogicalJsonPayloadError) { refused = true }
+        @Expect(refused)
+        let before = held[0].retainedCustodyUsage113()
+        ledger.releaseSlot()
+        held.add(ledger.acquire(131072))
+        let after = held[0].retainedCustodyUsage113()
+        @Expect(after[0], before[0] + 131072 * 8 + 1024)
+        @Expect(after[2], before[2] + 1)
+        @Expect(budget.usage()[0], 1)
+        for (_ in 0..32) { ledger.releaseSlot() }
+        let high = budget.usage()[1]
+        for (index in 1..held.size) { held[index].close() }
+        @Expect(budget.usage()[1], high)
+        held[0].close()
+        ledger.closeEmpty()
+        @Expect(budget.usage()[1], 0)
+    }
     @TestCase
     func queryingResolverPresenceDoesNotInvokeOrExportEitherCallback(): Unit {
         let fixture = ResolverInvocationFixture204(owned: false, read: true)

@@ -3,8 +3,9 @@ package agent_product
 import agent_domain.*
 
 // Called only after the Native physical process and stream helpers returned.
-// None is the original non-mediated policy, not an inferred lost gateway.
-func releaseDirectOwnedNetwork180(value:?DirectNetworkLease):Result<Unit>{
-    match(value){case Some(actual)=>actual.gateway.release(actual.lease)
-        case None=>Result<Unit>.Ok(())}
+// The start cell owns the original token and records return of the actual
+// gateway release. Releasing the handle's copy alone leaves the cell held.
+func releaseDirectOwnedNetwork180(cell: DirectOwnedStartCell180): Result<Unit> {
+    cell.releaseAfterActualOpenedJoin180()
+    Result.Ok(())
 }
