@@ -6767,3 +6767,15 @@ toolchain, `3f0c05f62e21…` passed all 24 original bridge cases on OverlayFS
 without forced cleanup. The missing-file case recorded a completed parent,
 failed readonly child and completed read-view worker in a failed Run.
 Architecture passed. This is not a full workspace or release verdict.
+
+### E2538 - Workspace inventory and Provider migration
+
+[PR gate 50892523784](https://github.com/lIlIIlIll/Axyndra/actions/runs/50892523784)
+passed all 18 focused contract groups on `d2b16f13`. Workspace validation
+then stopped before the first package because four test files were missing
+from the inventory. The corrected inventory matches the runner's 586 files
+in 29 packages. All 30 unit-gate harness tests passed locally.
+
+The Provider migrator now preserves a zero timeout instead of rejecting
+it. All 20 offline migration tests passed, including zero, a finite timeout
+and rejection of a negative value. These checks do not run workspace units.

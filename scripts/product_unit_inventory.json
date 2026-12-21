@@ -204,6 +204,7 @@
   "agent_core": [
     "agent_core/src/context_boundary_progress_test.cj",
     "agent_core/src/context_boundary_request_test.cj",
+    "agent_core/src/context_read_owner_test.cj",
     "agent_core/src/core_plan_request_data204_test.cj",
     "agent_core/src/live_execution_completion_debt_test.cj",
     "agent_core/src/live_execution_pending_test.cj",
@@ -249,9 +250,11 @@
     "agent_host_runtime/src/host_live_policy_session_custody_test.cj",
     "agent_host_runtime/src/hub_process_producer_custody_test.cj",
     "agent_host_runtime/src/hub_process_tree_reap180_test.cj",
+    "agent_host_runtime/src/managed_canonical_output_test.cj",
     "agent_host_runtime/src/managed_channel_actual_path_visibility_test.cj",
     "agent_host_runtime/src/managed_channel_namespace_sandbox_test.cj",
     "agent_host_runtime/src/managed_channel_phase_encoded_peak_test.cj",
+    "agent_host_runtime/src/managed_executable_image_test.cj",
     "agent_host_runtime/src/managed_startup_payload_release_test.cj",
     "agent_host_runtime/src/owned_canonical_configuration186_test.cj",
     "agent_host_runtime/src/owned_direct_gateway159e_test.cj",
@@ -632,6 +635,7 @@
     "agent_app/src/owned_tui_tool_projection_test.cj",
     "agent_app/src/owned_tui_tool_registry_test.cj",
     "agent_app/src/owner_frontend_failure204_test.cj",
+    "agent_app/src/provider_failure_cli_test.cj",
     "agent_app/src/registry_cli_print_retirement158_test.cj",
     "agent_app/src/registry_session_cli_retirement161_test.cj",
     "agent_app/src/tui_tool_projection_test.cj"
