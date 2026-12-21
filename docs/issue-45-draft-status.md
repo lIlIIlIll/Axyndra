@@ -6753,3 +6753,17 @@ DeepSeek Messages request lacked the version header; the first shared-header
 build repeated the Anthropic priority token. The final package passed all
 51 protocol tests and the adapter contract passed. No external model request
 or new release qualification was performed.
+
+### E2537 - Readonly Shell in compound broker calls
+
+[PR gate 50884921474](https://github.com/lIlIIlIll/Axyndra/actions/runs/50884921474)
+passed continuous Core and 22 lifecycle cases on `4ed56170`, then failed both
+compound entries. An OverlayFS replay captured `plugin.runtime_copy_capacity`
+in the Direct parent Receipt before child admission.
+
+Native `axyndra:shell-readonly.exec` now retires each preparation and execution
+worker after dispatch. Persistent Shell sessions are unchanged. On the E2536
+toolchain, `3f0c05f62e21…` passed all 24 original bridge cases on OverlayFS
+without forced cleanup. The missing-file case recorded a completed parent,
+failed readonly child and completed read-view worker in a failed Run.
+Architecture passed. This is not a full workspace or release verdict.

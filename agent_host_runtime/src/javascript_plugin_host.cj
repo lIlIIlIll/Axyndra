@@ -3420,6 +3420,7 @@ private func statelessNativeInvocation(namespace: String, tool: String, kind: St
     match (namespace) {
         case "axyndra:ast" => kind == "tool" && tool == "ast_grep"
         case "axyndra:program" => kind == "tool" && tool == "run"
+        case "axyndra:shell-readonly" => (kind == "prepare" || kind == "tool") && tool == "exec"
         case "axyndra:workspace" =>
             (kind == "prepare" || kind == "tool") && (tool == "read" || tool == "grep" || tool == "glob")
         case _ => false
