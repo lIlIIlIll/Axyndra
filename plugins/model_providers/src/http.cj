@@ -51,20 +51,11 @@ class BrokerModelTransport <: ProviderTransport {
             // adapter parsing and the final typed terminal have completed.
             responseBudget = Some(reserveModelProviderResponse())
             need(payload.size <= input.payloadWriteMaximum())
-            let headers = ArrayList<ValueField>([ValueField("content-type", textValue("application/json")),
-                ValueField("accept", textValue(if (streaming) { "text/event-stream" } else { "application/json" }))])
-            let seen = HashSet<String>(["content-type", "accept"])
-            for (values in [provider.profileHeaders, provider.modelHeaders]) { for (header in values) {
-                let name = header.name.toAsciiLower()
-                // Honor the adapter's last-value-wins behavior while rejecting
-                // credentials using the existing ProviderHeader constructor.
-                if (seen.contains(name)) {
-                    for (index in 0..headers.size) { if (headers[index].name == name) { headers.remove(at: index); break } }
-                }
-                seen.add(name); headers.add(ValueField(name, textValue(header.value)))
-            } }
+            let headers = effectiveProviderHeaders(provider, streaming).map { header =>
+                ValueField(header.name, textValue(header.value))
+            }
             let raw = objectValue([ValueField("method", textValue("POST")), ValueField("url", textValue(provider.endpoint())),
-                ValueField("headers", objectValue(headers.toArray())), ValueField("body_hex", textValue(hex(payload.toArray()))),
+                ValueField("headers", objectValue(headers)), ValueField("body_hex", textValue(hex(payload.toArray()))),
                 ValueField("credential_refs", listValue(refs.map { ref => textValue(ref) })),
                 ValueField("timeout_ms", integerValue(provider.timeoutMillis)),
                 ValueField("max_response_bytes", integerValue(input.responseMaximum()))])

@@ -199,6 +199,10 @@ func addOrMergeProviderHeader(
 ): Unit {
     for (index in 0..headers.size) {
         if (headers[index].name == value.name) {
+            // The wire encoder can already have supplied this protocol token.
+            for (token in headers[index].value.split(",")) {
+                if (token.trimAscii() == value.value) { return }
+            }
             let merged = ProviderHeader(value.name, headers[index].value + "," + value.value)
             headers.remove(at: index)
             headers.add(merged)

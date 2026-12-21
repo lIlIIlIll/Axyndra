@@ -339,6 +339,9 @@ class ModelProviderProtocolTests(unittest.TestCase):
 
     def successful(self, api, streaming=False):
         value = fixture(api, streaming)
+        if streaming:
+            value['binding']['configuration']['headers'].update({'Accept': 'application/json', 'Content-Type': 'text/plain'})
+            reframed(value)
         with Peer() as peer:
             events = peer.run(value, stream_response(api) if streaming else encoded(response(api)), chunk=1 if streaming else 5)
             replies = [e['payload'] for e in events if e['kind'] == 'reply']
@@ -349,6 +352,11 @@ class ModelProviderProtocolTests(unittest.TestCase):
             request = peer.requests[0]['arguments']['request']
             self.assertEqual(request['credential_refs'], ['provider-key'])
             self.assertNotIn('authorization', request['headers'])
+            expected_headers = {'x-example': 'nonsecret', 'content-type': 'application/json',
+                                'accept': 'text/event-stream' if streaming else 'application/json'}
+            if api == 'messages':
+                expected_headers['anthropic-version'] = '2023-06-01'
+            self.assertEqual(request['headers'], expected_headers)
             sent = json.loads(bytes.fromhex(request['body_hex']))
             self.assertEqual(sent['model'], 'wire-model')
             self.assertEqual(sum(r['action'] == 'open' for r in peer.requests), 1)
@@ -382,8 +390,20 @@ class ModelProviderProtocolTests(unittest.TestCase):
                     self.assertIn('answer 雪', ''.join(block['text'] for block in replies[0]['blocks']))
                     suffix = {'chat': '/v1/chat/completions', 'responses': '/v1/responses', 'messages': '/v1/messages'}[api]
                     self.assertTrue(peer.requests[0]['arguments']['request']['url'].endswith(suffix))
+                    headers = peer.requests[0]['arguments']['request']['headers']
+                    if api == 'messages':
+                        self.assertEqual(headers['anthropic-version'], '2023-06-01')
+                    self.assertNotIn('anthropic-beta', headers)
                     self.assertEqual(sum(request['action'] == 'open' for request in peer.requests), 1)
                     self.assertEqual(peer.requests[-1]['action'], 'close')
+        with self.subTest(dialect='anthropic_messages', tier='priority'), Peer() as peer:
+            value = fixture('messages')
+            value['request']['service_tier'] = 'priority'
+            events = peer.run(reframed(value), encoded(response('messages')), chunk=8192)
+            self.assertEqual(sum(event['kind'] == 'reply' for event in events), 1)
+            headers = peer.requests[0]['arguments']['request']['headers']
+            self.assertEqual(headers['anthropic-version'], '2023-06-01')
+            self.assertEqual(headers['anthropic-beta'], 'fast-mode-2026-02-01')
     def test_chat_stream_utf8_split(self): self.successful('chat', True)
     def test_responses_stream_utf8_split(self): self.successful('responses', True)
     def test_messages_stream_utf8_split(self): self.successful('messages', True)
