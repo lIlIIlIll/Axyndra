@@ -53,6 +53,14 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(mapping['capabilities']['parallel_tools'], not dialect.startswith('deepseek_'))
             self.assertEqual(set(mapping), {'version','capabilities','model','contribution','wire_model','provider_id','configuration','credential_refs'})
 
+    def test_provider_timeout_preserves_zero_and_finite_limits(self):
+        for value in (0, 12345):
+            with self.subTest(timeout=value):
+                result = self.convert(providers(extra=f'    timeout_millis: {value}\n'))
+                mapping = result['plugin_entry']['configuration']['model_providers'][0]
+                self.assertEqual(mapping['configuration']['timeout_ms'], value)
+        self.rejected('migration.integer_range', providers(extra='    timeout_millis: -1\n'))
+
     def test_three_protocols_keep_exact_endpoint_and_auth_locations(self):
         for protocol, contribution, dialect, suffix, injection in [
             ('chat-completions', 'openai-chat-completions', 'generic_chat', '/v1/chat/completions', {'header': 'authorization', 'prefix': 'Bearer '}),
