@@ -6724,3 +6724,32 @@ Program package. It also checked that retirement returned the charge.
 Contract `6d7c572afc3e…` passed Program budget, AST query and AST edit on
 OverlayFS and Btrfs. The Program SQL outcomes matched the passing control.
 Architecture passed. Neither budget nor the release conditions changed.
+
+### E2536 - Continuous Core recovery and installed Messages headers
+
+On OverlayFS, the first native comparison rejected all three Workspace
+roots with `plugin.runtime_copy_capacity`. Retiring stateless Program runs
+and Workspace read, grep and glob invocations after dispatch let all three
+comparison rounds finish. The cancellation fixture then failed before its
+first completed read with `read_view.output_capacity`. Closing the preceding
+Product earlier did not help; the original fixture order remains unchanged.
+
+Read-view output now has a separate paid phase on the worker's ledger.
+Its peak adds to concurrent charges and its lease follows the result.
+Six focused Host tests passed, including refusal under pressure and final
+release. The 160 MiB logical and 272 MiB physical limits are unchanged.
+
+With the pinned December 2 daily and the native tool fixture, `55a7b38071ab…`
+passed `--core-and-recovery-contract` on OverlayFS with clean process custody.
+The first read completed and cancellation rejected the second. The diagnostic
+collector expected only one WAL and SHM pair and failed after process exit:
+reopening the main store produced three pairs. All retained file hashes
+matched. The five standalone database files passed immutable `quick_check`;
+the main database contained 47 Runs. Program budget passed on both OverlayFS
+and Btrfs with unchanged operation outcomes.
+
+The installed Provider now uses the adapter's effective headers. The old
+DeepSeek Messages request lacked the version header; the first shared-header
+build repeated the Anthropic priority token. The final package passed all
+51 protocol tests and the adapter contract passed. No external model request
+or new release qualification was performed.

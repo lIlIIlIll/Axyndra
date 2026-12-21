@@ -1977,9 +1977,9 @@ public open class HostJavaScriptPluginHost {
         }
         let native = generation.descriptor.entryKind == PluginEntryKind.NativeExecutable
         let single = native && processWorker && extensionId == "axyndra:workflow"
-        // AST pagination lives in the request. Retire its worker after each query
-        // without opting into Workflow's resident transport accounting.
-        let oneShot = single || (native && extensionId == "axyndra:ast" && identity.kind == "tool" && tool == "ast_grep")
+        // Stateless calls can retire after the final reply, never while a nested
+        // service request is pending. Only Workflow uses resident transport accounting.
+        let oneShot = single || (native && statelessNativeInvocation(extensionId, tool, identity.kind))
         if (oneShot) {
             let serial = synchronized(lock) { nextProcessWorker180 += 1u64; nextProcessWorker180 }
             scope.put("process_worker", textValue(serial.toString()))
@@ -3414,6 +3414,16 @@ public class HostJavaScriptPluginToolExecutor <: ToolExecutor & OwnedToolExecuto
 }
 func isWorkflowProcessTool180(namespace: String, tool: String): Bool {
     namespace == "axyndra:workflow" && (tool == "hub_process" || tool == "hub_process_read")
+}
+
+private func statelessNativeInvocation(namespace: String, tool: String, kind: String): Bool {
+    match (namespace) {
+        case "axyndra:ast" => kind == "tool" && tool == "ast_grep"
+        case "axyndra:program" => kind == "tool" && tool == "run"
+        case "axyndra:workspace" =>
+            (kind == "prepare" || kind == "tool") && (tool == "read" || tool == "grep" || tool == "glob")
+        case _ => false
+    }
 }
 
 private func workflowProcessPlan180(namespace: String, tool: String, plan: NormalizedOperationPlan): Bool {

@@ -57,6 +57,10 @@ class HostReadViewWorkerFields {
         text(ToolResolverText.Scalar([ToolResolverStep.Field("intent"), ToolResolverStep.Field("request"),
             ToolResolverStep.Field("arguments"), ToolResolverStep.Index(index)]), external: true)
     }
+    // The result adds its own peak and can outlive the synchronous worker.
+    func reserveOutput(bytes: Int64): LogicalJsonOwnerReservation {
+        work.derivePaidDataPhase328(bytes)
+    }
     func writeInputFile(path: String): Bool {
         let payment = deriveReadViewDataLease(work)
         try { writeReadViewInput(path, input, payment) } finally { payment.close() }

@@ -67,6 +67,28 @@ class HostLivePolicyCatalogEntryTests {
         @Expect(result.output.field("error").getOrThrow().text,error.code)
     }
     @TestCase
+    func readViewOutputStaysPaidUntilResultRelease(): Unit {
+        let budget = LogicalJsonOwnerBudget(maximumCharged: 16777216)
+        let work = budget.acquire(1)
+        let exports = work.deriveRetainedLease()
+        let result = try {
+            withToolResolverInput(ToolCall("read", "read", objectValue([])), { source =>
+                let fields = HostReadViewWorkerFields(source, work, exports)
+                let before = work.retainedCustodyUsage113()[0]
+                let output = fields.reserveOutput(131072)
+                @Expect(work.retainedCustodyUsage113()[0] - before, 131072 * 8 + 1024)
+                var denied = false
+                try { fields.reserveOutput(2097152).close() } catch (_: LogicalJsonPayloadError) { denied = true }
+                @Expect(denied)
+                ToolResult("read", objectValue([]), payloadLease: Some(ToolResultPayloadLease({ => output.close() })))
+            })
+        } finally { exports.close(); work.close() }
+        @Expect(budget.usage()[1], 16777216)
+        result.releasePayload()
+        @Expect(budget.usage()[1], 0)
+    }
+
+    @TestCase
     func copiedReadViewFieldsSumEqualValuesAndRejectRevokedSource(): Unit {
         let budget = LogicalJsonOwnerBudget(maximumCharged: 33554432)
         let root = budget.acquire(1); let local = root.deriveRetainedLease(); let exports = root.deriveRetainedLease()

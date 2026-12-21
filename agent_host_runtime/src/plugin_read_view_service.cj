@@ -317,7 +317,7 @@ public class HostPluginReadViewExecutor <: ToolExecutor {
         if (timeout < 1) { return hostPluginResourceError("read_view.deadline", "read view deadline expired before launch") }
         // Prepay the original result ID before either a budget refusal or a worker can publish a result.
         let callId = fields.text(ToolResolverText.CallId, external: true)
-        let payment = try { reserveNativeDocumentPayload(maximumOutput) }
+        let payment = try { fields.reserveOutput(maximumOutput) }
         catch (_: LogicalJsonPayloadError) {
             // The frozen limit fits a Native document. The bank refused the
             // reservation before openChannel; no worker could have run.
