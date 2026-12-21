@@ -71,7 +71,7 @@ class PinnedCangjieTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "invocations.log"
-            sdk = self.make_sdk(root, "1.3.0-alpha.20261104001050", log)
+            sdk = self.make_sdk(root, "1.3.0-alpha.20261202001009", log)
             invocation = shlex.split(self.run_wrapper(sdk, root, log))
             expected = invocation[invocation.index("--target-dir") + 1]
             before = log.read_text()
@@ -84,7 +84,7 @@ class PinnedCangjieTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "invocations.log"
-            first_sdk = self.make_sdk(root, "1.3.0-alpha.20261104001050", log)
+            first_sdk = self.make_sdk(root, "1.3.0-alpha.20261202001009", log)
             second_sdk = self.make_sdk(root, "1.3.0", log)
 
             first = self.run_wrapper(first_sdk, root, log)
@@ -103,7 +103,7 @@ class PinnedCangjieTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "invocations.log"
-            sdk = self.make_sdk(root, "1.3.0-alpha.20261104001050", log)
+            sdk = self.make_sdk(root, "1.3.0-alpha.20261202001009", log)
             compiler = root / "clang"
 
             def write_compiler(version: int) -> None:

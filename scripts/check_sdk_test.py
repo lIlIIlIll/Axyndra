@@ -39,7 +39,7 @@ class CheckSdkTest(unittest.TestCase):
         return subprocess.run([str(CHECK)], text=True, capture_output=True, env=environment)
 
     def test_accepts_newer_sts_and_nightly_versions(self) -> None:
-        for version in ["1.3.0-alpha.20261104001050", "1.3.0", "1.4.0-alpha.1"]:
+        for version in ["1.3.0-alpha.20261202001009", "1.3.0", "1.4.0-alpha.1"]:
             with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
                 sdk = self.make_sdk(Path(directory), version, version)
                 result = self.run_check(sdk)
@@ -50,14 +50,14 @@ class CheckSdkTest(unittest.TestCase):
             sdk = self.make_sdk(Path(directory), "1.0.9", "1.1.0")
             result = self.run_check(sdk)
             self.assertEqual(result.returncode, 2)
-            self.assertIn("require >= 1.3.0-alpha.20261104001050", result.stderr)
+            self.assertIn("require >= 1.3.0-alpha.20261202001009", result.stderr)
 
     def test_rejects_prerelease_of_stable_minimum(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             sdk = self.make_sdk(Path(directory), "1.1.0-alpha.1", "1.1.0-alpha.1")
             result = self.run_check(sdk)
             self.assertEqual(result.returncode, 2)
-            self.assertIn("require >= 1.3.0-alpha.20261104001050", result.stderr)
+            self.assertIn("require >= 1.3.0-alpha.20261202001009", result.stderr)
 
     def test_compares_prerelease_identifiers_for_configured_minimum(self) -> None:
         cases = [
@@ -79,7 +79,7 @@ class CheckSdkTest(unittest.TestCase):
 
     def test_actual_pinned_sdk_has_independent_cjpm_version(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            sdk = self.make_sdk(Path(directory), "1.3.0-alpha.20261104001050", "1.3.0-alpha.09")
+            sdk = self.make_sdk(Path(directory), "1.3.0-alpha.20261202001009", "1.3.0-alpha.12")
             result = self.run_check(sdk, AXYNDRA_REQUIRE_EXACT_TOOLCHAIN="1")
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -94,11 +94,11 @@ class CheckSdkTest(unittest.TestCase):
             result = self.run_check(
                 sdk,
                 AXYNDRA_REQUIRE_EXACT_TOOLCHAIN="1",
-                AXYNDRA_CI_EXPECTED_CJC_VERSION="1.3.0-alpha.20261104001050",
-                AXYNDRA_CI_EXPECTED_CJPM_VERSION="1.3.0-alpha.09",
+                AXYNDRA_CI_EXPECTED_CJC_VERSION="1.3.0-alpha.20261202001009",
+                AXYNDRA_CI_EXPECTED_CJPM_VERSION="1.3.0-alpha.12",
             )
             self.assertEqual(result.returncode, 2)
-            self.assertIn("release toolchain requires cjc 1.3.0-alpha.20261104001050", result.stderr)
+            self.assertIn("release toolchain requires cjc 1.3.0-alpha.20261202001009", result.stderr)
 
 
 if __name__ == "__main__":
