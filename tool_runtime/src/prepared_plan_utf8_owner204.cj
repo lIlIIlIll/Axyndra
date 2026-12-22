@@ -3,6 +3,7 @@ package tool_runtime
 import agent_domain.*
 import agent_runtime.*
 import agent_ports.AuditPort
+import std.collection.ArrayList
 import std.sync.*
 import yjson.*
 import yjson_support.*
@@ -41,14 +42,14 @@ public class OwnedPreparedPlanUtf8204 <: PreparedPlanUtf8Owner204 {
             // Fixed scanner, recursive stack, numeric formatter and closure
             // have already been paid before this meter is constructed.
             let meter = HubProcessPlanInvoice180({ minimum => producerPayment.getOrThrow().ensureRetainedPeak(minimum) })
-            meter.includePlan(plan)
+            meter.includeStoredPlan(plan)
             producerPayment.getOrThrow().ensureRetainedPeak(meter.retainedPeak())
             producerValue = Some(preparedPlanWireValue204(plan))
-            producerText = Some(encodeStoredValue204(producerValue.getOrThrow()))
-            let actualBytes = unsafe { producerText.getOrThrow().rawData().size }
-            if (actualBytes > (Int64.Max - 131072) / 4) { throw LogicalJsonPayloadError("prepared byte invoice overflow") }
-            payment.getOrThrow().ensureRetainedPeak(131072 + actualBytes * 4)
-            bytes = Some(producerText.getOrThrow().toArray())
+            let output = ArrayList<Byte>()
+            appendStoredValue204(output, producerValue.getOrThrow())
+            if (output.size > (Int64.Max - 131072) / 4) { throw LogicalJsonPayloadError("prepared byte invoice overflow") }
+            payment.getOrThrow().ensureRetainedPeak(131072 + output.size * 4)
+            bytes = Some(output.toArray())
         } finally { lock.unlock() }
     }
     func fundAuditInputFrame204(context: ToolInvocationContext, action: String,
@@ -61,7 +62,7 @@ public class OwnedPreparedPlanUtf8204 <: PreparedPlanUtf8Owner204 {
             let meter = HubProcessPlanInvoice180({ minimum => producerPayment.getOrThrow().ensureRetainedPeak(minimum) })
             // Hashing the original arguments and the complete original Audit
             // event builder are paid before either constructs a DOM/String.
-            meter.includeRequest180(call.arguments)
+            meter.includeApprovalHashInput(call.arguments)
             var text: Int64 = 0
             for (value in [action, call.name, call.callId, capability.resource, context.runId.value]) {
                 if (text > Int64.Max - value.size) { throw LogicalJsonPayloadError("Audit input text invoice overflow") }

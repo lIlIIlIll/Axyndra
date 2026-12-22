@@ -347,20 +347,25 @@ static int la_path_still_bound(int directory, const char *relative, const struct
     return current.st_dev == held->st_dev && current.st_ino == held->st_ino ? 0 : -ESTALE;
 }
 
-/* Collective verification entry point. Members arrive in the exact sorted
- * order the tree digest uses. Output is optional: verification is
- * failure-only, so a NULL output with zero capacity is valid. */
-int32_t axyndra_layer_measure_members(const char *root, const char *const *paths,
-    const int64_t *bytes, const char *const *expected, int32_t count,
-    char *output, int64_t capacity) {
-    if (root == NULL || root[0] != '/' || paths == NULL || bytes == NULL ||
-        expected == NULL || count < 0 || (uint32_t)count > LA_MEMBER_LIMIT) return -EINVAL;
-    if (output != NULL && capacity < (int64_t)count * (LA_DIGEST_BYTES * 2)) return -EINVAL;
-    int root_fd = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
-    if (root_fd < 0) return -errno;
+struct la_measure_range {
+    int root_fd;
+    const char *const *paths;
+    const int64_t *bytes;
+    const char *const *expected;
+    char *output;
+    int32_t first, end, result;
+};
+
+static void *la_measure_range_run(void *arg) {
+    struct la_measure_range *range = arg;
+    int root_fd = range->root_fd;
+    const char *const *paths = range->paths;
+    const int64_t *bytes = range->bytes;
+    const char *const *expected = range->expected;
+    char *output = range->output;
     int32_t result = 0;
     char measured[LA_DIGEST_BYTES * 2 + 1];
-    for (int32_t index = 0; index < count && result == 0; ++index) {
+    for (int32_t index = range->first; index < range->end && result == 0; ++index) {
         if (paths[index] == NULL || expected[index] == NULL) { result = -EINVAL; break; }
         size_t length = strlen(paths[index]);
         if (length == 0 || length > LA_MEMBER_PATH_BYTES || paths[index][0] == '/') { result = -EINVAL; break; }
@@ -377,8 +382,42 @@ int32_t axyndra_layer_measure_members(const char *root, const char *const *paths
             memcpy(output + (int64_t)index * LA_DIGEST_BYTES * 2, measured, LA_DIGEST_BYTES * 2);
         }
     }
+    range->result = result;
+    return NULL;
+}
+
+/* Keep one directory descriptor and disjoint output slots. Only overlap
+ * substantial ranges; the first range still has error precedence. */
+int32_t axyndra_layer_measure_members(const char *root, const char *const *paths,
+    const int64_t *bytes, const char *const *expected, int32_t count,
+    char *output, int64_t capacity) {
+    if (root == NULL || root[0] != '/' || paths == NULL || bytes == NULL ||
+        expected == NULL || count < 0 || (uint32_t)count > LA_MEMBER_LIMIT) return -EINVAL;
+    if (output != NULL && capacity < (int64_t)count * (LA_DIGEST_BYTES * 2)) return -EINVAL;
+    int64_t total = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        if (bytes[i] < 0 || bytes[i] > LA_MEMBER_BYTES_LIMIT - total) return -EINVAL;
+        total += bytes[i];
+    }
+    int root_fd = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (root_fd < 0) return -errno;
+    struct la_measure_range left = {root_fd, paths, bytes, expected, output, 0, count, 0};
+    struct la_measure_range right = left;
+    int64_t prefix = 0;
+    while (right.first < count && prefix + bytes[right.first] / 2 < total / 2) {
+        prefix += bytes[right.first++];
+    }
+    pthread_t worker;
+    if (prefix >= 1048576 && total - prefix >= 1048576 &&
+        pthread_create(&worker, NULL, la_measure_range_run, &right) == 0) {
+        left.end = right.first;
+        la_measure_range_run(&left);
+        if (pthread_join(worker, NULL) != 0) abort(); /* Cannot return borrowed arrays to the caller. */
+    } else {
+        la_measure_range_run(&left);
+    }
     close(root_fd);
-    return result;
+    return left.result != 0 ? left.result : right.result;
 }
 
 /* Local Merkle digest for a single unsealed file, used by tests to derive the

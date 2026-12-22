@@ -6823,3 +6823,27 @@ did three first-install tests, seven runtime-layer tests and both npm probes.
 The workflow provides a verity-capable filesystem and trusted Node/npm paths
 on hosted runners. Local checks covered the image feature and shell syntax,
 not the hosted mounts. The Skills approval and HTTP failures remain open.
+
+### E2542 - Product shard failures on the first corrected runner
+
+[Run 50959317937](https://github.com/lIlIIlIll/Axyndra/actions/runs/50959317937)
+passed contracts, frontend and all 28 non-Product packages on `6dc95706`.
+HTTP and all four Product shards stopped at failures.
+
+The local candidate requires AlwaysAsk approval for provider context reads,
+retains the managed worker's Context until collection, and checks managed
+history against the bound launch plan and its original input. Fork checks
+compare ordered history and recheck evidence after writes. Approval hashing
+streams the original framing. Stored plan invoices distinguish raw UTF-8
+from escaped JSON. MCP verifies the mounted executable against the running
+inode even when Linux reports a deleted backing file. Two joined readers
+can measure separate member ranges under one directory descriptor.
+
+On the pinned December 2 daily, 24 selected Product cases passed in isolated
+processes with the original 60-second limit (test binary `4f539d1acfe7`).
+These include the 16,384-message and near-8 MiB histories, five SQL mutation
+cases, managed Shell, Skills and six HTTP cases. On OverlayFS the 3 MiB
+JSON case timed out before parallel measurement and passed in 45.62 seconds
+afterward. The 1 MiB SSE case passed in 11.55 seconds. All 11 runtime-layer
+cases passed, including same-size changes in either range. Architecture
+passed. This does not establish a complete remote matrix or release result.

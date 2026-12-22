@@ -45,8 +45,20 @@ public class SqliteThreadSeedStore {
                     ]
                 )
                 let empty = encodeStoredValue(objectValue([]))
+                let users = HashMap<String, ThreadItem>()
+                let finished = HashMap<String, Int64>()
+                for (item in snapshot.items) {
+                    let id = item.turnId.value
+                    finished[id] = max(finished.get(id) ?? 0, item.createdAtMillis)
+                    if (item.kind == ItemKind.UserMessage || isContinuationHistoryDescription(item)) {
+                        users[item.id.value] = item
+                    }
+                }
                 for (turn in snapshot.turns) {
-                    let user = seedUserItem(snapshot.items, turn)
+                    let user = match (users.get(turn.userItemId.value)) {
+                        case Some(item) where item.turnId.value == turn.id.value => item
+                        case _ => throw IllegalArgumentException("completed seed Turn is missing its user Item")
+                    }
                     let runId = user.provenance.runId.getOrThrow()
                     transaction.execute(
                         "INSERT INTO turns " +
@@ -73,7 +85,7 @@ public class SqliteThreadSeedStore {
                             SqlParameter.Text(empty),
                             SqlParameter.Text(empty),
                             SqlParameter.Int64Value(user.createdAtMillis),
-                            SqlParameter.Int64Value(seedTurnFinishedAt(snapshot.items, turn))
+                            SqlParameter.Int64Value(finished[turn.id.value])
                         ]
                     )
                 }
@@ -500,22 +512,6 @@ func validateCompletedSeedProtocol(snapshot: AgentThreadSnapshot): Unit {
     if (!pending.isEmpty()) {
         throw IllegalArgumentException("seed Thread ends with incomplete ToolCall")
     }
-}
-
-func seedUserItem(items: Array<ThreadItem>, turn: TurnRecord): ThreadItem {
-    for (item in items where item.id.value == turn.userItemId.value &&
-        item.turnId.value == turn.id.value && (item.kind == ItemKind.UserMessage || isContinuationHistoryDescription(item))) {
-        return item
-    }
-    throw IllegalArgumentException("completed seed Turn is missing its user Item")
-}
-
-func seedTurnFinishedAt(items: Array<ThreadItem>, turn: TurnRecord): Int64 {
-    var value: Int64 = 0
-    for (item in items where item.turnId.value == turn.id.value) {
-        value = max(value, item.createdAtMillis)
-    }
-    value
 }
 
 func seedItemKind(kind: ItemKind): String {

@@ -20,8 +20,9 @@ private class PreparedFramedValueScan204 {
     private let bytes: Array<UInt8>
     private var offset: Int64 = 0
     private var nodes: Int64 = 0
+    private var textBytes: Int64 = 0
     init(bytes: Array<UInt8>) { this.bytes = bytes }
-    func peak204(): Int64 {
+    func peak204(planOnly!: Bool = false): Int64 {
         if (bytes.size > 8388608) { throw IllegalStateException("stored value exceeds 8 MiB") }
         value204(0)
         if (offset != bytes.size) { throw IllegalStateException("stored value has trailing bytes") }
@@ -30,7 +31,10 @@ private class PreparedFramedValueScan204 {
             throw LogicalJsonPayloadError("prepared value copy invoice overflow") }
         // Includes the private byte/String copies, the original parser DOM,
         // its transient lists/frames and the complete normalized plan copy.
-        131072 + bytes.size * 64 + nodes * 2048
+        // Text frames are disjoint raw UTF-8, not escaped JSON. Use the
+        // Store's four raw and eight decoded extents; keep full structural costs.
+        let raw = if (planOnly) { textBytes } else { 0 }
+        131072 + (bytes.size - raw) * 64 + raw * 12 + nodes * 2048
     }
     private func value204(depth: Int64): Unit {
         if (depth > 64 || offset >= bytes.size) {
@@ -40,7 +44,8 @@ private class PreparedFramedValueScan204 {
         let tag = bytes[offset]; offset++
         match (tag) {
             case b'n' | b't' | b'f' => ()
-            case b'd' | b's' => let _ = frame204()
+            case b'd' => let _ = frame204()
+            case b's' => textBytes += frame204()[1]
             case b'l' =>
                 let count = count204()
                 for (_ in 0..count) { value204(depth + 1) }
@@ -123,14 +128,13 @@ class PreparedPlanCopyPhase204 {
         bytes = Some(buffer)
         for (index in 0..size) { buffer[index] = source.byteAt(index) }
         if (source.byteCount != size) { throw IllegalStateException("prepared byte count changed while copying") }
-        copyPeak = preparedFramedValueCopyPeak204(buffer)
+        copyPeak = PreparedFramedValueScan204(buffer).peak204(planOnly: true)
         payment.getOrThrow().ensureRetainedPeak(copyPeak)
         encoded = Some(String.fromUtf8(buffer))
         plan = Some(decodePreparedOperationPlan204(encoded.getOrThrow()))
-        // The original full SQL/codec invoice remains additive to the live
-        // receiver copy; neither invoice nor the original bank cap is reduced.
+        // The Store's framed encoder and SQL work overlap the receiver copy.
         let meter = HubProcessPlanInvoice180({ minimum => fundWork204(minimum) })
-        meter.includePlan(plan.getOrThrow())
+        meter.includeStoredPlan(plan.getOrThrow())
         fundWork204(meter.retainedPeak())
     }
     private func fundWork204(minimum: Int64): Unit {

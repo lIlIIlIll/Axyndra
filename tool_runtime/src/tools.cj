@@ -2329,7 +2329,11 @@ public class DefaultCapabilityPolicy <: CapabilityPolicy {
         // effect is ReadOnly. Reviewing it cannot approve the later mutation.
         if (effectiveMode != ApprovalMode.Yolo && isContextReadPlan(plan) &&
             (contextReadResourceRequiresApproval(plan.canonicalArguments) ||
-                requiresCapability(plan.requiredCapabilities, CapabilityKind.ExtensionInvoke))) {
+                requiresCapability(plan.requiredCapabilities, CapabilityKind.ExtensionInvoke) ||
+                (effectiveMode == ApprovalMode.AlwaysAsk &&
+                    httpIntentText(plan.canonicalArguments, "schema") == CONTEXT_READ_RESOURCE_SCHEMA &&
+                    httpIntentText(plan.canonicalArguments.field("binding") ?? nullValue(), "schema") ==
+                        "axyndra.context-provider-read/v1"))) {
             return PolicyDecision(PermissionRequirement.Confirm,
                 reason: "host classified resource read requires exact one-time approval")
         }
@@ -3493,7 +3497,7 @@ public class ToolPipeline {
     private func managedJobRegistration(source: PreparedInvocationSource, name: String): ?ToolRegistration {
         match (managedJobRoot(source)) {
             case Some(root) =>
-                if (source.kind != PreparedInvocationSourceKind.Direct || root.validateLiveSource().isError()) { return None }
+                if (root.call.name != name || root.validateLiveSource().isError()) { return None }
                 let selected = catalog.find(name, threadId: Some(root.managedJob.getOrThrow().binding.parentThreadId))
                 match (selected) { case Some(value) => if (value.descriptor.hostServiceOnly || value.descriptor.controlOnly) { None } else { selected }
                     case None => None }
@@ -3844,7 +3848,20 @@ public class ToolPipeline {
             // permission: every original Store/source/capability check remains.
             match (prepared.source.operationRoot) {
                 case Some(root) => if (root.toolName() != pipelineCall204(context, prepared).name) {
-                    let actual = match (registrationForRun(context, root.toolName(), allowHostService: true)) {
+                    // Only the root lease follows the sealed job's parent Thread.
+                    // The child registration and its authority remain on the child Run.
+                    let selected = if (managedJobRoot(prepared.source).isSome()) {
+                        if (prepared.source.kind != PreparedInvocationSourceKind.Derived ||
+                            !exactServiceChildTargetAllowed(context, prepared.source, prepared.borrowOperationPlanFrame204())) {
+                            return Result.Err(AgentError(AgentErrorKind.PermissionDenied,
+                                "task.managed_job_context_changed", "managed service handoff lost its original binding"))
+                        }
+                        match (validatePreparedSourceContext(context, prepared.source)) {
+                            case Result.Err(error) => return Result.Err(error)
+                            case Result.Ok(_) => managedJobRegistration(prepared.source, root.toolName())
+                        }
+                    } else { registrationForRun(context, root.toolName(), allowHostService: true) }
+                    let actual = match (selected) {
                         case Some(value) => value; case None => return Result.Err(AgentError(AgentErrorKind.PermissionDenied,
                             "tool.root_registration_revoked", "canonical root executor is unavailable before handoff"))
                     }
@@ -7188,13 +7205,17 @@ public func requiredCapabilitiesArgumentHash(
     call: ToolCall,
     capabilities: Array<Capability>
 ): String {
-    var source = call.name + "\u{001f}" +
-        canonicalApprovalValue(call.arguments)
+    let digest = ApprovalHashWriter()
+    digest.append(call.name)
+    digest.append("\u{001f}")
+    digest.value(call.arguments)
     for (capability in capabilities) {
-        source += "\u{001f}" + capabilityName(capability.kind) +
-            "\u{001f}" + capability.resource
+        digest.append("\u{001f}")
+        digest.append(capabilityName(capability.kind))
+        digest.append("\u{001f}")
+        digest.append(capability.resource)
     }
-    approvalHash(source)
+    digest.finish()
 }
 
 public func approvalRiskFlags(
@@ -7409,15 +7430,50 @@ func containsAny(source: String, values: Array<String>): Bool {
     false
 }
 
-func approvalHash(source: String): String {
-    var hash: UInt64 = 1469598103934665603
-    let bytes = unsafe { source.rawData() }
-    var index: Int64 = 0
-    while (index < bytes.size) {
-        hash = (hash ^ UInt64(bytes[index])).wrappingMul(1099511628211)
-        index += 1
+// Match canonicalApprovalValue byte for byte without retaining an argument
+// string or an array of fields in the audit producer.
+private class ApprovalHashWriter {
+    private var hash: UInt64 = 1469598103934665603
+
+    func append(source: String): Unit {
+        let bytes = unsafe { source.rawData() }
+        for (index in 0..bytes.size) {
+            hash = (hash ^ UInt64(bytes[index])).wrappingMul(1099511628211)
+        }
     }
-    hash.toString()
+
+    func value(node: AgentValue): Unit {
+        match (node.unifiedKind) {
+            case ValueKind.Text => append("t:"); append(node.text)
+            case ValueKind.List =>
+                append("[")
+                let items = node.asArray()
+                for (index in 0..items.size()) {
+                    value(items.get(index).getOrThrow())
+                    append(";")
+                }
+                append("]")
+            case ValueKind.Object =>
+                append("{")
+                let fields = node.asObject()
+                for (index in 0..fields.size()) {
+                    append(fields.nameAt(index))
+                    append("=")
+                    value(fields.valueAt(index))
+                    append(";")
+                }
+                append("}")
+            case _ => append(canonicalApprovalValue(node))
+        }
+    }
+
+    func finish(): String { hash.toString() }
+}
+
+func approvalHash(source: String): String {
+    let digest = ApprovalHashWriter()
+    digest.append(source)
+    digest.finish()
 }
 
 func canonicalApprovalValue(value: AgentValue): String {

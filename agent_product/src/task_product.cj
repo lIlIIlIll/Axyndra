@@ -697,7 +697,7 @@ public class ProductTaskRuntime {
     // Keep their exact data payments rooted; worker completion/prune/GC never
     // refunds them. Typed background consumption/retirement remains OPEN.
     private let projectionUnretired151 = ArrayList<HostPaidValueProjection151>()
-    private let ownedWorkers = ArrayList<Future<Unit>>()
+    private let ownedWorkers = ArrayList<ProductPluginChildPhysicalWorker111>()
     private let ownedPluginWorkers111 = ArrayList<ProductPluginChildPhysicalWorker111>()
     private var closing = false
     private var listenerCounter: Int64 = 0
@@ -977,7 +977,7 @@ public class ProductTaskRuntime {
             }
         } finally { lock.unlock() }
     }
-    private func startOwnedWorker(action: () -> Unit): Result<Unit> {
+    private func startOwnedWorker(action: () -> Unit, worker!: ProductPluginChildPhysicalWorker111 = ProductPluginChildPhysicalWorker111()): Result<Unit> {
         lock.lock()
         try {
             if (closing) {
@@ -988,9 +988,13 @@ public class ProductTaskRuntime {
                 ))
             }
             try {
-                ownedWorkers.add(spawn { action() })
+                ownedWorkers.add(worker)
+                worker.worker = Some(spawn { action() })
                 Result.Ok(())
             } catch (_: Exception) {
+                if (!ownedWorkers.isEmpty() && refEq(ownedWorkers[ownedWorkers.size - 1], worker)) {
+                    ownedWorkers.remove(at: ownedWorkers.size - 1)
+                }
                 taskError("task.worker_start_failed", "background worker could not be started")
             }
         } finally {
@@ -1030,10 +1034,7 @@ public class ProductTaskRuntime {
                     job.projectionPayment151.isSome()) { return true }
             }
             for (message in hubMessages) { if (!message.consumed) { return true } }
-            for (worker in ownedWorkers) {
-                try { if (worker.tryGet().isNone()) { return true } }
-                catch (_: Exception) { return true }
-            }
+            for (worker in ownedWorkers) { if (!worker.returned()) { return true } }
             for (worker in ownedPluginWorkers111) { if (!worker.returned()) { return true } }
             false
         } finally { lock.unlock() }
@@ -1055,7 +1056,7 @@ public class ProductTaskRuntime {
     private func closeOriginalWorkerFrame204(): Result<Unit> {
         let targets = ArrayList<ProductSubagentSnapshot>()
         let jobTargets = ArrayList<ProductAsyncJobKey>()
-        let workers: Array<Future<Unit>>
+        let workers: Array<ProductPluginChildPhysicalWorker111>
         let pluginWorkers111: Array<ProductPluginChildPhysicalWorker111>
         let supervisor: ?ProductProcessSupervisor
         let runtime: ?ProductRuntime
@@ -1092,7 +1093,7 @@ public class ProductTaskRuntime {
         var firstError = ""
         for (worker in workers) {
             try {
-                worker.get()
+                worker.collect()
             } catch (error: Exception) {
                 if (firstError == "") { firstError = error.message }
             }
@@ -1760,9 +1761,19 @@ public class ProductTaskRuntime {
                 case Result.Ok(_) => () }
             snapshot = job.snapshot()
         } finally { lock.unlock() }
-        match (startOwnedWorker({ => runManagedJob(vnext, context, prepared.call, key, handle) })) {
+        // The task can start after the executor's borrowed Context has retired.
+        let worker = ProductPluginChildPhysicalWorker111()
+        let launched = try {
+            let retained = worker.retainForWorker(context)
+            startOwnedWorker({ => runManagedJob(vnext, retained, key, handle) }, worker: worker)
+        } catch (_: LogicalJsonPayloadError) {
+            Result<Unit>.Err(AgentError(AgentErrorKind.BudgetExceeded,
+                "task.managed_context_capacity", "cannot retain the managed worker context"))
+        }
+        match (launched) {
             case Result.Err(error) =>
-                reservation.cancel(); finishManagedJob(context, prepared.call, key, handle,
+                worker.releaseContext()
+                reservation.cancel(); finishManagedJob(key, handle,
                     ProductManagedJobExecution(Result.Err(error), ExecutionUsage(), true, handle.operationId))
                 return Result.Err(error)
             case Result.Ok(_) => () }
@@ -1771,7 +1782,7 @@ public class ProductTaskRuntime {
     }
 
     private func runManagedJob(vnext: ProductVnextControl, context: ToolInvocationContext,
-        call: ToolCall, key: ProductAsyncJobKey, handle: ProductManagedJobHandle): Unit {
+        key: ProductAsyncJobKey, handle: ProductManagedJobHandle): Unit {
         var admitted = false
         let outcome = try {
             var failure: ?AgentError = None
@@ -1798,7 +1809,7 @@ public class ProductTaskRuntime {
                 "task.managed_job_worker_unknown", "managed job worker requires reconciliation")),
                 handle.budget.snapshot(), !admitted, handle.operationId)
         }
-        finishManagedJob(context, call, key, handle, outcome)
+        finishManagedJob(key, handle, outcome)
     }
 
     private func markManagedJobExecuting(key: ProductAsyncJobKey): Result<Unit> {
@@ -1812,6 +1823,14 @@ public class ProductTaskRuntime {
     }
 
     private func retryManagedCleanup(): Unit {
+        let returned = ArrayList<ProductPluginChildPhysicalWorker111>()
+        lock.lock()
+        try {
+            for (worker in ownedWorkers where worker.returned() && !worker.originalFutureAliasesReturned180()) {
+                returned.add(worker)
+            }
+        } finally { lock.unlock() }
+        for (worker in returned) { worker.collect() }
         let pending = ArrayList<(String, ProductManagedJobHandle)>()
         lock.lock()
         try { for ((id, handle) in managedJobs) {
@@ -1845,7 +1864,7 @@ public class ProductTaskRuntime {
         match (settled) { case Result.Err(error) => Result.Err(error); case Result.Ok(_) => Result.Ok(()) }
     }
 
-    private func finishManagedJob(context: ToolInvocationContext, call: ToolCall, key: ProductAsyncJobKey,
+    private func finishManagedJob(key: ProductAsyncJobKey,
         handle: ProductManagedJobHandle, outcome: ProductManagedJobExecution): Unit {
         let snapshot: ProductAsyncJobSnapshot
         var notify = false
@@ -1887,7 +1906,7 @@ public class ProductTaskRuntime {
                 case Result.Ok(_) => notify = job.status != "recovery_required" }
             snapshot = job.snapshot()
         } finally { lock.unlock() }
-        deliverBackgroundSnapshot(context, call, key, snapshot, notify)
+        deliverBackgroundSnapshot(key, snapshot, notify)
     }
 
     private func deliverSubagentMessage196(
@@ -5266,8 +5285,6 @@ public class ProductTaskRuntime {
 
 
     private func deliverBackgroundSnapshot(
-        context: ToolInvocationContext,
-        call: ToolCall,
         key: ProductAsyncJobKey,
         snapshot: ProductAsyncJobSnapshot,
         emitSettlement: Bool
@@ -5278,8 +5295,6 @@ public class ProductTaskRuntime {
         } else if (snapshot.status == "recovery_required") {
             emitJobEvent("recovery_required", snapshot)
         }
-        let _ = context
-        let _ = call
     }
 
     private func prepareJobSettlementLocked(job: ProductAsyncJobState): Unit {

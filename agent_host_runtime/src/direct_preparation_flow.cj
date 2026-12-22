@@ -283,6 +283,12 @@ func settleUnpreparedDirectParent(operations: OperationRuntimePort, runtime: Age
         execution, result.receiptId, agentUtcMillis(), expectedRunId: Some(context.runId), expectedEpoch: Some(context.epoch))) {
         case Result.Err(error) => Result.Err(error)
         case Result.Ok(_) =>
+            // A stale service binding is a known tool refusal. Expose the
+            // typed cause only after the canonical rejection has settled.
+            if (cause.code == "plugin.lifecycle_invocation_stale") {
+                return Result.Ok(ToolInvocationResult.Completed(
+                    recoverableToolResult(call.callId, cause, receiptId: result.receiptId)))
+            }
             // The original cause is the only accurate explanation of why the
             // Direct call was rejected, so it is preserved instead of being
             // replaced by a synthetic success result. The rejection itself is

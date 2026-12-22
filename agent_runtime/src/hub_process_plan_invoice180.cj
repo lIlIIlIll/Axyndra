@@ -19,6 +19,8 @@ public class HubProcessPlanInvoice180 {
     private var entries: Int64 = 128
     private let fundScalar:(Int64)->Unit
     private var graphNodes:Int64=0
+    private var framedTextBytes: Int64 = 0
+    private var storedArguments = false
     public init(fundScalar:(Int64)->Unit) {this.fundScalar=fundScalar}
     private func text(value: String): Unit { add(value.size, 1) }
     private func add(bytes: Int64, nodes: Int64): Unit {
@@ -29,12 +31,20 @@ public class HubProcessPlanInvoice180 {
     private func graph(value: AgentValue): Unit {
         graphNodes=0;borrowGraph180(value,0)
     }
-    private func borrowGraph180(value:AgentValue,depth:Int64):Unit{
+    private func borrowGraph180(value:AgentValue,depth:Int64,hashOnly!:Bool=false):Unit{
         graphNodes+=1
         if(depth>64 || graphNodes>65536){throw LogicalJsonPayloadError("original process plan JSON shape exceeds its bound")}
         if(value.unifiedKind==ValueKind.Text){
             if(value.text.size>(Int64.Max-2)/6){throw LogicalJsonPayloadError("process plan string invoice overflow")}
-            add(value.text.size*6+2,1)
+            if (storedArguments) {
+                // Length-framed UTF-8 never expands to JSON escapes. The
+                // stored encoder and SQL path pay for full raw copies instead.
+                if (value.text.size > (Int64.Max - framedTextBytes) / 12) {
+                    throw LogicalJsonPayloadError("stored plan text invoice overflow")
+                }
+                framedTextBytes += value.text.size * 12
+                add(22, 1)
+            } else { add(if (hashOnly) { 2 } else { value.text.size*6+2 },1) }
         }else if(value.unifiedKind==ValueKind.Number){
             // Only the original numeric writer is used. Scalar temporaries
             // are prepaid in this already registered same-bank phase.
@@ -49,17 +59,24 @@ public class HubProcessPlanInvoice180 {
         else if(value.unifiedKind==ValueKind.Boolean){add(5,1)}
         else if(value.unifiedKind==ValueKind.List){
             add(2,1);let values=value.asArray()
-            for(index in 0..values.size()){add(1,0);borrowGraph180(values.get(index).getOrThrow(),depth+1)}
+            for(index in 0..values.size()){add(1,0);borrowGraph180(values.get(index).getOrThrow(),depth+1,hashOnly:hashOnly)}
         }else if(value.unifiedKind==ValueKind.Object){
             add(2,1);let fields=value.asObject()
             for(index in 0..fields.size()){
                 graphNodes+=1;let name=fields.nameAt(index)
                 if(name.size>(Int64.Max-4)/6){throw LogicalJsonPayloadError("process plan field invoice overflow")}
-                add(name.size*6+4,1);borrowGraph180(fields.valueAt(index),depth+1)}
+                add(if (hashOnly) { 4 } else { name.size*6+4 },1)
+                borrowGraph180(fields.valueAt(index),depth+1,hashOnly:hashOnly)}
         }else{throw LogicalJsonPayloadError("unsupported original process plan value")}
     }
+    public func includeStoredPlan(plan: NormalizedOperationPlan): Unit {
+        storedArguments = true
+        try { includePlan(plan) } finally { storedArguments = false }
+    }
     public func includePlan(plan: NormalizedOperationPlan): Unit {
-        text(plan.toolName); text(plan.policyVersion); graph(plan.canonicalArguments); text(plan.cwd)
+        text(plan.toolName); text(plan.policyVersion); graph(plan.canonicalArguments)
+        storedArguments = false
+        text(plan.cwd)
         for (value in plan.approvedWriteRoots) { text(value) }
         text(plan.idempotencyKey); text(plan.bindingDigest)
         text(plan.implementation.toolId); text(plan.implementation.toolVersion)
@@ -104,6 +121,12 @@ public class HubProcessPlanInvoice180 {
         add(facts * 1024 + factBytes * 6, facts * 128)
     }
     public func includeRequest180(request:AgentValue):Unit{graph(request)}
+    // Only the streaming approval hash borrows text and keys. Keep the
+    // numeric writer, node, depth and scanner charges for the full traversal.
+    public func includeApprovalHashInput(request: AgentValue): Unit {
+        graphNodes = 0
+        borrowGraph180(request, 0, hashOnly: true)
+    }
     public func includeRoot(value: HubProcessRootHandoff180): Unit {
         includePlan(value.plan)
         for (scalar in [value.nonce, value.parent.value, value.child.value, value.run.value,
@@ -115,7 +138,9 @@ public class HubProcessPlanInvoice180 {
         if (extent > (Int64.Max - 131072) / 64 || entries >
             (Int64.Max - 131072 - extent * 64) / 2048) {
             throw LogicalJsonPayloadError("process complete codec SUM overflow") }
-        131072 + extent * 64 + entries * 2048
+        let base = 131072 + extent * 64 + entries * 2048
+        if (framedTextBytes > Int64.Max - base) { throw LogicalJsonPayloadError("stored plan SUM overflow") }
+        base + framedTextBytes
     }
 }
 class HubProcessPlanScalar180 <: OutputStream{

@@ -2052,28 +2052,27 @@ func validateSnapshot(snapshot: AgentThreadSnapshot): Unit {
     if (snapshot.thread.nextItemOrdinal != snapshot.items.size + 1) {
         throw IllegalArgumentException("thread snapshot item ordinal is inconsistent")
     }
-    let itemIds = HashSet<String>()
+    let itemsById = HashMap<String, ThreadItem>()
     for (index in 0..snapshot.items.size) {
         let item = snapshot.items[index]
         if (item.threadId.value != snapshot.thread.id.value || item.ordinal != index + 1 ||
-            itemIds.contains(item.id.value)) {
+            itemsById.contains(item.id.value)) {
             throw IllegalArgumentException("thread snapshot contains inconsistent items")
         }
-        itemIds.add(item.id.value)
+        itemsById[item.id.value] = item
     }
     let turnIds = HashSet<String>()
     for (index in 0..snapshot.turns.size) {
         let turn = snapshot.turns[index]
         if (turn.threadId.value != snapshot.thread.id.value || turn.ordinal != index + 1 ||
-            turnIds.contains(turn.id.value) || !itemIds.contains(turn.userItemId.value)) {
+            turnIds.contains(turn.id.value) || !itemsById.contains(turn.userItemId.value)) {
             throw IllegalArgumentException("thread snapshot contains inconsistent turns")
         }
-        for (initial in snapshot.items where initial.id.value == turn.userItemId.value) {
-            if (initial.turnId.value != turn.id.value ||
-                (initial.kind != ItemKind.UserMessage && !isOwnedDirectInitiator(initial) && !isInternalModelMaintenanceInitiator(initial) && !isContinuationInitiatorDescription(initial) &&
-                    !(turn.state == TurnState.Completed && (isContinuationHistoryDescription(initial) || isCompletedInitiatorHistory173e(initial))))) {
-                throw IllegalArgumentException("thread snapshot contains an invalid Turn initiator")
-            }
+        let initial = itemsById[turn.userItemId.value]
+        if (initial.turnId.value != turn.id.value ||
+            (initial.kind != ItemKind.UserMessage && !isOwnedDirectInitiator(initial) && !isInternalModelMaintenanceInitiator(initial) && !isContinuationInitiatorDescription(initial) &&
+                !(turn.state == TurnState.Completed && (isContinuationHistoryDescription(initial) || isCompletedInitiatorHistory173e(initial))))) {
+            throw IllegalArgumentException("thread snapshot contains an invalid Turn initiator")
         }
         turnIds.add(turn.id.value)
     }

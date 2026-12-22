@@ -80,39 +80,42 @@ private func requireFullOriginalCorpusFrame173d(f: CompactionPolicyFixture, targ
     let expectedCount: Int64 = if (wide) { 16384 } else { 1 }
     @Expect(f.database.scalarInt("SELECT COUNT(*) FROM items WHERE thread_id=" + sqliteText(f.session.value)), expectedCount)
     @Expect(f.database.scalarInt("SELECT COUNT(*) FROM items WHERE thread_id=" + sqliteText(target.value)), expectedCount)
-    var ordinal: Int64 = 1
-    while (ordinal <= expectedCount) {
-        // One complete source/target row pair; never a 16K history snapshot.
-        let rows = f.database.query("SELECT source.kind,source.payload,target.kind,target.payload " +
-            "FROM items source JOIN items target ON target.ordinal=source.ordinal " +
-            "WHERE source.thread_id=? AND target.thread_id=? AND source.ordinal=?",
-            [SqlParameter.Text(f.session.value), SqlParameter.Text(target.value), SqlParameter.Int64Value(ordinal)])
-        @Expect(rows.size, 1); @Expect(rows[0].required(0), rows[0].required(2))
-        @Expect(rows[0].required(1) == rows[0].required(3))
-        if (!wide) { @Expect(rows[0].required(1).size > 8388608 - 65536 && rows[0].required(1).size <= 8388608) }
-        ordinal++
+    // Compare every byte in SQLite, including embedded NULs. Only a count
+    // crosses the driver; a missing ordinal cannot be hidden by equal totals.
+    let matched = f.database.scalarInt("SELECT COUNT(*) FROM items source JOIN items target " +
+        "ON target.ordinal=source.ordinal WHERE source.thread_id=" + sqliteText(f.session.value) +
+        " AND target.thread_id=" + sqliteText(target.value) + " AND source.kind=target.kind " +
+        "AND CAST(source.payload AS BLOB)=CAST(target.payload AS BLOB) " +
+        "AND source.ordinal BETWEEN 1 AND " + expectedCount.toString())
+    @Expect(matched, expectedCount)
+    if (!wide) {
+        let size = f.database.scalarInt("SELECT length(CAST(payload AS BLOB)) FROM items WHERE thread_id=" +
+            sqliteText(f.session.value))
+        @Expect(size > 8388608 - 65536 && size <= 8388608)
     }
 }
 
 @Test
 class InstalledCompletedThreadFork173dTests {
     @TestCase
-    func originalNearEightMiBCellAnd16384ShortMessagesStayOnSameUnreducedBank173d(): Unit {
-        for (wide in [false, true]) {
-            let f = CompactionPolicyFixture(hybrid: false, seedDefaultHistory: false)
-            try {
-                // This API charges eight physical bytes per logical byte:
-                // 8 MiB prepays the original 64 MiB oracle, on the same bank.
-                let seed = reserveNativeControlMetadata(8388608)
-                try { seedFullOriginalCorpusFrame173d(f, wide) } finally { seed.close() }
-                let before = completedForkExecutionCount173d(f.database)
-                let target = SessionId("full-corpus-fork173d")
-                @Expect(f.product.forkSession(f.session, target).isOk())
-                let oracle = reserveNativeControlMetadata(8388608)
-                try { requireFullOriginalCorpusFrame173d(f, target, wide) } finally { oracle.close() }
-                expectCompletedForkCounts173d(f.database, before)
-            } finally { f.close() }
-        }
+    func originalNearEightMiBCellStaysOnSameBank(): Unit { checkOriginalCorpus(false) }
+
+    @TestCase
+    func original16384ShortMessagesStayOnSameBank(): Unit { checkOriginalCorpus(true) }
+
+    private func checkOriginalCorpus(wide: Bool): Unit {
+        let f = CompactionPolicyFixture(hybrid: false, seedDefaultHistory: false)
+        try {
+            let seed = reserveNativeControlMetadata(8388608)
+            try { seedFullOriginalCorpusFrame173d(f, wide) } finally { seed.close() }
+            let before = completedForkExecutionCount173d(f.database)
+            let target = SessionId("full-corpus-fork173d")
+            @Expect(f.product.forkSession(f.session, target).isOk())
+            // Two 8 MiB cells plus both BLOB conversions, no Cangjie payload copies.
+            let oracle = reserveNativeControlMetadata(4194304)
+            try { requireFullOriginalCorpusFrame173d(f, target, wide) } finally { oracle.close() }
+            expectCompletedForkCounts173d(f.database, before)
+        } finally { f.close() }
     }
     @TestCase
     func indexedFullContentAndProvenanceDigestMatchesOriginalWholeCodec173d(): Unit {

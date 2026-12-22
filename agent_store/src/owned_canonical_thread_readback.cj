@@ -147,6 +147,13 @@ func ownedThreadReadbackDecode(tx: SqliteTransaction, thread: ThreadId, ordinal:
         extraRetained: journalStreamAdd(headerPeak, contextReadMetadataRawPeak(payload.bytes)))
     if (payloadMeter.complete() != payload.nodes || provenanceMeter.complete() != provenance.nodes) {
         throw IllegalStateException("canonical cell grammar or node extent changed") }
+    decodeMeasuredThreadRow(tx, thread, ordinal, row, journalStreamAdd(payload.bytes, provenance.bytes),
+        journalStreamAdd(payload.nodes, provenance.nodes), owner, headerPeak, guard)
+}
+
+func decodeMeasuredThreadRow(tx: SqliteTransaction, thread: ThreadId, ordinal: Int64, row: SqliteRow,
+    bytes: Int64, nodes: Int64, owner: LogicalJsonOwnerReservation, headerPeak: Int64,
+    guard: () -> Result<Unit>): ThreadItem {
     let content = decodeStoredThreadContent(row.required(4))
     if (storedItemKind(threadItemKind(content)) != row.required(3)) {
         throw IllegalStateException("durable Item kind and payload disagree") }
@@ -154,8 +161,8 @@ func ownedThreadReadbackDecode(tx: SqliteTransaction, thread: ThreadId, ordinal:
         content, decodeStoredProvenance(row.required(5)), createdAtMillis: journalStreamInteger(row.required(6)))
     if(isCompletedInitiatorHistory173e(item)){
         completedInitiatorRequireHistory173e(tx,item,owner,journalStreamAdd(headerPeak,journalStreamAdd(4194304,
-            journalStreamAdd(ownedThreadReadbackMultiply(journalStreamAdd(payload.bytes,provenance.bytes),12),
-                ownedThreadReadbackMultiply(journalStreamAdd(payload.nodes,provenance.nodes),1024)))),guard)}
+            journalStreamAdd(ownedThreadReadbackMultiply(bytes,12),
+                ownedThreadReadbackMultiply(nodes,1024)))),guard)}
     journalStreamCheck(guard); item
 }
 

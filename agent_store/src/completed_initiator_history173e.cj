@@ -300,7 +300,19 @@ func completedInitiatorVisitOriginal173e(tx: SqliteTransaction,item: ThreadItem,
             payment.raw173e(tx,"o.normalized_plan",suffix,args,{_,planRaw=>
                 payment.withDecoded173e(planRaw,{=>
                 let plan=decodeOperationPlan(planRaw)
-                if(plan.toolName!=call.name || !canonicalAgentValuesEqual(plan.canonicalArguments,call.arguments)){
+                // A managed call stores the original input, not the host's
+                // frozen service envelope. Its bound origin covers that whole plan.
+                let arguments = match (item.provenance.directOrigin.getOrThrow()) {
+                    case DirectCallOrigin.ManagedJob(binding) =>
+                        if (!isManagedJobLaunchPlan(plan) || call.callId != binding.parentCallId ||
+                            modelPolicySha256Text(planRaw) != binding.planDigest ||
+                            encodeOperationPlan(plan) != planRaw) {
+                            throw IllegalStateException("completed managed launch plan differs from its bound origin")
+                        }
+                        plan.canonicalArguments.field("input").getOrThrow()
+                    case _ => plan.canonicalArguments
+                }
+                if(plan.toolName!=call.name || !canonicalAgentValuesEqual(arguments,call.arguments)){
                     throw IllegalStateException("completed original whole plan no longer binds its actual ToolCall")}})})
             payment.raw173e(tx,"result.payload",suffix,args,{_,resultRaw=>
                 payment.withDecoded173e(resultRaw,{=>

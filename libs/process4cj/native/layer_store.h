@@ -471,4 +471,19 @@ int32_t axyndra_layer_same_file(const char *left, const char *right) {
     return result;
 }
 
+/* A --ro-bind-data executable has an unlinked backing file. Only accept
+ * the mounted path if it still names the running image, never a replacement. */
+int32_t axyndra_layer_running_image(const char *path) {
+    int fd = axyndra_layer_open_no_symlinks(path);
+    if (fd < 0) return fd;
+    struct stat image;
+    struct stat mounted;
+    int result = 0;
+    if (stat("/proc/self/exe", &image) < 0 || fstat(fd, &mounted) < 0) result = -errno;
+    else if (S_ISREG(image.st_mode) && image.st_dev == mounted.st_dev &&
+             image.st_ino == mounted.st_ino) result = 1;
+    axyndra_layer_close(fd);
+    return result;
+}
+
 #endif /* AXYNDRA_LAYER_STORE_H */

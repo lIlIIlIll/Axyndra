@@ -119,6 +119,25 @@ private func layerTestExpectedDigest(root: String): String {
 @Test
 class PluginPackageRuntimeLayerTests {
     @TestCase
+    func bothLargeMemberRangesRejectSameSizeChanges(): Unit {
+        let root = canonicalize(Directory.createTemp("/tmp")).toString()
+        try {
+            let _ = layerTestPackage(root, [("libone.so", 1048576, false), ("libsecond.so", 1048576, false)])
+            let expected = layerTestExpectedDigest(root)
+            for (name in ["libone.so", "libsecond.so"]) {
+                let path = Path(root).join("lib/" + name)
+                let bytes = File.readFrom(path)
+                bytes[0] = 255u8
+                File.writeTo(path, bytes)
+                @Expect(layerTestErrorCode(root), "plugin.runtime_layer_measure_failed")
+                bytes[0] = UInt8(name.size)
+                File.writeTo(path, bytes)
+                @Expect(layerTestErrorCode(root), "unexpected-ok:" + expected)
+            }
+        } finally { remove(root, recursive: true) }
+    }
+
+    @TestCase
     func validMarkerReproducesV3FramingAndExposesRows(): Unit {
         let root = canonicalize(Directory.createTemp("/tmp")).toString()
         try {

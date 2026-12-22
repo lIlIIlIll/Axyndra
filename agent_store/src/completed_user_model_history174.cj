@@ -640,33 +640,32 @@ class CompletedUserThreadEvidence174 {
         if (persisted) { persistedHeads++;persistedCells=journalStreamAdd(persistedCells,cells) }
     }
 }
-func completedUserThreadEvidence174(tx: SqliteTransaction,thread: ThreadId,header: CompletedForkHeader173d,
-    forkPayment: CompletedForkPayment173d,current: () -> Result<Unit>): String {
-    forkPayment.transient173d(131072)
-    let state=CompletedUserThreadEvidence174()
-    var ordinal: Int64=1
-    while (ordinal<header.next) {
-        completedForkWithItem173d(tx,thread,header.revision,ordinal,forkPayment,current,{item,_,_=>
-            forkPayment.owner.ensureRetainedPeak(forkPayment.extra173d(journalStreamAdd(forkPayment.rowPeak,131072)))
-            let payment=CompletedInitiatorPayment173e(forkPayment.owner,forkPayment.extra173d(forkPayment.rowPeak),current)
-            payment.withPeak173e(131072,{=>
-            if (completedUserOriginal174(item)) {
-                let ids=completedUserParameters174(item,payment)
-                if (completedUserCount174(tx,"SELECT COUNT(*) FROM runs WHERE thread_id=? AND turn_id=?",[ids[0],ids[1]])>0) {
-                    completedUserWithOriginalAnchor174(tx,item,payment,{anchor=>
-                        payment.fund173e(131072)
-                        let evidence=CompletedUserEvidence174()
-                        completedUserVisitOriginal174(tx,item,anchor,evidence,None<CompletedUserTarget174>,payment)
-                        state.add174(item,evidence.digest,evidence.cells,false)
-                    })
-                }
-            } else if (completedUserFork174(item)) {
-                let _=completedUserWithStoredHistory174(tx,item,payment,{history=>state.add174(item,history.evidenceDigest,history.evidenceCells,true)})
+func completedUserItemEvidence174(tx: SqliteTransaction, item: ThreadItem, state: CompletedUserThreadEvidence174,
+    forkPayment: CompletedForkPayment173d, current: () -> Result<Unit>): Unit {
+    if (!completedUserOriginal174(item) && !completedUserFork174(item)) { return }
+    forkPayment.simultaneous173d(131072)
+    let payment = CompletedInitiatorPayment173e(forkPayment.owner, forkPayment.extra173d(forkPayment.rowPeak), current)
+    payment.withPeak173e(131072, { =>
+        if (completedUserOriginal174(item)) {
+            let ids = completedUserParameters174(item, payment)
+            if (completedUserCount174(tx, "SELECT COUNT(*) FROM runs WHERE thread_id=? AND turn_id=?", [ids[0], ids[1]]) > 0) {
+                completedUserWithOriginalAnchor174(tx, item, payment, { anchor =>
+                    payment.fund173e(131072)
+                    let evidence = CompletedUserEvidence174()
+                    completedUserVisitOriginal174(tx, item, anchor, evidence, None<CompletedUserTarget174>, payment)
+                    state.add174(item, evidence.digest, evidence.cells, false)
+                })
             }
+        } else {
+            let _ = completedUserWithStoredHistory174(tx, item, payment, { history =>
+                state.add174(item, history.evidenceDigest, history.evidenceCells, true)
             })
-        })
-        ordinal++
-    }
+        }
+    })
+}
+
+func completedUserThreadEvidence174(tx: SqliteTransaction, thread: ThreadId, state: CompletedUserThreadEvidence174,
+    current: () -> Result<Unit>): String {
     // The independent thread ledger catches a missing whole User header/cell
     // group while any evidence marker remains. Orphan markers also fail.
     // Removing ALL markers, headers and cells erases the distinction from a

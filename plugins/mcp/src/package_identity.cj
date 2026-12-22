@@ -5,11 +5,22 @@ import std.fs.*
 import yjson.*
 import yjson_support.*
 
+foreign func axyndra_layer_running_image(path: CString): Int32
+
 // The executable's immutable package, not a peer-provided hello or ambient cwd,
 // selects the endpoint identity. Operator-created independent package snapshots
 // can share this binary without broadening accepted protocol identities.
 func installedMcpPackageId(): String {
-    let executable = canonicalize("/proc/self/exe")
+    // Linux appends " (deleted)" to the anonymous file used by --ro-bind-data.
+    let link = SymbolicLink.readFrom("/proc/self/exe")
+    let executable = link.parent.join("mcp-client-plugin")
+    require(link.fileName == "mcp-client-plugin" || link.fileName == "mcp-client-plugin (deleted)",
+        "mcp_plugin.package_identity_invalid")
+    let same = unsafe {
+        let path = LibC.mallocCString(executable.toString())
+        try { axyndra_layer_running_image(path) } finally { LibC.free(path) }
+    }
+    require(same == 1, "mcp_plugin.package_identity_invalid")
     let manifest = executable.parent.parent.join("axyndra.plugin.json")
     let file = File(manifest, OpenMode.Read)
     let bytes = ArrayList<Byte>()

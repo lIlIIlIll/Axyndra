@@ -53,7 +53,12 @@ func pluginMeasureRuntimeLayer(root: String, members: Array<PluginPackageLayerMe
         case None => ()
     }
     match (accounting) {
-        case Some(value) => value.beforeDigestWork(pluginLayerNativeCost(root, members))
+        case Some(value) =>
+            // Both native readers share the member set. Allow a second frame
+            // and the rounded Merkle leaf arrays (32 bytes per 4 KiB block).
+            var scratch: Int64 = 65536
+            for (member in members) { scratch += 1024 + (member.bytes + 4095) / 4096 * 64 }
+            value.beforeDigestWork(pluginLayerNativeCost(root, members) + scratch)
         case None => ()
     }
     if (members.isEmpty()) { return PluginPackageResult.Ok(()) }

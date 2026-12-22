@@ -12,6 +12,20 @@ private func ownedBindingApproval(hash!:String="original-hash",resource!:String=
 @Test
 class OwnedApprovalValueBindingTests{
     @TestCase
+    func streamedArgumentHashMatchesTheOriginalApprovalEncoding(): Unit {
+        let arguments = objectValue([
+            ValueField("z", listValue([integerValue(-23), nullValue(), boolValue(false)])),
+            ValueField("雪\u{0}", objectValue([ValueField("a", textValue("x;=\u{001f}雪"))]))])
+        let call = ToolCall("approval", "read", arguments)
+        let read = Capability(CapabilityKind.WorkspaceRead, resource: "file")
+        let invoke = Capability(CapabilityKind.ExtensionInvoke, resource: "plugin")
+        let prefix = call.name + "\u{001f}" + canonicalApprovalValue(arguments)
+        let one = prefix + "\u{001f}" + capabilityName(read.kind) + "\u{001f}file"
+        @Expect(approvalArgumentHash(call, read), approvalHash(one))
+        @Expect(requiredCapabilitiesArgumentHash(call, [read, invoke]),
+            approvalHash(one + "\u{001f}" + capabilityName(invoke.kind) + "\u{001f}plugin"))
+    }
+    @TestCase
     func ApprovalDigestPreservesUtf8SubstringBoundariesAndEmbeddedZero():Unit{
         let source="prefix雪\u{0}ésuffix";let value=source[6..12]
         @Expect(approvalHash(value),"12967170585085956425")

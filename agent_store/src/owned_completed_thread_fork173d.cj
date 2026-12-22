@@ -24,9 +24,8 @@ public class SqliteOwnedCompletedThreadFork173d {
             database.transaction<Unit> { tx =>
                 journalStreamCheck(current)
                 let header = completedForkHeader173d(tx, source, payment, current)
-                let original = completedForkScan173d(tx, source, header, payment, current, 0)
+                let original = completedForkEvidence(tx, source, header, payment, current)
                 let sourceTurns = completedForkValidateTurns173d(tx, source, header, payment, current, false)
-                let sourceUserEvidence174 = completedUserThreadEvidence174(tx, source, header, payment, current)
                 stage.value = "seed"
                 if (!tx.query("SELECT id FROM threads WHERE id=?", [SqlParameter.Text(target.value)]).isEmpty()) {
                     throw IllegalStateException("canonical Thread already exists") }
@@ -34,6 +33,7 @@ public class SqliteOwnedCompletedThreadFork173d {
                     "VALUES (?,1,?,'open',?,NULL)", [SqlParameter.Text(target.value), SqlParameter.Text(workspace),
                         SqlParameter.Int64Value(header.next)])
                 completedForkInsertTurns173d(tx, source, target, header, payment, current)
+                payment.timesPeak = 0
                 var ordinal: Int64 = 1
                 while (ordinal < header.next) {
                     completedForkWithItem173d(tx, source, header.revision, ordinal, payment, current, { item, rawBytes, nodes =>
@@ -47,29 +47,29 @@ public class SqliteOwnedCompletedThreadFork173d {
                 }
                 // Legal SQLite triggers must not substitute a different source,
                 // prefix, mapping or payload without moving its revision.
-                let sourceAfter = completedForkScan173d(tx, source, header, payment, current, 0)
-                if (sourceAfter != original) { throw IllegalStateException("completed source changed during its exact copy") }
-                if (completedUserThreadEvidence174(tx, source, header, payment, current) != sourceUserEvidence174) {
+                let sourceAfter = completedForkEvidence(tx, source, header, payment, current)
+                if (sourceAfter[0] != original[0]) { throw IllegalStateException("completed source changed during its exact copy") }
+                if (sourceAfter[1] != original[1]) {
                     throw IllegalStateException("User/model source graph changed during its historical copy") }
                 let targetHeader = CompletedForkHeader173d(1, header.next, "open", workspace, "")
-                let targetDigest = completedForkScan173d(tx, target, targetHeader, payment, current, 0)
+                let targetDigest = completedForkEvidence(tx, target, targetHeader, payment, current)
                 let targetTurns = completedForkValidateTurns173d(tx, target, targetHeader, payment, current, true)
-                let targetUserEvidence174 = completedUserThreadEvidence174(tx, target, targetHeader, payment, current)
                 stage.value = "checkpoint"
-                completedForkCopyCheckpoint173d(tx, source, target, header, targetHeader, payment, current)
+                let copiedCheckpoint = completedForkCopyCheckpoint173d(tx, source, target, header, targetHeader, payment, current)
                 completedForkRequireHeader173d(tx, source, header, payment, current)
                 completedForkRequireHeader173d(tx, target, targetHeader, payment, current)
                 // A checkpoint INSERT trigger can mutate otherwise immutable
                 // Items too; recheck the full original prefix after that write.
-                if (completedForkScan173d(tx, source, header, payment, current, 0) != original) {
-                    throw IllegalStateException("completed source changed after checkpoint copy") }
-                if (completedForkScan173d(tx, target, targetHeader, payment, current, 0) != targetDigest) {
-                    throw IllegalStateException("completed target changed after checkpoint copy") }
-                if (completedUserThreadEvidence174(tx, source, header, payment, current) != sourceUserEvidence174 ||
-                    completedUserThreadEvidence174(tx, target, targetHeader, payment, current) != targetUserEvidence174) {
-                    throw IllegalStateException("User/model source or target evidence changed after checkpoint copy") }
+                if (copiedCheckpoint) {
+                    let sourceEnd = completedForkEvidence(tx, source, header, payment, current)
+                    if (sourceEnd[0] != original[0]) { throw IllegalStateException("completed source changed after checkpoint copy") }
+                    let targetEnd = completedForkEvidence(tx, target, targetHeader, payment, current)
+                    if (targetEnd[0] != targetDigest[0]) { throw IllegalStateException("completed target changed after checkpoint copy") }
+                    if (sourceEnd[1] != original[1] || targetEnd[1] != targetDigest[1]) {
+                        throw IllegalStateException("User/model source or target evidence changed after checkpoint copy") }
+                }
                 if (completedForkValidateTurns173d(tx, source, header, payment, current, false) != sourceTurns ||
-                    completedForkValidateTurns173d(tx, target, targetHeader, payment, current, true) != targetTurns) {
+                    (copiedCheckpoint && completedForkValidateTurns173d(tx, target, targetHeader, payment, current, true) != targetTurns)) {
                     throw IllegalStateException("completed Turn mapping changed after checkpoint copy") }
                 completedForkRequireSeedRuns173d(tx, target, targetHeader, payment, current)
                 journalStreamCheck(current)
@@ -108,6 +108,7 @@ class CompletedForkPayment173d {
     var headerBytes: Int64 = 0
     var copyPeak: Int64 = 0
     var checkpointPeak: Int64 = 0
+    var timesPeak: Int64 = 0
     init(owner: LogicalJsonOwnerReservation, source: ThreadId, target: ThreadId, workspace: String) {
         this.owner = owner
         this.metadata = journalStreamAdd(131072, ownedThreadReadbackMultiply(
@@ -117,7 +118,7 @@ class CompletedForkPayment173d {
     func transient173d(bytes: Int64): Unit {
         owner.ensureRetainedPeak(extra173d(bytes)) }
     func extra173d(bytes: Int64): Int64 {
-        journalStreamAdd(journalStreamAdd(metadata, journalStreamAdd(copyPeak, checkpointPeak)), journalStreamAdd(ownedThreadReadbackMultiply(headerBytes, 32), journalStreamAdd(
+        journalStreamAdd(journalStreamAdd(metadata, journalStreamAdd(timesPeak, journalStreamAdd(copyPeak, checkpointPeak))), journalStreamAdd(ownedThreadReadbackMultiply(headerBytes, 32), journalStreamAdd(
             journalStreamAdd(ownedThreadReadbackMultiply(pendingBytes, 8), ownedThreadReadbackMultiply(pendingCount, 256)), bytes))) }
     func row173d(bytes: Int64, nodes: Int64): Unit {
         rowPeak = journalStreamAdd(4194304, journalStreamAdd(ownedThreadReadbackMultiply(bytes, 12),
@@ -190,14 +191,9 @@ func completedForkWithItem173d(tx: SqliteTransaction, thread: ThreadId, revision
     if (headers < 0 || payloadBytes < 1 || payloadBytes > 8388608 || provenanceBytes < 1 || provenanceBytes > 8388608) {
         throw IllegalStateException("canonical cell violates its original Store codec extent") }
     let headerPeak = journalStreamAdd(65536, ownedThreadReadbackMultiply(headers, 16))
-    // The meter itself and raw SQL copies are funded under the same original
-    // owner. Its extraRetained contains the persistent prefix/header/index SUM.
-    let payload = contextReadMetadataMeasureOwned(tx, "payload", suffix, parameters, payment.owner, payment.extra173d(headerPeak), current)
-    let provenance = contextReadMetadataMeasureOwned(tx, "provenance", suffix, parameters, payment.owner, payment.extra173d(headerPeak), current)
-    let bytes = journalStreamAdd(payload.bytes, provenance.bytes); let nodes = journalStreamAdd(payload.nodes, provenance.nodes)
-    payment.row173d(journalStreamAdd(bytes, headers), nodes)
-    let item = try { ownedThreadReadbackDecode(tx, thread, ordinal, None<ItemId>, parameters, suffix,
-        headers, payload, provenance, payment.owner, payment.extra173d(headerPeak), current) }
+    let bytes = journalStreamAdd(payloadBytes, provenanceBytes)
+    let (item, nodes) = try { readCompletedItem(tx, thread, ordinal, parameters, suffix, headers,
+        headerPeak, payloadBytes, provenanceBytes, payment, current) }
         catch (failure: OwnedCanonicalPaidFailure113) { throw failure }
         catch (failure: OwnedCanonicalDataFailure113) { throw failure }
         catch (failure: PluginDocumentGuardFailure) { throw failure }
@@ -216,6 +212,35 @@ func completedForkWithItem173d(tx: SqliteTransaction, thread: ThreadId, revision
         journalStreamAdd(ownedThreadReadbackMultiply(nodes, 512), ownedThreadReadbackMultiply(headers, 16))))
     consume(item, bytes, nodes)
     let _ = ownedThreadReadbackRevision(tx, thread, revision, current)
+}
+
+// Pay both raw cells before fetching either. Meter and decode that same
+// row; no raw cell or meter is live in the caller's copy callback.
+private func readCompletedItem(tx: SqliteTransaction, thread: ThreadId, ordinal: Int64,
+    parameters: Array<SqlParameter>, suffix: String, headers: Int64, headerPeak: Int64,
+    payload: Int64, provenance: Int64, payment: CompletedForkPayment173d,
+    current: () -> Result<Unit>): (ThreadItem, Int64) {
+    let raw = journalStreamAdd(contextReadMetadataRawPeak(payload), contextReadMetadataRawPeak(provenance))
+    payment.transient173d(journalStreamAdd(headerPeak, raw))
+    journalStreamCheck(current)
+    let rows = tx.query("SELECT id,turn_id,ordinal,kind,payload,provenance,created_at_millis" + suffix, parameters)
+    if (rows.size != 1) { throw IllegalStateException("canonical row changed") }
+    let row = rows[0]
+    if (row.required(4).size != payload || row.required(5).size != provenance ||
+        journalStreamAdd(row.required(0).size, journalStreamAdd(row.required(1).size, row.required(3).size)) != headers ||
+        journalStreamInteger(row.required(2)) != ordinal) {
+        throw IllegalStateException("canonical row identity or extent changed")
+    }
+    let extra = payment.extra173d(headerPeak)
+    let a = StoredValuePaymentMeter(row.required(4), payment.owner,
+        extraRetained: journalStreamAdd(extra, contextReadMetadataRawPeak(provenance))).complete()
+    let b = StoredValuePaymentMeter(row.required(5), payment.owner,
+        extraRetained: journalStreamAdd(extra, contextReadMetadataRawPeak(payload))).complete()
+    let nodes = journalStreamAdd(a, b)
+    let bytes = journalStreamAdd(payload, provenance)
+    payment.row173d(journalStreamAdd(bytes, headers), nodes)
+    journalStreamCheck(current)
+    (decodeMeasuredThreadRow(tx, thread, ordinal, row, bytes, nodes, payment.owner, extra, current), nodes)
 }
 
 class CompletedForkProtocol173d {
@@ -247,8 +272,17 @@ class CompletedForkProtocol173d {
     }
 }
 
+private func completedForkEvidence(tx: SqliteTransaction, thread: ThreadId, header: CompletedForkHeader173d,
+    payment: CompletedForkPayment173d, current: () -> Result<Unit>): (String, String) {
+    payment.transient173d(131072)
+    let state = CompletedUserThreadEvidence174()
+    let digest = completedForkScan173d(tx, thread, header, payment, current, 0, users: Some(state))
+    (digest, completedUserThreadEvidence174(tx, thread, state, current))
+}
+
 func completedForkScan173d(tx: SqliteTransaction, source: ThreadId, header: CompletedForkHeader173d,
-    payment: CompletedForkPayment173d, current: () -> Result<Unit>, cover: Int64): String {
+    payment: CompletedForkPayment173d, current: () -> Result<Unit>, cover: Int64,
+    users!: ?CompletedUserThreadEvidence174 = None): String {
     completedForkRequireHeader173d(tx, source, header, payment, current)
     let counts = tx.query("SELECT COUNT(*) FROM items WHERE thread_id=?", [SqlParameter.Text(source.value)])
     if (counts.size != 1 || journalStreamInteger(counts[0].required(0)) != header.next - 1) {
@@ -275,6 +309,10 @@ func completedForkScan173d(tx: SqliteTransaction, source: ThreadId, header: Comp
             }
             if (isContinuationInitiatorDescription(item) || isContinuationHistoryDescription(item)) {
                 completedForkRequireContinuation173d(tx, item, payment, current)
+            }
+            match (users) {
+                case Some(state) => completedUserItemEvidence174(tx, item, state, payment, current)
+                case None => ()
             }
         })
         ordinal++
@@ -356,16 +394,30 @@ func completedForkValidateTurns173d(tx: SqliteTransaction, thread: ThreadId, hea
     }
     digest.finish173d()
 }
+// Group by numeric ordinal once per phase. No unbounded ID or history
+// column crosses the driver; the post-write check reads a fresh aggregate.
+private func completedTurnTimes(tx: SqliteTransaction, thread: ThreadId, count: Int64,
+    payment: CompletedForkPayment173d): Array<SqliteRow> {
+    payment.timesPeak = ownedThreadReadbackMultiply(count, 1024)
+    payment.transient173d(131072)
+    let rows = tx.query("SELECT t.ordinal,MAX(i.created_at_millis) FROM items i " +
+        "JOIN turns t ON t.id=i.turn_id AND t.thread_id=i.thread_id " +
+        "WHERE i.thread_id=? GROUP BY t.ordinal HAVING MIN(typeof(i.created_at_millis)='integer')=1 ORDER BY t.ordinal",
+        [SqlParameter.Text(thread.value)])
+    if (rows.size != count) { throw IllegalStateException("completed seed Turn is missing its Items") }
+    rows
+}
+
 func completedForkInsertTurns173d(tx: SqliteTransaction, source: ThreadId, target: ThreadId,
     header: CompletedForkHeader173d, payment: CompletedForkPayment173d, current: () -> Result<Unit>): Unit {
     let count = completedForkTurnCount173d(tx, source)
+    let times = completedTurnTimes(tx, source, count, payment)
     for (ordinal in 1..count + 1) {
         let turn = completedForkTurn173d(tx, source, ordinal, payment, current)
         let user = completedForkUser173d(tx, source, header, turn, payment, current)
         // Original seed naming and original max(0, Item.createdAtMillis).
-        let finished = tx.query("SELECT COALESCE(MAX(created_at_millis),0) FROM items WHERE thread_id=? AND turn_id=?",
-            [SqlParameter.Text(source.value), SqlParameter.Text(turn.id)])
-        if (finished.size != 1) { throw IllegalStateException("completed seed Turn is missing its Items") }
+        let finished = times[ordinal - 1]
+        if (journalStreamInteger(finished.required(0)) != ordinal) { throw IllegalStateException("seed Turn ordinal changed") }
         payment.transient173d(journalStreamAdd(65536, ownedThreadReadbackMultiply(target.value.size, 32)))
         let targetTurn = "seed-turn-" + target.value + "-" + ordinal.toString()
         let targetRun = "seed-run-" + target.value + "-" + ordinal.toString()
@@ -377,9 +429,9 @@ func completedForkInsertTurns173d(tx: SqliteTransaction, source: ThreadId, targe
             "started_at_millis,finished_at_millis,cancellation_reason) VALUES (?,?,?,?,'completed',?,?,?,?,?,?,NULL)",
             [SqlParameter.Text(targetRun), SqlParameter.Text(target.value), SqlParameter.Text(targetTurn), SqlParameter.Int64Value(ordinal),
                 SqlParameter.Text(empty), SqlParameter.Text(empty), SqlParameter.Text(empty), SqlParameter.Text(empty),
-                SqlParameter.Int64Value(user.created), SqlParameter.Int64Value(max(0, journalStreamInteger(finished[0].required(0))))])
+                SqlParameter.Int64Value(user.created), SqlParameter.Int64Value(max(0, journalStreamInteger(finished.required(1))))])
         completedForkRequireTurn173d(tx, target, targetTurn, targetRun, targetUser, ordinal, user.created,
-            max(0, journalStreamInteger(finished[0].required(0))), empty)
+            max(0, journalStreamInteger(finished.required(1))), empty)
         journalStreamCheck(current)
     }
 }
@@ -414,16 +466,16 @@ func completedForkRequireSeedRuns173d(tx: SqliteTransaction, target: ThreadId, h
     let actual = tx.query("SELECT COUNT(*) FROM runs WHERE thread_id=?", [SqlParameter.Text(target.value)])
     if (actual.size != 1 || journalStreamInteger(actual[0].required(0)) != count) {
         throw IllegalStateException("completed seed Run set changed") }
+    let times = completedTurnTimes(tx, target, count, payment)
     for (ordinal in 1..count + 1) {
         let turn = completedForkTurn173d(tx, target, ordinal, payment, current)
         let user = completedForkUser173d(tx, target, header, turn, payment, current)
-        let finished = tx.query("SELECT COALESCE(MAX(created_at_millis),0) FROM items WHERE thread_id=? AND turn_id=?",
-            [SqlParameter.Text(target.value), SqlParameter.Text(turn.id)])
-        if (finished.size != 1) { throw IllegalStateException("completed seed Run timestamps changed") }
+        let finished = times[ordinal - 1]
+        if (journalStreamInteger(finished.required(0)) != ordinal) { throw IllegalStateException("completed seed Run timestamps changed") }
         payment.transient173d(journalStreamAdd(65536, ownedThreadReadbackMultiply(target.value.size, 32)))
         completedForkRequireTurn173d(tx, target, "seed-turn-" + target.value + "-" + ordinal.toString(),
             "seed-run-" + target.value + "-" + ordinal.toString(), turn.userId, ordinal, user.created,
-            max(0, journalStreamInteger(finished[0].required(0))), encodeStoredValue(objectValue([])))
+            max(0, journalStreamInteger(finished.required(1))), encodeStoredValue(objectValue([])))
     }
 }
 
@@ -619,7 +671,7 @@ func completedForkCheckpointCopyFrame173d(tx: SqliteTransaction, source: ThreadI
 
 func completedForkCopyCheckpoint173d(tx: SqliteTransaction, source: ThreadId, target: ThreadId,
     sourceHeader: CompletedForkHeader173d, targetHeader: CompletedForkHeader173d,
-    payment: CompletedForkPayment173d, current: () -> Result<Unit>): Unit {
+    payment: CompletedForkPayment173d, current: () -> Result<Unit>): Bool {
     var offset: Int64 = 0
     while (true) {
         journalStreamCheck(current)
@@ -629,7 +681,7 @@ func completedForkCopyCheckpoint173d(tx: SqliteTransaction, source: ThreadId, ta
             "AND projector_version='agent-product-v1' AND lane_compatibility='agent-core' " +
             "ORDER BY covers_through_item_ordinal DESC,id DESC LIMIT 1 OFFSET ?",
             [SqlParameter.Text(source.value), SqlParameter.Int64Value(offset)])
-        if (selected.isEmpty()) { return }
+        if (selected.isEmpty()) { return false }
         if (selected.size != 1) { throw IllegalStateException("checkpoint identity is ambiguous") }
         offset++
         let cover = journalStreamInteger(selected[0].required(1))
@@ -648,6 +700,7 @@ func completedForkCopyCheckpoint173d(tx: SqliteTransaction, source: ThreadId, ta
         // The SQL/DOM/encoder/digest helper and all copied candidate rows have
         // returned. This counter changes no actual owner reservation or ACK.
         payment.checkpointPeak = 0
-        return
+        return true
     }
+    false
 }

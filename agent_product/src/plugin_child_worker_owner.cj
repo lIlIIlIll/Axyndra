@@ -1,6 +1,7 @@
 package agent_product
 
 import agent_domain.*
+import tool_runtime.ToolInvocationContext
 import std.sync.*
 
 // Constructed only after the actual installed parent's same-bank metadata
@@ -11,6 +12,25 @@ class ProductPluginChildPhysicalWorker111 {
     private let lock = Mutex()
     private var joined = false
     private var observers: Int64 = 0
+    private var retainedContext: ?ToolInvocationContext = None
+
+    func retainForWorker(context: ToolInvocationContext): ToolInvocationContext {
+        let actual = context.retainInvocationContext159()
+        if (!refEq(actual, context)) { retainedContext = Some(actual) }
+        actual
+    }
+
+    // Only before spawn, or once every observer has returned from get().
+    func releaseContext(): Unit {
+        lock.lock()
+        let held = try {
+            if (worker.isSome()) { return }
+            let value = retainedContext
+            retainedContext = None
+            value
+        } finally { lock.unlock() }
+        match (held) { case Some(context) => context.returnOwnedToolSetFrame159(); case None => () }
+    }
     func returned(): Bool {
         lock.lock(); try {
             if (joined) { return true }
@@ -31,6 +51,7 @@ class ProductPluginChildPhysicalWorker111 {
                 if (completed) { joined = true }
                 if (joined && observers == 0) { worker = None<Future<Unit>> }
             } finally { lock.unlock() }
+            releaseContext()
         }
     }
     private func observeOriginalWholeFutureHelper180(): Unit {
