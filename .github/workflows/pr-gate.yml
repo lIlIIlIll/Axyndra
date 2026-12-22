@@ -30,6 +30,27 @@ jobs:
       AXYNDRA_NATIVE_CC: /usr/bin/clang-15
       AXYNDRA_NATIVE_AR: /usr/bin/llvm-ar-15
     steps:
+      - name: Provide a verity-capable workspace for sealed Registry tests
+        if: matrix.group == 'other'
+        run: |
+          image=$(mktemp "$RUNNER_TEMP/registry.XXXXXX")
+          truncate -s 12G "$image"
+          mkfs.ext4 -q -F -O verity "$image"
+          sudo mount -o loop,nodev,nosuid "$image" "$GITHUB_WORKSPACE"
+          sudo rmdir "$GITHUB_WORKSPACE/lost+found"
+          sudo chown "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - name: Install the runner's Node and npm at the trusted sandbox paths
+        if: startsWith(matrix.group, 'product-')
+        run: |
+          npm_root=$(dirname "$(dirname "$(realpath "$(command -v npm)")")")
+          test -f "$npm_root/node_modules/@npmcli/git/lib/which.js"
+          node=$(realpath "$(command -v node)")
+          if [[ ! "$node" -ef /usr/bin/node ]]; then
+            sudo install -m 755 "$node" /usr/bin/node
+          fi
+          sudo cp -a "$npm_root" /usr/lib/axyndra-npm
+          sudo ln -sfn /usr/lib/axyndra-npm/bin/npm-cli.js /usr/bin/npm
+          /usr/bin/node /usr/bin/npm --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true

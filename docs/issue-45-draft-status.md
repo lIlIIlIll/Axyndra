@@ -6805,3 +6805,21 @@ run independently. Product shards partition sorted qualified names and
 must agree on the complete enumeration. Each job uploads separate evidence.
 Local checks passed 31 unit-gate, 48 RPC isolation and four evidence tests.
 These checks verify the harness, not the remote matrix.
+
+### E2541 - First parallel gate and fixture corrections
+
+[Run 50938328715](https://github.com/lIlIIlIll/Axyndra/actions/runs/50938328715)
+passed contracts and frontend regressions. The four Product selections covered
+all 1,123 enumerated names exactly once, but each stopped at its first failure.
+HTTP failed during MCP activation. Of the other 28 packages, only Registry
+failed. The aggregate coverage job did not run.
+
+The Registry test now requires refusal of automatic reinstallation after
+uninstall, then verifies explicit import, enable and rollback. The five
+independent 16 MiB SQL mutations run as separate Product cases. The first
+handoff must return false when the consumer declines it; the same consumer
+must still be offered again and acknowledged. All five passed locally, as
+did three first-install tests, seven runtime-layer tests and both npm probes.
+The workflow provides a verity-capable filesystem and trusted Node/npm paths
+on hosted runners. Local checks covered the image feature and shell syntax,
+not the hosted mounts. The Skills approval and HTTP failures remain open.

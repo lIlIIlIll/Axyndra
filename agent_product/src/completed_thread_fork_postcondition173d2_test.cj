@@ -27,11 +27,20 @@ class ForkPostconditionConsumer173d2 { var value: ?OwnedFailureDataConsumer113 =
 @Test
 class CompletedForkPaidPostcondition173d2Tests {
     @TestCase
-    func actualSixteenMiBTriggerColumnsRejectByFullSqlEqualityWithoutReadingThemIntoCj173d2(): Unit {
+    func rejectAmplifiedLane(): Unit { checkTrigger("lane") }
+    @TestCase
+    func rejectAmplifiedBudget(): Unit { checkTrigger("budget") }
+    @TestCase
+    func rejectAmplifiedItem(): Unit { checkTrigger("item") }
+    @TestCase
+    func rejectAmplifiedCheckpointCopy(): Unit { checkTrigger("copied_checkpoint") }
+    @TestCase
+    func rejectAmplifiedCheckpointSource(): Unit { checkTrigger("source_checkpoint") }
+
+    private func checkTrigger(mode: String): Unit {
         // The original Native Root pays the complete real SQLite fixture
         // construction/transient SUM before these actual INSERT triggers run.
         // No new owner, capacity, smaller test payload or fake database exists.
-        for (mode in ["lane", "budget", "item", "copied_checkpoint", "source_checkpoint"]) {
             let f = CompactionPolicyFixture()
             let session = f.product.applicationSession(sessionId: Some(f.session))
             let capture = ForkPostconditionConsumer173d2()
@@ -66,7 +75,7 @@ class CompletedForkPaidPostcondition173d2Tests {
                 let result = f.product.forkSession(f.session, SessionId("amplified-fork173d2"))
                 @Expect(result.isError())
                 let marker = result.error().getOrThrow()
-                @Expect(session.admitOwnedCheckpointFailure113(marker, { value =>
+                @Expect(!session.admitOwnedCheckpointFailure113(marker, { value =>
                     let actual = match (value) { case OwnedAgentRunResult113.Pending(actual) => actual
                         case _ => throw IllegalStateException("historical copy does not create a new canonical Run") }
                     capture.value = Some(actual)
@@ -107,6 +116,5 @@ class CompletedForkPaidPostcondition173d2Tests {
                 capture.value = None<OwnedFailureDataConsumer113>; session.collectOwnedCheckpointFailure113()
                 oracle.close(); f.close()
             }
-        }
     }
 }

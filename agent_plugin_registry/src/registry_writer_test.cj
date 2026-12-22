@@ -370,8 +370,14 @@ class DistributionFirstInstallTests {
             let next = registryFixturePackage(root, "2.0.0")
             let expected = firstInstallDescriptor(registry, next)
             try {
-                @Expect(registry.installFirstDistribution([DistributionPluginInstall(next, expected, true)]).isOk())
+                @Expect(writerError(registry.installFirstDistribution([DistributionPluginInstall(next, expected, true)])),
+                    "plugin.distribution_assembly_not_first")
             } finally { expected.close() }
+            // Only explicit operator action may restore an uninstalled namespace.
+            let manager = owners.openRegistry(root + "/settings", root)
+            @Expect(manager.get(id).isNone())
+            registryFixtureRecord(manager.importLocal(next)).close()
+            registryFixtureRecord(manager.setEnabled(id, true)).close()
             let reopened = owners.openRegistry(root + "/settings", root)
             let installed = reopened.get(id).getOrThrow()
             try { @Expect(installed.enabled && installed.descriptor.textEquals(PluginDescriptorText.Version, "2.0.0")) }
