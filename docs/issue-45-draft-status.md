@@ -6791,3 +6791,17 @@ The CI failure remains unexplained. No heap or workload settings changed.
 The migrator now emits the legacy 120000 ms default for missing and null
 timeouts. All 20 offline migration tests passed, including both defaults,
 explicit zero, a finite timeout and a negative-value refusal.
+
+### E2540 - Parallel PR gate
+
+[PR gate 50907723502](https://github.com/lIlIIlIll/Axyndra/actions/runs/50907723502)
+passed all 18 contracts on `b8391544`, including the scale case. The job
+reached its 120-minute limit after 13 of 17 plugin fixtures. No workspace
+package result was recorded.
+
+The PR matrix keeps the 120-minute limit per job. Contracts, frontend
+regressions, HTTP regressions, non-Product packages and four Product shards
+run independently. Product shards partition sorted qualified names and
+must agree on the complete enumeration. Each job uploads separate evidence.
+Local checks passed 31 unit-gate, 48 RPC isolation and four evidence tests.
+These checks verify the harness, not the remote matrix.

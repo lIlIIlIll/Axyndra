@@ -285,6 +285,29 @@ class UnitGateTest(unittest.TestCase):
                              result['scope']['selected'])
             self.assertEqual(len(result['case_logs']), 2)
 
+    def test_pr_matrix_runs_each_case_once_across_different_enumeration_orders(self):
+        import yaml
+        from product_unit_gate import PRODUCT_SHARDS, ROOT
+        workflow = yaml.safe_load((ROOT / '.github/workflows/pr-gate.yml').read_text())
+        groups = workflow['jobs']['clean-build-test']['strategy']['matrix']['group']
+        self.assertCountEqual(groups, ['contracts', 'frontend', 'http', 'other', *PRODUCT_SHARDS])
+        names = [f'fixture{i}' for i in range(11)]
+        executed = []
+        for index, shard in enumerate(group for group in groups if group.startswith('product-')):
+            def invoke(command, log, cwd, timeout=900):
+                if '--dry-run' in command:
+                    order = names[index:] + names[:index]
+                    log.write_text('TCS: Tests, RESULT:\n' + ''.join(f'[ NORUN ] CASE: {name}\n' for name in order))
+                else:
+                    executed.append(command[command.index('--filter') + 1])
+                    log.write_text('Summary: TOTAL: 11\nPASSED: 1, SKIPPED: 10, ERROR: 0\nFAILED: 0')
+                return 0
+            with tempfile.TemporaryDirectory() as temporary, patch('product_unit_gate.run_logged', side_effect=invoke):
+                root = Path(temporary)
+                result = run_isolated_agent_product(root, root, root / 'combined.log', shard=shard)
+                self.assertEqual(result['status'], 'PASS')
+        self.assertCountEqual(executed, ['Tests.' + name for name in names])
+
     def test_zero_match_or_wrong_filtered_counts_cannot_pass(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

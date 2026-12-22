@@ -247,7 +247,10 @@ def isolated_case_timeouts(name):
     return 60, 90
 
 
-def run_isolated_agent_product(root, output_dir, log, case_prefix=None):
+PRODUCT_SHARDS = ('product-0', 'product-1', 'product-2', 'product-3')
+
+
+def run_isolated_agent_product(root, output_dir, log, case_prefix=None, shard=None):
     base = [str(root / 'scripts/pinned_cangjie'), 'cjpm', 'test', '-m', 'agent_product']
     dry_log = output_dir / 'agent_product.dry-run.log'
     dry_command = base + ['--incremental', '--dry-run', '--no-color', '--no-progress']
@@ -267,7 +270,11 @@ def run_isolated_agent_product(root, output_dir, log, case_prefix=None):
         return record
     try:
         enumerated = dry_run_cases(dry_text)
-        cases = [name for name in enumerated if case_prefix is None or name.startswith(case_prefix)]
+        if shard is not None:
+            # Compiler enumeration order may differ across clean runners.
+            cases = sorted(enumerated)[PRODUCT_SHARDS.index(shard)::len(PRODUCT_SHARDS)]
+        else:
+            cases = [name for name in enumerated if case_prefix is None or name.startswith(case_prefix)]
         record['scope'] = {
             'requested': {'case_prefix': case_prefix},
             'enumerated': enumerated,
@@ -541,7 +548,10 @@ def main():
     parser.add_argument('--inventory-only', action='store_true')
     parser.add_argument('--package', help='execute only this inventoried package after validating the entire inventory')
     parser.add_argument('--case-prefix', help='literal suite-qualified prefix; requires --package agent_product')
+    parser.add_argument('--ci-shard', choices=('other', *PRODUCT_SHARDS))
     args = parser.parse_args()
+    if args.ci_shard and (args.package is not None or args.case_prefix is not None or args.inventory_only):
+        parser.error('--ci-shard requires execution without package or prefix filters')
     args.output_dir.mkdir(parents=True, exist_ok=True)
     result = {'schema_version': 1, 'mode': 'inventory' if args.inventory_only else 'execute', 'status': 'FAIL', 'packages': [],
               'scope': {'requested': {'package': args.package, 'case_prefix': args.case_prefix}}}
@@ -550,6 +560,9 @@ def main():
         result['inventory'] = found
         expected = json.loads((ROOT / 'scripts/product_unit_inventory.json').read_text())
         result['scope'] = requested_scope(found, expected, args.package, args.case_prefix, args.inventory_only)
+        if args.ci_shard:
+            members = [member for member in found if member != 'agent_product'] if args.ci_shard == 'other' else ['agent_product']
+            result['scope'].update(kind='shard', shard=args.ci_shard, selected_packages=members)
         result['sources'] = {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for files in found.values() for p in files}
         if not args.inventory_only:
             result['dependency_preparation'] = prepare_workspace_dependencies(ROOT, args.output_dir)
@@ -619,7 +632,7 @@ def main():
                     # Process-backed host lifecycle cases must not share a test process:
                     # a crashed or force-killed child can retain runner-owned resources
                     # until that process exits, contaminating the following case.
-                    record = run_isolated_agent_product(ROOT, args.output_dir, log, args.case_prefix)
+                    record = run_isolated_agent_product(ROOT, args.output_dir, log, args.case_prefix, args.ci_shard)
                     if 'scope' in record:
                         result['scope']['enumerated_cases'][member] = record['scope']['enumerated']
                         result['scope']['selected_cases'][member] = record['scope']['selected']

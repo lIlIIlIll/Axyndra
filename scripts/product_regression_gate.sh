@@ -2,6 +2,16 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
+run_http() {
+  python3 scripts/product_unit_gate.py --package agent_product --case-prefix PluginHttp \
+    --output-dir "${AXYNDRA_EVIDENCE_DIR:-target/gate-evidence}/http-regression"
+}
+# The PR matrix runs the independent HTTP suite on its own clean runner.
+case "${1:-all}" in
+  all|--frontend) ;;
+  --http) run_http; exit ;;
+  *) echo "unknown regression group: $1" >&2; exit 2 ;;
+esac
 python3 scripts/product_unit_gate_test.py
 python3 scripts/rpc_unit_isolation_test.py
 python3 scripts/ci_evidence_test.py
@@ -37,5 +47,6 @@ python3 support_tests/tui_path_coverage/view_protocol_faults.py \
 bash support_tests/plugin_cli_blackbox/run.sh --candidate "${AXYNDRA_BINARY:-$root/target/release/bin/agent_app}"
 # Build the independent web package and exercise the real Product HTTP broker,
 # operator grants, credentials, approval, bounded transport and cancellation.
-python3 scripts/product_unit_gate.py --package agent_product --case-prefix PluginHttp \
-  --output-dir "${AXYNDRA_EVIDENCE_DIR:-target/gate-evidence}/http-regression"
+if [[ ${1:-all} == all ]]; then
+  run_http
+fi
