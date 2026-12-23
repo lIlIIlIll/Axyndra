@@ -182,7 +182,11 @@ func mcpProductOutput(database: SqliteDatabase, thread: String, call: String): A
         match (item.content) {
             case ThreadItemContent.ToolResult(id, _, _, output, isError) =>
                 if (id.value == call) {
-                    if (isError) { throw IllegalStateException("actual MCP canonical result is an error") }
+                    if (isError) {
+                        let raw = stringifyUnifiedJson(output)
+                        let detail = if (raw.size <= 1024) { raw } else { "[oversized error payload: " + raw.size.toString() + " bytes]" }
+                        throw IllegalStateException("actual MCP canonical result is an error: " + detail)
+                    }
                     return output
                 }
             case _ => ()

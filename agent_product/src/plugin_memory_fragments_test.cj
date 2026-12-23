@@ -201,7 +201,12 @@ class InstalledMemoryFragmentTests {
             // The original full record/rank/context/history oracle is intact.
             memoryWindowInitialContextProfile(f)
             let app = f.product.applicationSession()
-            @Expect(app.submit("needle").isOk())
+            let submitted = app.submit("needle")
+            @Expect(submitted.isOk())
+            if (submitted.isError()) {
+                let err = submitted.error().getOrThrow()
+                throw IllegalStateException("actual app submit error: " + err.code + ": " + err.message)
+            }
             @Expect(f.product.fixtureProbe.getOrThrow().lastRequest.getOrThrow().system.contains("MEMORY-FRAGMENT-AUTO-CONTEXT"))
             @Expect(lifecycleTestRequire(repository.get(record.id)).getOrThrow().content, body)
             @Expect(lifecycleTestRequire(repository.history(record.id)).size, 1)
