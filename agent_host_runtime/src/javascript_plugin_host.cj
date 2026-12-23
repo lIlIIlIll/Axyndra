@@ -1979,7 +1979,8 @@ public open class HostJavaScriptPluginHost {
         let single = native && processWorker && extensionId == "axyndra:workflow"
         // Stateless calls can retire after the final reply, never while a nested
         // service request is pending. Only Workflow uses resident transport accounting.
-        let oneShot = single || (native && statelessNativeInvocation(extensionId, tool, identity.kind))
+        let oneShot = single || (native && !providerSequence && expectedDataWorker.isNone() &&
+            expectedContextDataWorker.isNone() && statelessNativeInvocation(extensionId, tool, identity.kind))
         if (oneShot) {
             let serial = synchronized(lock) { nextProcessWorker180 += 1u64; nextProcessWorker180 }
             scope.put("process_worker", textValue(serial.toString()))
@@ -3419,6 +3420,11 @@ func isWorkflowProcessTool180(namespace: String, tool: String): Bool {
 private func statelessNativeInvocation(namespace: String, tool: String, kind: String): Bool {
     match (namespace) {
         case "axyndra:ast" => kind == "tool" && tool == "ast_grep"
+        case "axyndra:memory" =>
+            ((kind == "prepare" || kind == "tool") && (tool == "retain" || tool == "recall" || tool == "reflect" ||
+                tool == "memory_edit" || tool == "learn" || tool == "manage_skill" || tool == "memory_context")) ||
+            (kind == "provider" && (tool == "memory" || tool == "prepare_document" || tool == "prepare_window_document")) ||
+            (kind == "context_provider" && (tool == "memory_context" || tool == "prepare_window_context"))
         case "axyndra:program" => kind == "tool" && tool == "run"
         case "axyndra:shell-readonly" => (kind == "prepare" || kind == "tool") && tool == "exec"
         case "axyndra:workspace" =>
