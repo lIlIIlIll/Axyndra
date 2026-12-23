@@ -174,9 +174,11 @@ class ProductInitialJournalContextSequence {
             ValueField("projection_digest",textValue(contextReadProjectionDigest(before.contextSnapshot))),ValueField("key",textValue(key)),
             ValueField("access_policy_digest",textValue(configurations.read.access(key).getOrThrow().digest)),
             ValueField("view_policy_digest",textValue(configurations.read.view(key).getOrThrow().digest))])
-        let frozen=match(hostPrepareLatestJournalRead(host,actual,request)){
-            case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
-        requestJson=stringifyUnifiedJson(frozen);let exact=canonicalAgentValue(frozen)
+        // The initial projection carries no authority. Validate the actual
+        // caller at the read boundary, not while freezing the proposal.
+        if(!pluginDocumentContextLatestJournalStreamReadRequestValid(request)){return initialContextError("plugin.journal_read_request")}
+        requestJson=stringifyUnifiedJson(request);let exact=canonicalAgentValue(request)
+        let frozen=parseUnifiedJson(requestJson,maxBytes:16384)
         Result.Ok(ToolPreparationRead(selection.namespace,finalBinding.digest,configurations.read.digest,frozen,
             {_,_=>initialContextError<AgentValue>("context.sequence_required")},boundary:Some({current,args=>
                 if(canonicalAgentValue(args)!=exact){return initialContextError<Unit>("context.read_binding_invalid")}

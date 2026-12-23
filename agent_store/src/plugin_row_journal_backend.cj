@@ -66,7 +66,8 @@ public class SqliteOpaqueRowJournal <: PluginDocumentStorageBackend {
     private func selected(namespace: String, key: String): Unit {
         if (namespace != this.namespace || key != this.key) { throw IllegalStateException("journal binding changed") }
     }
-    private func full(transaction: SqliteTransaction): RowJournalCurrent {
+    private func full(transaction: SqliteTransaction,
+        existingCharge!: ?LogicalJsonOwnerReservation = None): (RowJournalCurrent, LogicalJsonOwnerReservation) {
         match(configurationCurrent()){case Result.Err(error)=>throw PluginDocumentGuardFailure(error);case Result.Ok(_)=>()}
         // Bound every byte and row before SELECT payload. The lease remains
         // attached to the actual transaction until all consumers and checks end.
@@ -79,8 +80,13 @@ public class SqliteOpaqueRowJournal <: PluginDocumentStorageBackend {
         if (rows < 0 || events < 0 || rows > 4096 || events > 8192 || bytes < 0 || bytes > 16777216) {
             throw PluginDocumentGuardFailure(AgentError(AgentErrorKind.RecoveryRequired,
                 "journal.version_readonly", "existing journal exceeds this version's bounded format; history was not changed")) }
-        let charge = allocate(max(1, bytes))
-        transaction.retainBackendAllocation(charge)
+        let charge = match (existingCharge) {
+            case Some(reused) => reused
+            case None =>
+                let acquired = allocate(max(1, bytes))
+                transaction.retainBackendAllocation(acquired)
+                acquired
+        }
         // SQL already stores the current payload and its latest event.
         // Their raw strings, one canonical hash representation and one
         // projection coexist; reserve those four extents before SELECT.
@@ -98,7 +104,11 @@ public class SqliteOpaqueRowJournal <: PluginDocumentStorageBackend {
         charge.ensureRetainedPeak(bytes*4+nodes*512+2097152)
         let next = if (sequences.isEmpty()) { 1 } else { Int64.parse(sequences[0].required(0)) + 1 }
         if (next < 1 || next == Int64.Max) { throw IllegalStateException("journal sequence exhausted") }
-        RowJournalCurrent(current, history, next)
+        (RowJournalCurrent(current, history, next), charge)
+    }
+    private func fullCurrent(transaction: SqliteTransaction): RowJournalCurrent {
+        let (current, _) = full(transaction)
+        current
     }
     private func revision(transaction: SqliteTransaction): Int64 {
         let rows = transaction.query("SELECT revision,payload FROM plugin_documents WHERE thread_id='$row-journal' " +
@@ -146,12 +156,32 @@ public class SqliteOpaqueRowJournal <: PluginDocumentStorageBackend {
     }
     public func read(transaction: SqliteTransaction, thread: ThreadId, lane: LaneId, namespace: String, key: String): PluginDocumentSnapshot {
         selected(namespace,key)
-        let current = full(transaction); let raw = encodeAgentValue(snapshot(current,thread,lane))
+        let current = fullCurrent(transaction); let raw = encodeAgentValue(snapshot(current,thread,lane))
         if (raw.size > PLUGIN_DOCUMENT_MAX_BYTES) { throw IllegalStateException("journal snapshot exceeds its unchanged document bound") }
         PluginDocumentSnapshot(thread,lane,namespace,key,revision(transaction),raw)
     }
-    public func recordRead(transaction: SqliteTransaction, source: DirectToolCallRef,
-        plan: NormalizedOperationPlan, observed: PluginDocumentSnapshot): Unit {
+    func readAndRecordObserved(transaction: SqliteTransaction, source: DirectToolCallRef,
+        plan: NormalizedOperationPlan, thread: ThreadId, lane: LaneId, namespace: String, key: String): (PluginDocumentSnapshot, LogicalJsonOwnerReservation) {
+        selected(namespace, key)
+        let (current, charge) = full(transaction)
+        let raw = encodeAgentValue(snapshot(current, thread, lane))
+        if (raw.size > PLUGIN_DOCUMENT_MAX_BYTES) { throw IllegalStateException("journal snapshot exceeds its unchanged document bound") }
+        let observed = PluginDocumentSnapshot(thread, lane, namespace, key, revision(transaction), raw)
+        recordReadVerified(transaction, source, plan, observed, current.digest)
+        (observed, charge)
+    }
+    func requireSnapshotUnchangedWithCharge(transaction: SqliteTransaction, expected: PluginDocumentSnapshot,
+        charge: LogicalJsonOwnerReservation): Unit {
+        selected(expected.namespace, expected.key)
+        let (current, _) = full(transaction, existingCharge: Some(charge))
+        let raw = encodeAgentValue(snapshot(current, expected.threadId, expected.laneId))
+        if (revision(transaction) != expected.revision || raw != expected.encoded) {
+            throw PluginDocumentGuardFailure(AgentError(AgentErrorKind.Conflict,
+                "plugin.document_conflict", "document changed since its frozen preparation"))
+        }
+    }
+    func recordReadVerified(transaction: SqliteTransaction, source: DirectToolCallRef,
+        plan: NormalizedOperationPlan, observed: PluginDocumentSnapshot, currentDigest: String): Unit {
         selected(observed.namespace,observed.key)
         requireContextReadExecutingInTransaction(transaction,source,plan)
         let contextRead=pluginDocumentContextReadRequestValid(plan.canonicalArguments)
@@ -165,14 +195,11 @@ public class SqliteOpaqueRowJournal <: PluginDocumentStorageBackend {
             else{requirePluginDocumentReadScope(transaction,source,plan)}
         if (source.threadId.value != observed.threadId.value || lane.value != observed.laneId.value) {
             throw IllegalStateException("journal read has another actual source") }
-        let current = full(transaction)
-        if (encodeAgentValue(snapshot(current,source.threadId,lane)) != observed.encoded || revision(transaction) != observed.revision) {
-            throw IllegalStateException("journal changed before its read observation") }
         if(contextRead){match(contextReadConfiguration.getOrThrow()(plan)){
             case Result.Err(error)=>throw PluginDocumentGuardFailure(error);case Result.Ok(_)=>()}}
         let value = objectValue([ValueField("schema",textValue("axyndra.row-journal-fence/v1")),
             ValueField("backend",textValue(identity)),ValueField("key",textValue(key)),ValueField("revision",integerValue(observed.revision)),
-            ValueField("snapshot_sha256",textValue(modelPolicySha256Text(observed.encoded))),ValueField("full_state_sha256",textValue(current.digest)),
+            ValueField("snapshot_sha256",textValue(modelPolicySha256Text(observed.encoded))),ValueField("full_state_sha256",textValue(currentDigest)),
             ValueField("read_plan_sha256",textValue(modelPolicySha256Text(encodeOperationPlan(plan)))),
             ValueField("read_item_id",textValue(source.canonicalItemId.value)),ValueField("epoch",integerValue(source.epoch))])
         let old = transaction.query("SELECT payload FROM audit_events WHERE operation_id=? AND run_id=? AND thread_id=? " +
@@ -182,6 +209,24 @@ public class SqliteOpaqueRowJournal <: PluginDocumentStorageBackend {
         if (old.isEmpty()) { transaction.execute("INSERT INTO audit_events(thread_id,run_id,operation_id,kind,payload,created_at_millis) " +
             "VALUES(?,?,?,'row_journal_observed',?,?)",[SqlParameter.Text(source.threadId.value),SqlParameter.Text(source.runId.value),
             SqlParameter.Text(source.operationId.value),SqlParameter.Text(encoded),SqlParameter.Int64Value(agentUtcMillis())]) }
+    }
+    public func recordRead(transaction: SqliteTransaction, source: DirectToolCallRef,
+        plan: NormalizedOperationPlan, observed: PluginDocumentSnapshot): Unit {
+        selected(observed.namespace,observed.key)
+        requireContextReadExecutingInTransaction(transaction,source,plan)
+        let contextRead=pluginDocumentContextReadRequestValid(plan.canonicalArguments)
+        let lane = if(contextRead){requirePluginDocumentContextReadScope(transaction,source,plan)}
+            else{requirePluginDocumentReadScope(transaction,source,plan)}
+        if (source.threadId.value != observed.threadId.value || lane.value != observed.laneId.value) {
+            throw IllegalStateException("journal read has another actual source") }
+        let digestBox = ArrayList<String>()
+        transaction.withBackendAllocationPhase({=>
+            let current = fullCurrent(transaction)
+            if (encodeAgentValue(snapshot(current,source.threadId,lane)) != observed.encoded || revision(transaction) != observed.revision) {
+                throw IllegalStateException("journal changed before its read observation") }
+            digestBox.add(current.digest)
+        })
+        recordReadVerified(transaction, source, plan, observed, digestBox[0])
     }
     public func requireParentFence(transaction: SqliteTransaction, parent: OperationId, run: RunId, intent: PluginDocumentIntent): Unit {
         let binding = intent.binding(); selected(httpIntentText(binding,"namespace"),intent.key)
@@ -203,7 +248,7 @@ public class SqliteOpaqueRowJournal <: PluginDocumentStorageBackend {
         let observations = transaction.query("SELECT payload FROM audit_events WHERE operation_id=? AND run_id=? AND thread_id=? " +
             "AND kind='row_journal_observed'",[SqlParameter.Text(links[0].operationId.value),SqlParameter.Text(run.value),SqlParameter.Text(actualThread)])
         if (observations.size != 1) { throw IllegalStateException("journal source has no unique actual read fence") }
-        let witness = decodeStoredValue(observations[0].required(0)); let current = full(transaction)
+        let witness = decodeStoredValue(observations[0].required(0)); let current = fullCurrent(transaction)
         let originalRead = transaction.query("SELECT normalized_plan,tool_call_item_id FROM operations WHERE id=? AND run_id=?",
             [SqlParameter.Text(links[0].operationId.value),SqlParameter.Text(run.value)])
         if (originalRead.size != 1 || httpIntentText(witness,"schema") != "axyndra.row-journal-fence/v1" ||
@@ -215,72 +260,94 @@ public class SqliteOpaqueRowJournal <: PluginDocumentStorageBackend {
         let digest = if (intent.referencesPayload) { intent.expectedPayload.getOrThrow().digest } else { modelPolicySha256Text(intent.expectedJson) }
         if (httpIntentText(witness,"snapshot_sha256") != digest) { throw IllegalStateException("journal parent does not consume its observed bytes") }
     }
-    public func compareExchange(transaction: SqliteTransaction, expected: PluginDocumentSnapshot, encodedNext: String): PluginDocumentSnapshot {
-        selected(expected.namespace,expected.key)
+    private func compareExchangeVerified(transaction: SqliteTransaction, threadId: ThreadId, laneId: LaneId,
+        expectedNamespace: String, expectedKey: String, expectedRevision: Int64,
+        verifyExpected: (String) -> Bool, encodedNext: String,
+        existingCharge!: ?LogicalJsonOwnerReservation = None): PluginDocumentSnapshot {
+        selected(expectedNamespace,expectedKey)
         if (!transaction.backendCommitAuthorized(namespace,key)) { throw IllegalStateException("journal mutation lacks its actual derived settlement") }
-        let before = full(transaction); let beforeValue = snapshot(before,expected.threadId,expected.laneId)
-        if (revision(transaction) != expected.revision || encodeAgentValue(beforeValue) != expected.encoded || expected.revision == Int64.Max) {
-            throw IllegalStateException("journal CAS lost its exact current bytes") }
-        let next = decodeAgentValue(encodedNext,maxBytes:8388608).value().getOrThrow()
-        if (!httpIntentExactFields(next,["schema","layout","rows","events","journal_chain_sha256","next_event_id","annotations"]) ||
-            httpIntentText(next,"schema") != "axyndra.opaque-row-journal/v1" || httpIntentText(next,"layout") != "opaque-fact-events-v3" ||
-            canonicalAgentValue(next.field("annotations").getOrThrow()) != canonicalAgentValue(beforeValue.field("annotations").getOrThrow())) {
-            throw IllegalStateException("journal replacement layout or data scope changed") }
-        let oldEvents = beforeValue.field("events").getOrThrow().items; let events = next.field("events").getOrThrow().items
-        if (events.size <= oldEvents.size || events.size - oldEvents.size > 128) { throw IllegalStateException("journal must append a bounded nonempty event batch") }
-        for (index in 0..oldEvents.size where canonicalAgentValue(events[index]) != canonicalAgentValue(oldEvents[index])) {
-            throw IllegalStateException("journal history prefix changed") }
-        let expectedRows = ArrayList<SqliteRow>(before.rows); let expectedEvents = ArrayList<SqliteRow>(before.events)
-        var eventId = before.nextEvent
-        for (index in oldEvents.size..events.size) {
-            let event = events[index]
-            if (!httpIntentExactFields(event,["id","key","revision","operation","payload","created_at_millis"]) ||
-                integerOrJournal(event,"id") != eventId || integerOrJournal(event,"revision") < 1 ||
-                integerOrJournal(event,"created_at_millis") < 1 || httpIntentText(event,"key") == "" ||
-                httpIntentText(event,"key").size > 1024 || httpIntentText(event,"operation") == "" || httpIntentText(event,"operation").size > 128) {
-                throw IllegalStateException("journal append metadata is not exact") }
-            let payload = httpIntentText(event,"payload"); let decoded = decodeAgentValue(payload,maxBytes:8388608).value().getOrThrow()
-            let row = decoded.field("record").getOrThrow(); let id = httpIntentText(event,"key"); let revision = integerOrJournal(event,"revision")
-            if (httpIntentText(row,"id") != id || integerOrJournal(row,"revision") != revision ||
-                httpIntentText(decoded,"operation") != httpIntentText(event,"operation") || !allowed(payload,expected.threadId)) {
-                throw IllegalStateException("journal row metadata or actual-thread data ACL differs from its event") }
-            var existing: ?SqliteRow = None; var position: Int64 = -1
-            for (at in 0..expectedRows.size where expectedRows[at].required(0) == id) { existing = Some(expectedRows[at]); position = at }
-            if ((existing.isNone() && revision != 1) || (existing.isSome() &&
-                (Int64.parse(existing.getOrThrow().required(4)) == Int64.Max || revision != Int64.parse(existing.getOrThrow().required(4)) + 1 ||
-                    !allowed(existing.getOrThrow().required(3),expected.threadId)))) { throw IllegalStateException("journal row revision or absence changed") }
-            let kind = httpIntentText(row,"kind"); if (kind == "" || kind.size > 128) { throw IllegalStateException("journal index value invalid") }
-            transaction.execute("INSERT INTO memory_events(id,memory_id,revision,operation,payload,created_at_millis) VALUES(?,?,?,?,?,?)",
-                [SqlParameter.Int64Value(eventId),SqlParameter.Text(id),SqlParameter.Int64Value(revision),SqlParameter.Text(httpIntentText(event,"operation")),
-                    SqlParameter.Text(payload),SqlParameter.Int64Value(integerOrJournal(event,"created_at_millis"))])
-            if (existing.isNone()) { transaction.execute("INSERT INTO memories(id,thread_id,kind,payload,revision) VALUES(?,NULL,?,?,?)",
-                [SqlParameter.Text(id),SqlParameter.Text(kind),SqlParameter.Text(payload),SqlParameter.Int64Value(revision)]) }
-            else { transaction.execute("UPDATE memories SET kind=?,payload=?,revision=? WHERE id=? AND revision=? AND payload=? AND thread_id IS NULL",
-                [SqlParameter.Text(kind),SqlParameter.Text(payload),SqlParameter.Int64Value(revision),SqlParameter.Text(id),
-                    SqlParameter.Int64Value(revision-1),SqlParameter.Text(existing.getOrThrow().required(3))]); requireStoreChanged(transaction,"journal row CAS changed") }
-            let updated = SqliteRow([Some(id),None,Some(kind),Some(payload),Some(revision.toString())])
-            if (position < 0) { expectedRows.add(updated) } else { expectedRows[position] = updated }
-            expectedEvents.add(SqliteRow([Some(eventId.toString()),Some(id),Some(revision.toString()),Some(httpIntentText(event,"operation")),
-                Some(payload),Some(integerOrJournal(event,"created_at_millis").toString())])); eventId++
-        }
-        // Sort only the storage index, never a business retrieval/ranking.
-        let sortedRows = expectedRows.toArray(); var at: Int64 = 1
-        while (at < sortedRows.size) { var index = at
-            while (index > 0 && sortedRows[index].required(0) < sortedRows[index-1].required(0)) {
-                let previous = sortedRows[index-1]; sortedRows[index-1] = sortedRows[index]; sortedRows[index] = previous; index-- }; at++ }
-        let resulting = RowJournalCurrent(sortedRows,expectedEvents.toArray(),eventId)
-        if (encodeAgentValue(snapshot(resulting,expected.threadId,expected.laneId)) != encodedNext) {
-            throw IllegalStateException("journal proposal omitted, reordered or invented resulting rows") }
-        transaction.execute("INSERT INTO plugin_documents(thread_id,lane_id,namespace,document_key,revision,payload) " +
-            "VALUES('$row-journal','canonical',?,?,?,'opaque-fact-events-v3') ON CONFLICT(thread_id,lane_id,namespace,document_key) DO UPDATE SET revision=excluded.revision",
-            [SqlParameter.Text(namespace),SqlParameter.Text(key),SqlParameter.Int64Value(expected.revision+1)])
-        let expectedDigest = resulting.digest
-        let expectedRevision = expected.revision+1
+        let digestBox = ArrayList<String>()
+        transaction.withBackendAllocationPhase({ =>
+            let (before, _) = full(transaction, existingCharge: existingCharge); let beforeValue = snapshot(before,threadId,laneId)
+            if (revision(transaction) != expectedRevision || !verifyExpected(encodeAgentValue(beforeValue)) || expectedRevision == Int64.Max) {
+                throw IllegalStateException("journal CAS lost its exact current bytes") }
+            let next = decodeAgentValue(encodedNext,maxBytes:8388608).value().getOrThrow()
+            if (!httpIntentExactFields(next,["schema","layout","rows","events","journal_chain_sha256","next_event_id","annotations"]) ||
+                httpIntentText(next,"schema") != "axyndra.opaque-row-journal/v1" || httpIntentText(next,"layout") != "opaque-fact-events-v3" ||
+                canonicalAgentValue(next.field("annotations").getOrThrow()) != canonicalAgentValue(beforeValue.field("annotations").getOrThrow())) {
+                throw IllegalStateException("journal replacement layout or data scope changed") }
+            let oldEvents = beforeValue.field("events").getOrThrow().items; let events = next.field("events").getOrThrow().items
+            if (events.size <= oldEvents.size || events.size - oldEvents.size > 128) { throw IllegalStateException("journal must append a bounded nonempty event batch") }
+            for (index in 0..oldEvents.size where canonicalAgentValue(events[index]) != canonicalAgentValue(oldEvents[index])) {
+                throw IllegalStateException("journal history prefix changed") }
+            let expectedRows = ArrayList<SqliteRow>(before.rows); let expectedEvents = ArrayList<SqliteRow>(before.events)
+            var eventId = before.nextEvent
+            for (index in oldEvents.size..events.size) {
+                let event = events[index]
+                if (!httpIntentExactFields(event,["id","key","revision","operation","payload","created_at_millis"]) ||
+                    integerOrJournal(event,"id") != eventId || integerOrJournal(event,"revision") < 1 ||
+                    integerOrJournal(event,"created_at_millis") < 1 || httpIntentText(event,"key") == "" ||
+                    httpIntentText(event,"key").size > 1024 || httpIntentText(event,"operation") == "" || httpIntentText(event,"operation").size > 128) {
+                    throw IllegalStateException("journal append metadata is not exact") }
+                let payload = httpIntentText(event,"payload"); let decoded = decodeAgentValue(payload,maxBytes:8388608).value().getOrThrow()
+                let row = decoded.field("record").getOrThrow(); let id = httpIntentText(event,"key"); let revision = integerOrJournal(event,"revision")
+                if (httpIntentText(row,"id") != id || integerOrJournal(row,"revision") != revision ||
+                    httpIntentText(decoded,"operation") != httpIntentText(event,"operation") || !allowed(payload,threadId)) {
+                    throw IllegalStateException("journal row metadata or actual-thread data ACL differs from its event") }
+                var existing: ?SqliteRow = None; var position: Int64 = -1
+                for (at in 0..expectedRows.size where expectedRows[at].required(0) == id) { existing = Some(expectedRows[at]); position = at }
+                if ((existing.isNone() && revision != 1) || (existing.isSome() &&
+                    (Int64.parse(existing.getOrThrow().required(4)) == Int64.Max || revision != Int64.parse(existing.getOrThrow().required(4)) + 1 ||
+                        !allowed(existing.getOrThrow().required(3),threadId)))) { throw IllegalStateException("journal row revision or absence changed") }
+                let kind = httpIntentText(row,"kind"); if (kind == "" || kind.size > 128) { throw IllegalStateException("journal index value invalid") }
+                transaction.execute("INSERT INTO memory_events(id,memory_id,revision,operation,payload,created_at_millis) VALUES(?,?,?,?,?,?)",
+                    [SqlParameter.Int64Value(eventId),SqlParameter.Text(id),SqlParameter.Int64Value(revision),SqlParameter.Text(httpIntentText(event,"operation")),
+                        SqlParameter.Text(payload),SqlParameter.Int64Value(integerOrJournal(event,"created_at_millis"))])
+                if (existing.isNone()) { transaction.execute("INSERT INTO memories(id,thread_id,kind,payload,revision) VALUES(?,NULL,?,?,?)",
+                    [SqlParameter.Text(id),SqlParameter.Text(kind),SqlParameter.Text(payload),SqlParameter.Int64Value(revision)]) }
+                else { transaction.execute("UPDATE memories SET kind=?,payload=?,revision=? WHERE id=? AND revision=? AND payload=? AND thread_id IS NULL",
+                    [SqlParameter.Text(kind),SqlParameter.Text(payload),SqlParameter.Int64Value(revision),SqlParameter.Text(id),
+                        SqlParameter.Int64Value(revision-1),SqlParameter.Text(existing.getOrThrow().required(3))]); requireStoreChanged(transaction,"journal row CAS changed") }
+                let updated = SqliteRow([Some(id),None,Some(kind),Some(payload),Some(revision.toString())])
+                if (position < 0) { expectedRows.add(updated) } else { expectedRows[position] = updated }
+                expectedEvents.add(SqliteRow([Some(eventId.toString()),Some(id),Some(revision.toString()),Some(httpIntentText(event,"operation")),
+                    Some(payload),Some(integerOrJournal(event,"created_at_millis").toString())])); eventId++
+            }
+            // Sort only the storage index, never a business retrieval/ranking.
+            let sortedRows = expectedRows.toArray(); var at: Int64 = 1
+            while (at < sortedRows.size) { var index = at
+                while (index > 0 && sortedRows[index].required(0) < sortedRows[index-1].required(0)) {
+                    let previous = sortedRows[index-1]; sortedRows[index-1] = sortedRows[index]; sortedRows[index] = previous; index-- }; at++ }
+            let resulting = RowJournalCurrent(sortedRows,expectedEvents.toArray(),eventId)
+            if (encodeAgentValue(snapshot(resulting,threadId,laneId)) != encodedNext) {
+                throw IllegalStateException("journal proposal omitted, reordered or invented resulting rows") }
+            transaction.execute("INSERT INTO plugin_documents(thread_id,lane_id,namespace,document_key,revision,payload) " +
+                "VALUES('$row-journal','canonical',?,?,?,'opaque-fact-events-v3') ON CONFLICT(thread_id,lane_id,namespace,document_key) DO UPDATE SET revision=excluded.revision",
+                [SqlParameter.Text(namespace),SqlParameter.Text(key),SqlParameter.Int64Value(expectedRevision+1)])
+            digestBox.add(resulting.digest)
+        })
+        let expectedDigest = digestBox[0]
+        let nextRevision = expectedRevision+1
         transaction.retainBackendPostCheck({ =>
-            if (full(transaction).digest != expectedDigest || revision(transaction) != expectedRevision) {
+            if (fullCurrent(transaction).digest != expectedDigest || revision(transaction) != nextRevision) {
                 throw IllegalStateException("journal rows, event history or metadata changed before Receipt commit") } })
-        if (full(transaction).digest != expectedDigest) { throw IllegalStateException("journal commit trigger changed an unrelated row") }
-        PluginDocumentSnapshot(expected.threadId,expected.laneId,namespace,key,expected.revision+1,encodedNext)
+        transaction.withBackendAllocationPhase({ =>
+            let (after, _) = full(transaction, existingCharge: existingCharge)
+            if (after.digest != expectedDigest) { throw IllegalStateException("journal commit trigger changed an unrelated row") }
+        })
+        PluginDocumentSnapshot(threadId,laneId,namespace,key,nextRevision,encodedNext)
+    }
+    func compareExchangePayload(transaction: SqliteTransaction, threadId: ThreadId, laneId: LaneId,
+        expectedNamespace: String, expectedKey: String, expectedRevision: Int64,
+        expectedBytes: Int64, expectedDigest: String, encodedNext: String,
+        existingCharge!: ?LogicalJsonOwnerReservation = None): Unit {
+        let _ = compareExchangeVerified(transaction, threadId, laneId, expectedNamespace, expectedKey, expectedRevision,
+            { currentEncoded => currentEncoded.size == expectedBytes && modelPolicySha256Text(currentEncoded) == expectedDigest }, encodedNext,
+            existingCharge: existingCharge)
+    }
+    public func compareExchange(transaction: SqliteTransaction, expected: PluginDocumentSnapshot, encodedNext: String): PluginDocumentSnapshot {
+        compareExchangeVerified(transaction, expected.threadId, expected.laneId, expected.namespace, expected.key,
+            expected.revision, { currentEncoded => currentEncoded == expected.encoded }, encodedNext)
     }
 }
 

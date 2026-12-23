@@ -50,26 +50,49 @@ public class SqlitePluginDocumentPayloadReadProof <: PluginDocumentPayloadReadPr
             let lane = requirePluginDocumentReadScope(transaction, source, actualPlan)
             if (lane.value != actualLane.value) { return documentPayloadError("plugin.document_payload_scope_changed") }
             let namespace = httpIntentText(actualPlan.canonicalArguments.field("binding").getOrThrow(), "namespace")
-            let rows = queryPluginDocumentRows(transaction,"SELECT revision,payload,length(CAST(payload AS BLOB)) FROM plugin_documents " +
-                "WHERE thread_id=? AND lane_id=? AND namespace=? AND document_key=?",
-                [SqlParameter.Text(source.threadId.value), SqlParameter.Text(actualLane.value),
-                    SqlParameter.Text(namespace), SqlParameter.Text(actualKey)])
-            if ((actualRevision == 0 && !rows.isEmpty()) || (actualRevision > 0 &&
-                (rows.size != 1 || rows[0].required(0) != actualRevision.toString() || rows[0].required(2) != actualBytes.toString()))) {
-                return documentPayloadError("plugin.document_payload_source_changed") }
-            let raw = if (actualRevision == 0) { "null" } else { rows[0].required(1) }
-            if (raw.size != actualBytes) { return documentPayloadError("plugin.document_payload_source_changed") }
-            let snapshot = PluginDocumentSnapshot(source.threadId, actualLane, namespace, actualKey, actualRevision, raw)
-            match(transaction.documentStorageBackend(namespace,actualKey)){
-                case Some(backend)=>backend.recordRead(transaction,source,actualPlan,snapshot);case None=>()}
-            let digest = modelPolicySha256Text(raw)
+            let backend = transaction.documentStorageBackend(namespace, actualKey)
+            let journal: ?SqliteOpaqueRowJournal = match (backend) {
+                case Some(direct: SqliteOpaqueRowJournal) => Some(direct)
+                case Some(windowed: SqliteOpaqueRowJournalWindowBackend) => Some(windowed.baseJournal())
+                case Some(streamed: SqliteOpaqueRowJournalStreamBackend) => Some(streamed.windowBackend().baseJournal())
+                case Some(latest: SqliteOpaqueRowJournalLatestStreamBackend) => Some(latest.windowBackend().baseJournal())
+                case _ => None
+            }
+            let (snapshot, journalCharge): (PluginDocumentSnapshot, ?LogicalJsonOwnerReservation) = match (journal) {
+                case Some(actual) =>
+                    let (observed, charge) = actual.readAndRecordObserved(transaction, source, actualPlan,
+                        source.threadId, actualLane, namespace, actualKey)
+                    if (observed.revision != actualRevision || observed.encoded.size != actualBytes) {
+                        return documentPayloadError("plugin.document_payload_source_changed") }
+                    (observed, Some(charge))
+                case None =>
+                    let rows = queryPluginDocumentRows(transaction,"SELECT revision,payload,length(CAST(payload AS BLOB)) FROM plugin_documents " +
+                        "WHERE thread_id=? AND lane_id=? AND namespace=? AND document_key=?",
+                        [SqlParameter.Text(source.threadId.value), SqlParameter.Text(actualLane.value),
+                            SqlParameter.Text(namespace), SqlParameter.Text(actualKey)])
+                    if ((actualRevision == 0 && !rows.isEmpty()) || (actualRevision > 0 &&
+                        (rows.size != 1 || rows[0].required(0) != actualRevision.toString() || rows[0].required(2) != actualBytes.toString()))) {
+                        return documentPayloadError("plugin.document_payload_source_changed") }
+                    let raw = if (actualRevision == 0) { "null" } else { rows[0].required(1) }
+                    if (raw.size != actualBytes) { return documentPayloadError("plugin.document_payload_source_changed") }
+                    let observed = PluginDocumentSnapshot(source.threadId, actualLane, namespace, actualKey, actualRevision, raw)
+                    match (backend) {
+                        case Some(other) => other.recordRead(transaction, source, actualPlan, observed)
+                        case None => ()
+                    }
+                    (observed, None)
+            }
+            let digest = modelPolicySha256Text(snapshot.encoded)
             let value = match (action(transaction, snapshot, digest)) {
                 case Result.Err(error) => return Result.Err(error); case Result.Ok(result) => result }
             let payload = match (parsePluginDocumentPayloadReference(value)) {
                 case Result.Err(error) => return Result.Err(error); case Result.Ok(result) => result }
             if (payload.bytes != actualBytes || payload.digest != digest) {
                 return documentPayloadError("plugin.document_payload_content_changed") }
-            requirePluginDocumentVersion(transaction, snapshot)
+            match ((journal, journalCharge)) {
+                case (Some(actual), Some(charge)) => actual.requireSnapshotUnchangedWithCharge(transaction, snapshot, charge)
+                case _ => requirePluginDocumentVersion(transaction, snapshot)
+            }
             requireDocumentPayloadMetadata(transaction, payload)
             let evidence = objectValue([ValueField("schema", textValue("axyndra.document-payload-observation/v1")),
                 ValueField("thread_id", textValue(source.threadId.value)), ValueField("lane_id", textValue(actualLane.value)),

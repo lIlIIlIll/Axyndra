@@ -151,7 +151,7 @@
     "plugins/memory/src/native_journal_test.cj": "68c75c9efb635a4f9a3d4fc05bcdb4b396a8b5e0f6b1b3b5f04a666bbf59239a",
     "plugins/memory/src/native_journal_transactions_current_test.cj": "31e5263092243bc99226186751a9a446b140eecd504c511d81d6d1219a6483ac",
     "plugins/memory/src/native_latest_context_collector_test.cj": "efc1d6675c745a74936f965071409dcc8c901e31c17f908ac9908827c022d155",
-    "plugins/memory/src/native_latest_context_data_test.cj": "2bd17425ee43dcb94a1d9c099222c1cd2abfc85a3fe3bde508dd5480424cccf5",
+    "plugins/memory/src/native_latest_context_data_test.cj": "61fd0865d8d2f57cb0cd204db2b9f8c53a6b4bf688269e14a68867688c69859d",
     "plugins/memory/src/native_latest_context_paid_peak_test.cj": "68ae8b270ccc7beb8f3e67602b51f75fd576e7679817f0841e69c1995ae204ef",
     "plugins/memory/src/native_latest_context_preparation_test.cj": "86afb63a7336c2accc7cdfa32a1ec4771bece607e26b45d5424878f3175f78da",
     "plugins/memory/src/native_latest_context_validity_test.cj": "d72fa1d201dda7b4fa738a082372edcdfbf172c5981f4c456658c0cea763ceb0",

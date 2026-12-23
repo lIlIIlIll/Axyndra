@@ -17,19 +17,33 @@ public class HostPluginDocumentContextConfiguration {
     private let settingsRoot:String
     private let encoded:String
     private let witness:String
-    private let keysJson:String
+    private let permittedKeys:Array<String>
     init(settingsRoot:String,namespace:String,packageDigest:String,provider:String,
         encoded:String,witness:String,keys:AgentValue){
         this.settingsRoot=settingsRoot;this.namespace=namespace;this.packageDigest=packageDigest;this.provider=provider
-        this.encoded=encoded;this.witness=witness;keysJson=stringifyUnifiedJson(keys)
+        this.encoded=encoded;this.witness=witness
+        let parsed=ArrayList<String>()
+        for(item in keys.items){parsed.add(item.text)}
+        permittedKeys=parsed.toArray()
         digest=modelPolicySha256Text(canonicalAgentValue(objectValue([
             ValueField("bytes",textValue(encoded)),ValueField("witness",textValue(witness))])))
     }
     public func permits(key:String):Bool{
-        for(item in parseUnifiedJson(keysJson,maxBytes:16384).items where item.text==key){return true}
-        false
+        permittedKeys.contains(key)
+    }
+    func witnessAndBytesMatch(relative:String,expectedWitness:String,expectedBytes:String):Bool{
+        let path=Path(settingsRoot).join(relative).toString();let bytes=expectedBytes.toArray()
+        if(bytes.isEmpty() || bytes.size>65536){return false}
+        let code=unsafe{
+            let source=LibC.mallocCString(hostPhysicalReadResourcePath180(path));let expected=LibC.mallocCString(expectedWitness)
+            let raw=acquireArrayRawData(bytes)
+            try{axyndra_read_view_equal(source,expected,raw.pointer,bytes.size)}
+            finally{releaseArrayRawData(raw);LibC.free(expected);LibC.free(source)}
+        }
+        code==0
     }
     public func validateCurrent():Result<Unit>{
+        if(witnessAndBytesMatch("plugins/document-context.json",witness,encoded)){return Result.Ok(())}
         let current=match(loadHostPluginDocumentContextConfiguration(settingsRoot,namespace,packageDigest,provider)){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         if(current.encoded!=encoded || current.witness!=witness){

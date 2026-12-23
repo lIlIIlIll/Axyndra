@@ -73,7 +73,7 @@ func productInitialDocumentWindowPreparation(host:ProductJavaScriptPluginHost,op
         ValueField("provider",textValue(selection.provider)),ValueField("input",query)]),
         before.threadId,context.cancellation,ids.nextInvocationId())){
         case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
-    let first=try{sequence.select(response.value,context,[])}finally{response.close()}
+    let first=try{sequence.select(response.value,[])}finally{response.close()}
     let read=match(first){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
     match(sequence.validate()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
     Result.Ok(InitialContextPreparation(read,validity:{=>sequence.validate()},
@@ -122,8 +122,8 @@ class ProductInitialDocumentWindowSequence {
         match(validate()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         hostDocumentContextWindowPreparationCurrent(host,configuration,finalBinding.generation,actual,binding())
     }
-    func select(value:AgentValue,actual:ToolInvocationContext,facts:Array<ContextReadFact>):Result<ToolPreparationRead>{
-        match(caller(actual)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+    func select(value:AgentValue,facts:Array<ContextReadFact>):Result<ToolPreparationRead>{
+        match(validate()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         if(completed || requests.size>=8 || !httpIntentExactFields(value,["document_read"]) ||
             !httpIntentExactFields(value.field("document_read").getOrThrow(),["key","window"])){
             return initialContextError("context.window_selection_invalid")}
@@ -136,9 +136,11 @@ class ProductInitialDocumentWindowSequence {
             ValueField("binding",binding()),ValueField("projection_digest",textValue(contextReadProjectionDigest(before.contextSnapshot))),
             ValueField("key",textValue(key)),ValueField("window",selected.field("window").getOrThrow()),
             ValueField("prior_facts",contextReadFactLinksValue(facts.map{fact=>fact.link()}))])
-        let frozen=match(hostPrepareDocumentContextWindowRead(host,actual,request)){
-            case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
-        let encoded=stringifyUnifiedJson(frozen);let exact=canonicalAgentValue(frozen)
+        // Selection is data only. The boundary below and hostPrepareContextRead
+        // check the actual Run's capability ceiling before any document read.
+        if(!pluginDocumentContextWindowReadRequestValid(request)){return initialContextError("plugin.document_context_window_request")}
+        let encoded=stringifyUnifiedJson(request);let exact=canonicalAgentValue(request)
+        let frozen=parseUnifiedJson(encoded,maxBytes:16384)
         if(!requests.isEmpty()){transitionFrom=Some(canonicalAgentValue(parseUnifiedJson(requests[requests.size-1],maxBytes:16384)));transitionTo=Some(exact)}
         documentKey=key;requests.add(encoded)
         Result.Ok(ToolPreparationRead(selection.namespace,finalBinding.digest,configuration.digest,frozen,
@@ -214,7 +216,7 @@ class ProductInitialDocumentWindowSequence {
         let selected=parseUnifiedJson(encoded,maxBytes:16384)
         if(!httpIntentExactFields(selected,["ready"]) || selected.field("ready").getOrThrow().unifiedKind!=ValueKind.Boolean ||
             !selected.field("ready").getOrThrow().asBool()){
-            let next=match(select(selected,actual,facts)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
+            let next=match(select(selected,facts)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
             return Result.Ok(Some(next))}
         Result.Ok(Option<ToolPreparationRead>.None)
     }

@@ -1,6 +1,7 @@
 package agent_host_runtime
 
 import agent_domain.*
+import std.collection.*
 import std.convert.*
 import std.fs.*
 import yjson.*
@@ -17,27 +18,28 @@ public class HostPluginDocumentContextWindowConfiguration {
     private let base:HostPluginDocumentContextConfiguration
     private let encoded:String
     private let witness:String
-    private let keysJson:String
+    private let permittedKeys:Array<String>
     init(settingsRoot:String,base:HostPluginDocumentContextConfiguration,encoded:String,witness:String,keys:AgentValue){
         this.settingsRoot=settingsRoot;this.base=base;this.encoded=encoded;this.witness=witness
         namespace=base.namespace;packageDigest=base.packageDigest;provider=base.provider
-        keysJson=stringifyUnifiedJson(keys)
+        let parsed=ArrayList<String>()
+        for(item in keys.items){parsed.add(item.text)}
+        permittedKeys=parsed.toArray()
         digest=modelPolicySha256Text(canonicalAgentValue(objectValue([
             ValueField("base_digest",textValue(base.digest)),ValueField("window_bytes",textValue(encoded)),
             ValueField("window_witness",textValue(witness))])))
     }
     public func permits(key:String):Bool{
-        if(!base.permits(key)){return false}
-        for(item in parseUnifiedJson(keysJson,maxBytes:16384).items where item.text==key){return true}
-        false
+        base.permits(key) && permittedKeys.contains(key)
     }
     public func validateCurrent():Result<Unit>{
         match(base.validateCurrent()){case Result.Err(error)=>return Result.Err(error);case _=>()}
+        if(base.witnessAndBytesMatch("plugins/document-context-windows.json",witness,encoded)){return Result.Ok(())}
         let current=match(loadHostPluginDocumentContextWindowConfiguration(settingsRoot,namespace,packageDigest,provider)){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         if(current.digest!=digest || current.encoded!=encoded || current.witness!=witness){
             return hostPluginResourceError("plugin.document_context_window_grant_changed","complete operator context window profile or base rights changed")}
-        base.validateCurrent()
+        Result.Ok(())
     }
 }
 

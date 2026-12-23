@@ -122,7 +122,9 @@ func journalStreamBytes(hex:String):Array<Byte>{
 
 // Chunks are hex-encoded so an arbitrary UTF-8 scalar may span raw chunks.
 
-func journalStreamCurrentPayload(transaction:SqliteTransaction,id:String,bytes:Int64,digest:SHA256,current:()->Result<Unit>):Unit{
+func journalStreamCurrentPayload(transaction:SqliteTransaction,id:String,bytes:Int64,digest:SHA256,current:()->Result<Unit>,allocate!:?((Int64)->LogicalJsonOwnerReservation)=None):Unit{
+
+    if(bytes>OPAQUE_JOURNAL_STREAM_CHUNK){if(let Some(alloc)<-allocate){transaction.streamOpaqueJournalColumn(false,id,0,bytes,current,alloc,{_,chunk=>digest.write(chunk)});return}}
 
     var offset:Int64=0
 
@@ -144,7 +146,9 @@ func journalStreamCurrentPayload(transaction:SqliteTransaction,id:String,bytes:I
 
 }
 
-func journalStreamEventPayload(transaction:SqliteTransaction,id:Int64,bytes:Int64,digest:SHA256,current:()->Result<Unit>):Unit{
+func journalStreamEventPayload(transaction:SqliteTransaction,id:Int64,bytes:Int64,digest:SHA256,current:()->Result<Unit>,allocate!:?((Int64)->LogicalJsonOwnerReservation)=None):Unit{
+
+    if(bytes>OPAQUE_JOURNAL_STREAM_CHUNK){if(let Some(alloc)<-allocate){transaction.streamOpaqueJournalColumn(true,"",id,bytes,current,alloc,{_,chunk=>digest.write(chunk)});return}}
 
     var offset:Int64=0
 
@@ -220,7 +224,7 @@ func journalStreamEventSize(row:SqliteRow):Int64{
 
 }
 
-func journalStreamWriteEvent(transaction:SqliteTransaction,row:SqliteRow,digest:SHA256,current:()->Result<Unit>):Unit{
+func journalStreamWriteEvent(transaction:SqliteTransaction,row:SqliteRow,digest:SHA256,current:()->Result<Unit>,allocate!:?((Int64)->LogicalJsonOwnerReservation)=None):Unit{
 
     digest.write("{".toArray())
 
@@ -234,7 +238,7 @@ func journalStreamWriteEvent(transaction:SqliteTransaction,row:SqliteRow,digest:
 
             digest.write((valueSize.toString()+":s"+bytes.toString()+":").toArray())
 
-            journalStreamEventPayload(transaction,journalStreamInteger(row.required(0)),bytes,digest,current)
+            journalStreamEventPayload(transaction,journalStreamInteger(row.required(0)),bytes,digest,current,allocate:allocate)
 
         }else{digest.write(journalStreamFrame(journalStreamEventScalar(row,pair[1])).toArray())}
 
@@ -324,9 +328,9 @@ public func streamOpaqueRowJournalFence(transaction:SqliteTransaction,
 
             if(found.isEmpty()){break};let row=found[0];journalStreamMetadata(row)
 
-            digest.write((journalStreamEventSize(row).toString()+":").toArray());journalStreamWriteEvent(transaction,row,digest,current)
+            digest.write((journalStreamEventSize(row).toString()+":").toArray());journalStreamWriteEvent(transaction,row,digest,current,allocate:Some({_=>lease.deriveRetainedLease()}))
 
-            let link=SHA256();link.write(chain.toArray());journalStreamWriteEvent(transaction,row,link,current)
+            let link=SHA256();link.write(chain.toArray());journalStreamWriteEvent(transaction,row,link,current,allocate:Some({_=>lease.deriveRetainedLease()}))
 
             chain=journalStreamHex(link.finish());eventCursor=journalStreamInteger(row.required(0));observedEvents++
 
@@ -344,7 +348,7 @@ public func streamOpaqueRowJournalFence(transaction:SqliteTransaction,
 
             if(found.isEmpty()){break};let row=found[0];journalStreamMetadata(row)
 
-            let payload=SHA256();journalStreamCurrentPayload(transaction,row.required(0),journalStreamInteger(row.required(4)),payload,current)
+            let payload=SHA256();journalStreamCurrentPayload(transaction,row.required(0),journalStreamInteger(row.required(4)),payload,current,allocate:Some({_=>lease.deriveRetainedLease()}))
 
             digest.write(journalStreamFrame(canonicalAgentValue(journalStreamRow(row,journalStreamHex(payload.finish())))).toArray())
 

@@ -25,7 +25,6 @@ func nativeProcessWriteAdmitted(fd: Int32, data: Array<Byte>, admission: Process
         var offset: Int64 = 0
         while (offset < data.size) {
             if (cancelled()) { throw ProcessError(ProcessErrorKind.Cancelled, "guarded stdin process ended") }
-            admission.check()
             // A small nonblocking write may fit the current pipe page even
             // when poll does not report POLLOUT. Try the admitted syscall first.
             let chunk = data[offset..(offset + min(4096, data.size - offset))]

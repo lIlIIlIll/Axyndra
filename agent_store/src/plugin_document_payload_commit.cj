@@ -52,7 +52,7 @@ public class SqlitePluginDocumentPayloadCommitProof <: PluginDocumentPayloadComm
                     case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
                 if (encodeAgentValue(decoded) != raw) { return documentPayloadError("plugin.document_next_noncanonical") }
                 requireDocumentPayloadMetadata(transaction, next)
-                replaceDocumentPayloadInTransaction(transaction, intent, raw)
+                replaceDocumentPayloadInTransaction(transaction, intent, raw, existingCharge: Some(reservation))
                 applied = true
                 Result.Ok(())
             } finally { reservation.close() }
@@ -67,18 +67,35 @@ public class SqlitePluginDocumentPayloadCommitProof <: PluginDocumentPayloadComm
 // The full old revision/byte hash was checked immediately before invoking the
 // private committer. The supplied IMMEDIATE transaction prevents interleaved
 // writers. No old raw String is retained while allocating the replacement.
-func replaceDocumentPayloadInTransaction(transaction: SqliteTransaction, intent: PluginDocumentIntent, raw: String): Unit {
+func replaceDocumentPayloadInTransaction(transaction: SqliteTransaction, intent: PluginDocumentIntent, raw: String,
+    existingCharge!: ?LogicalJsonOwnerReservation = None): Unit {
     let binding = intent.binding()
     match(transaction.documentStorageBackend(httpIntentText(binding,"namespace"),intent.key)){
         case Some(backend)=>
-            transaction.withBackendAllocationPhase({=>
-                let current=backend.read(transaction,ThreadId(httpIntentText(binding,"thread_id")),LaneId(httpIntentText(binding,"lane_id")),
-                    httpIntentText(binding,"namespace"),intent.key)
-                let expected=intent.expectedPayload.getOrThrow()
-                if(current.revision!=intent.expectedRevision || current.encoded.size!=expected.bytes || modelPolicySha256Text(current.encoded)!=expected.digest){
-                    throw IllegalStateException("journal payload differs from its exact current read")}
-                let _=backend.compareExchange(transaction,current,raw)
-            });return
+            let thread = ThreadId(httpIntentText(binding,"thread_id"))
+            let lane = LaneId(httpIntentText(binding,"lane_id"))
+            let namespace = httpIntentText(binding,"namespace")
+            let expected = intent.expectedPayload.getOrThrow()
+            let journal: ?SqliteOpaqueRowJournal = match (backend) {
+                case direct: SqliteOpaqueRowJournal => Some(direct)
+                case windowed: SqliteOpaqueRowJournalWindowBackend => Some(windowed.baseJournal())
+                case streamed: SqliteOpaqueRowJournalStreamBackend => Some(streamed.windowBackend().baseJournal())
+                case latest: SqliteOpaqueRowJournalLatestStreamBackend => Some(latest.windowBackend().baseJournal())
+                case _ => None
+            }
+            match (journal) {
+                case Some(actual) =>
+                    actual.compareExchangePayload(transaction, thread, lane, namespace, intent.key,
+                        intent.expectedRevision, expected.bytes, expected.digest, raw, existingCharge: existingCharge)
+                case None =>
+                    transaction.withBackendAllocationPhase({=>
+                        let current=backend.read(transaction,thread,lane,namespace,intent.key)
+                        if(current.revision!=intent.expectedRevision || current.encoded.size!=expected.bytes || modelPolicySha256Text(current.encoded)!=expected.digest){
+                            throw IllegalStateException("journal payload differs from its exact current read")}
+                        let _=backend.compareExchange(transaction,current,raw)
+                    })
+            }
+            return
         case None=>()}
     let identity = [SqlParameter.Text(httpIntentText(binding, "thread_id")), SqlParameter.Text(httpIntentText(binding, "lane_id")),
         SqlParameter.Text(httpIntentText(binding, "namespace")), SqlParameter.Text(intent.key)]

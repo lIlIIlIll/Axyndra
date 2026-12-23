@@ -90,10 +90,13 @@ func readPluginDocumentsInTransaction(transaction: SqliteTransaction, source: Di
         }
         // Bound length before selecting payload. No data is exposed through a
         // metadata-only preflight; the actual read is here after handoff.
-        let lengths = queryPluginDocumentRows(transaction,"SELECT length(CAST(payload AS BLOB)),revision FROM plugin_documents " +
-            "WHERE thread_id=? AND lane_id=? AND namespace=? AND document_key=?",
-            [SqlParameter.Text(source.threadId.value), SqlParameter.Text(lane.value),
-                SqlParameter.Text(origin.ownerNamespace), SqlParameter.Text(key.text)])
+        let lengths = ArrayList<SqliteRow>()
+        transaction.withBackendAllocationPhase({ =>
+            lengths.add(all: queryPluginDocumentRows(transaction,"SELECT length(CAST(payload AS BLOB)),revision FROM plugin_documents " +
+                "WHERE thread_id=? AND lane_id=? AND namespace=? AND document_key=?",
+                [SqlParameter.Text(source.threadId.value), SqlParameter.Text(lane.value),
+                    SqlParameter.Text(origin.ownerNamespace), SqlParameter.Text(key.text)]))
+        })
         if (!lengths.isEmpty()) {
             let count = Int64.parse(lengths[0].required(0))
             if (count < 0 || count > (if (referenced) { PLUGIN_DOCUMENT_MAX_BYTES } else { RUN_CONTEXT_SNAPSHOT_MAX_BYTES - rawBytes })) {

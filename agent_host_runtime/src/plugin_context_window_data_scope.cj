@@ -41,8 +41,7 @@ public class HostContextWindowDataScope {
     public func local():Result<Unit>{
         if(MonoTime.now()>=deadline || cancellation.isCancelled()){
             return hostPluginResourceError("plugin.document_query_timeout","the original pure data query expired or was cancelled")}
-        match(localCurrent()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
-        configuration.validateCurrent()
+        localCurrent()
     }
     public func current():Result<Unit>{
         match(local()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
@@ -53,13 +52,12 @@ public class HostContextWindowDataScope {
     }
     public func validate():Result<Unit>{
         match(current()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
-        match(configuration.validateCurrent()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         match(completeCurrent()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         let actual=match(host.contentProviderBinding(configuration.namespace,provider,false)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         if(actual.namespace!=configuration.namespace || actual.contribution!=provider ||
             actual.digest!=configuration.packageDigest || actual.generation!=generation){
             return hostPluginResourceError("plugin.document_preparation_provider_changed","fixed pure Provider binding changed")}
-        current()
+        Result.Ok(())
     }
     public func run(owner:HostDocumentDataSession,action:(HostContextWindowDataScope)->Result<AgentValue>):Result<AgentValue>{
         if(entered){return hostPluginResourceError("plugin.document_query_reused","fixed Provider data scope is single use")}

@@ -196,5 +196,14 @@ class NativeMemoryLatestContextDataTests {
             @Expect(budget.usage()[0],3);@Expect(budget.usage()[1],33562624)
         }finally{data.close();wire.close();result.close();incoming.close()}
         @Expect(budget.usage()[0],0);@Expect(budget.usage()[1],0)
+        let hello=budget.acquire(1);let secondIncoming=budget.acquire(1);let secondResult=budget.acquire(1)
+        let secondWire=budget.acquireFixedBuffer(8192);let runtimeData=MemoryLatestContextData(allocate:{_=>budget.acquire(1)})
+        try{
+            let _=latestContextRpcTestBegin(runtimeData,raw,"alpha",4096,1)
+            @Expect(latestContextTestContent(latestContextRpcTestFinish(runtimeData,raw,65536,1,LatestContextRpcTestProgress())),
+                latestContextTestOriginal(all,"alpha",4096))
+            @Expect(budget.usage()[0],4);@Expect(budget.usage()[1],50339840)
+        }finally{runtimeData.close();secondWire.close();secondResult.close();secondIncoming.close();hello.close()}
+        @Expect(budget.usage()[0],0);@Expect(budget.usage()[1],0)
     }
 }

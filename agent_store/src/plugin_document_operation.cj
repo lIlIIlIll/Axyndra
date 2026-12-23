@@ -17,14 +17,16 @@ func requirePluginDocumentVersion(transaction: SqliteTransaction,
         (expected.revision == 0 && expected.encoded != "null")) {
         throw PluginDocumentGuardFailure(AgentError(AgentErrorKind.InvalidInput,
             "plugin.document_expected_invalid", "invalid expected document identity or bytes")) }
-    let rows = queryPluginDocumentRows(transaction,"SELECT revision,payload FROM plugin_documents WHERE thread_id=? AND lane_id=? AND namespace=? AND document_key=?",
-        [SqlParameter.Text(expected.threadId.value), SqlParameter.Text(expected.laneId.value),
-            SqlParameter.Text(expected.namespace), SqlParameter.Text(expected.key)])
-    if ((expected.revision == 0 && !rows.isEmpty()) ||
-        (expected.revision > 0 && (rows.size != 1 || Int64.parse(rows[0].required(0)) != expected.revision ||
-            rows[0].required(1) != expected.encoded))) {
-        throw PluginDocumentGuardFailure(AgentError(AgentErrorKind.Conflict,
-            "plugin.document_conflict", "document changed since its frozen preparation")) }
+    transaction.withBackendAllocationPhase({=>
+        let rows = queryPluginDocumentRows(transaction,"SELECT revision,payload FROM plugin_documents WHERE thread_id=? AND lane_id=? AND namespace=? AND document_key=?",
+            [SqlParameter.Text(expected.threadId.value), SqlParameter.Text(expected.laneId.value),
+                SqlParameter.Text(expected.namespace), SqlParameter.Text(expected.key)])
+        if ((expected.revision == 0 && !rows.isEmpty()) ||
+            (expected.revision > 0 && (rows.size != 1 || Int64.parse(rows[0].required(0)) != expected.revision ||
+                rows[0].required(1) != expected.encoded))) {
+            throw PluginDocumentGuardFailure(AgentError(AgentErrorKind.Conflict,
+                "plugin.document_conflict", "document changed since its frozen preparation")) }
+    })
 }
 
 func compareExchangePluginDocumentInTransaction(transaction: SqliteTransaction,

@@ -41,7 +41,9 @@ class MemoryDocumentUpload {
         if(text.isSome() || offset!=data.getOrThrow().size || hex.size==0 || hex.size%2!=0 || hex.size>MEMORY_DOCUMENT_CHUNK*2 ||
             hex.size/2>bytes-data.getOrThrow().size){throw PureProviderError("document.data_chunk","chunk overlaps, repeats or exceeds its declaration")}
         let raw=hex.toArray()
-        for(i in 0..raw.size/2){data.getOrThrow().add(UInt8(documentDataNibble(raw[i*2])*16+documentDataNibble(raw[i*2+1])))}
+        let decoded=Array<Byte>(raw.size/2,repeat:0)
+        for(i in 0..decoded.size){decoded[i]=UInt8(documentDataNibble(raw[i*2])*16+documentDataNibble(raw[i*2+1]))}
+        data.getOrThrow().add(all:decoded)
     }
     func complete():String {
         if(text.isSome()){return text.getOrThrow()}

@@ -148,11 +148,13 @@ class MemoryLatestJournalFrameStreamDecoder {
         kind=nextKind;ordinal=nextOrdinal;visibility=visible;bodyBytes=extent
         bodyDigest=httpIntentText(header,"body_sha256");bodySeen=0;bodyOffset=offset;mode=3
         if(visible=="raw"){
-            let lease=allocate(65536)
+            // Derive from the stream decoder's already-paid slot so nested
+            // event parsing adds its SUM peak without another 16 MiB floor.
+            let lease=owner.deriveRetainedLease()
             try{
                 let actualKind=nextKind;let actualOrdinal=nextOrdinal
                 eventDecoder=Some(MemoryEventStreamDecoder(extent,bodyDigest,lease,boundedMetadata:true,
-                    validationAllocate:allocate,consume:{field,fieldOffset,text=>consumeText(actualKind,actualOrdinal,field,fieldOffset,text)}))
+                    validationAllocate:{_=>lease.deriveRetainedLease()},consume:{field,fieldOffset,text=>consumeText(actualKind,actualOrdinal,field,fieldOffset,text)}))
                 eventOwner=Some(lease)
             }catch(error:Exception){lease.close();throw error}
         }

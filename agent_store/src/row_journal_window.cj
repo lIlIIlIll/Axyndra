@@ -40,6 +40,7 @@ public class SqliteOpaqueRowJournalWindowBackend <: PluginDocumentStorageBackend
             contextReadConfiguration:contextReadConfiguration)
         this.namespace=namespace;this.key=key;this.workspace=workspace;this.settings=settings;this.allocate=allocate
         this.current=current;this.contextCurrent=contextReadConfiguration;this.configurationDigest=configurationDigest}
+    func baseJournal():SqliteOpaqueRowJournal{original}
     public func read(tx:SqliteTransaction,thread:ThreadId,lane:LaneId,namespace:String,key:String):PluginDocumentSnapshot{
         original.read(tx,thread,lane,namespace,key)}
     public func recordRead(tx:SqliteTransaction,source:DirectToolCallRef,plan:NormalizedOperationPlan,snapshot:PluginDocumentSnapshot):Unit{
@@ -129,7 +130,7 @@ public class SqliteOpaqueRowJournalWindowBackend <: PluginDocumentStorageBackend
                         case "workspace"=>workspace!="" && value==workspace;case "session"=>value==source.threadId.value;
                         case _=>throw IllegalStateException("unknown original data access label")}
                     if(allowed){
-                        let digest=SHA256();journalStreamCurrentPayload(tx,row.required(0),rawBytes,digest,{=>check(plan);scope()})
+                        let digest=SHA256();journalStreamCurrentPayload(tx,row.required(0),rawBytes,digest,{=>check(plan);scope()},allocate:Some({_=>lease.deriveRetainedLease()}))
                         metadataBytes=journalStreamAdd(metadataBytes,row.required(0).size+row.required(2).size+512)
                         lease.ensureRetainedPeak(journalStreamAdd(1048576,journalStreamAdd(metadataBytes*4,(rows.size+1)*8192)))
                         rows.add(objectValue([ValueField("key",textValue(row.required(0))),ValueField("kind",textValue(row.required(2))),

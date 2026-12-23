@@ -1706,9 +1706,15 @@ static int64_t p4_registry_lock_acquire(const char *directory, int mode) {
     (void)directory; (void)mode;
     return -ENOTSUP;
 #else
-    int dir = p4_registry_mkdir_open(directory);
+    int dir = (mode == LOCK_SH) ? p4_open_directory_no_symlinks(directory) : -ENOENT;
+    if (dir == -ENOENT) dir = p4_registry_mkdir_open(directory);
     if (dir < 0) return dir;
-    int fd = openat(dir, ".registry-writer.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    int fd = (mode == LOCK_SH)
+        ? openat(dir, ".registry-writer.lock", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        : -1;
+    if (fd < 0 && (mode != LOCK_SH || errno == ENOENT)) {
+        fd = openat(dir, ".registry-writer.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    }
     if (fd < 0) { int error = -errno; p4_close_if_open(dir); return error; }
     struct stat directory_stat, lock_stat;
     int error = 0;

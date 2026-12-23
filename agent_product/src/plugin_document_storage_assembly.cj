@@ -5,8 +5,45 @@ import agent_extension_runtime.*
 import agent_host_runtime.*
 import agent_store.*
 import std.fs.*
+import std.sync.*
 import yjson.*
 import yjson_support.*
+
+private class ProductDocumentContextProfileCache {
+    let lock = Mutex()
+    var window: ?HostPluginDocumentContextWindowConfiguration = None
+    var context: ?HostPluginDocumentContextConfiguration = None
+    func getWindow(settingsRoot: String, namespace: String, digest: String,
+        provider: String): Result<HostPluginDocumentContextWindowConfiguration> {
+        lock.lock()
+        let retained = try { window } finally { lock.unlock() }
+        match (retained) {
+            case Some(value) => if (value.provider == provider && value.validateCurrent().isOk()) { return Result.Ok(value) }
+            case None => ()
+        }
+        let loaded = match (loadHostPluginDocumentContextWindowConfiguration(settingsRoot, namespace, digest, provider)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(value) => value
+        }
+        lock.lock(); try { window = Some(loaded) } finally { lock.unlock() }
+        Result.Ok(loaded)
+    }
+    func getContext(settingsRoot: String, namespace: String, digest: String,
+        provider: String): Result<HostPluginDocumentContextConfiguration> {
+        lock.lock()
+        let retained = try { context } finally { lock.unlock() }
+        match (retained) {
+            case Some(value) => if (value.provider == provider && value.validateCurrent().isOk()) { return Result.Ok(value) }
+            case None => ()
+        }
+        let loaded = match (loadHostPluginDocumentContextConfiguration(settingsRoot, namespace, digest, provider)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(value) => value
+        }
+        lock.lock(); try { context = Some(loaded) } finally { lock.unlock() }
+        Result.Ok(loaded)
+    }
+}
 
 // Trusted Product assembly only. Mapping bytes are explicit operator data;
 // a backend is not a grant. The original Host/Store path proves each current
@@ -19,6 +56,7 @@ func bindProductDocumentStorage(database:SqliteDatabase,configuration:HostPlugin
             if(httpIntentText(mapping,"layout")!="opaque-fact-events-v3"){
                 return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,"journal.version_readonly","unsupported fixed storage version remains read-only"))}
             let key=httpIntentText(mapping,"key")
+            let profileCache = ProductDocumentContextProfileCache()
             let original=SqliteOpaqueRowJournalWindowBackend(configuration.namespace,key,
                 workspaceRoot,settingsRoot,{bytes=>reserveNativeRowJournalPayload(bytes)},configuration.digest,{=>
                     match(configuration.validateTransferWitness()){case Result.Err(error)=>return Result<Unit>.Err(error);case Result.Ok(_)=>()}
@@ -27,17 +65,18 @@ func bindProductDocumentStorage(database:SqliteDatabase,configuration:HostPlugin
                     if(httpIntentText(binding,"namespace")!=configuration.namespace ||
                         httpIntentText(binding,"package_digest")!=configuration.packageDigest){
                         return Result<Unit>.Err(AgentError(AgentErrorKind.PermissionDenied,"journal.context_profile_changed","actual context package differs from its fixed mapping"))}
+                    let provider = httpIntentText(binding,"provider")
                     if(httpIntentText(plan.canonicalArguments,"schema")=="axyndra.plugin-document-context-window-read/v1"){
-                        let current=match(loadHostPluginDocumentContextWindowConfiguration(settingsRoot,configuration.namespace,
-                            configuration.packageDigest,httpIntentText(binding,"provider"))){case Result.Err(error)=>return Result<Unit>.Err(error);case Result.Ok(value)=>value}
+                        let current=match(profileCache.getWindow(settingsRoot,configuration.namespace,
+                            configuration.packageDigest,provider)){case Result.Err(error)=>return Result<Unit>.Err(error);case Result.Ok(value)=>value}
                         if(!current.permits(key) || current.digest!=httpIntentText(binding,"configuration_digest")){
                             return Result<Unit>.Err(AgentError(AgentErrorKind.PermissionDenied,"journal.context_window_profile_changed","explicit readonly window rights or exact digest changed"))}
                         match(configuration.validateTransferWitness()){case Result.Err(error)=>return Result<Unit>.Err(error);case Result.Ok(_)=>()}
                         match(productOpaqueJournalColdFormatCurrent(stateRoot)){case Result.Err(error)=>return Result<Unit>.Err(error);case Result.Ok(_)=>()}
                         return current.validateCurrent()
                     }
-                    let current=match(loadHostPluginDocumentContextConfiguration(settingsRoot,configuration.namespace,
-                        configuration.packageDigest,httpIntentText(binding,"provider"))){case Result.Err(error)=>return Result<Unit>.Err(error);case Result.Ok(value)=>value}
+                    let current=match(profileCache.getContext(settingsRoot,configuration.namespace,
+                        configuration.packageDigest,provider)){case Result.Err(error)=>return Result<Unit>.Err(error);case Result.Ok(value)=>value}
                     if(!current.permits(key) || current.digest!=httpIntentText(binding,"configuration_digest")){
                         return Result<Unit>.Err(AgentError(AgentErrorKind.PermissionDenied,"journal.context_profile_changed","readonly context rights or their exact digest changed"))}
                     match(configuration.validateTransferWitness()){case Result.Err(error)=>return Result<Unit>.Err(error);case Result.Ok(_)=>()}

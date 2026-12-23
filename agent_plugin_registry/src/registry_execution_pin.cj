@@ -253,7 +253,7 @@ public class PluginRegistryExecutionPin {
                 catch (_: Exception) { generation.releaseFence(); admission.close(); return pluginImportError("plugin.registry_lock_failed", "installed state cannot be fenced") }
             var entered = false
             try {
-                held.validate(); validateSnapshots(); held.validate()
+                validateSnapshots(); held.validate()
                 active++; entered = true
                 PluginImportResult.Ok(PluginRegistryExecutionFence({ => held.close(); leave(); admission.close() }))
             } catch (error: PluginRegistryWriteError) {

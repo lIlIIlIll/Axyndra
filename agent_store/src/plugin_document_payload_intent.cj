@@ -13,8 +13,23 @@ func requireDocumentPayloadCurrent(transaction: SqliteTransaction, intent: Plugi
     if (!intent.referencesPayload || allocate.isNone()) { throw IllegalStateException("document payload accounting owner missing") }
     let expected = intent.expectedPayload.getOrThrow()
     let binding = intent.binding()
+    let namespace = httpIntentText(binding, "namespace")
+    if (let Some(backend) <- transaction.documentStorageBackend(namespace, intent.key)) {
+        transaction.withBackendAllocationPhase({=>
+            let snapshot = backend.read(transaction, ThreadId(httpIntentText(binding, "thread_id")),
+                LaneId(httpIntentText(binding, "lane_id")), namespace, intent.key)
+            if (intent.expectedRevision == 0) {
+                if (snapshot.revision != 0 || snapshot.encoded != "null" || expected.bytes != 4 || expected.digest != modelPolicySha256Text("null")) {
+                    throw IllegalStateException("document payload absence changed") }
+            } else if (snapshot.revision != intent.expectedRevision || snapshot.encoded.size != expected.bytes ||
+                modelPolicySha256Text(snapshot.encoded) != expected.digest) {
+                throw IllegalStateException("document payload revision or original bytes changed")
+            }
+        })
+        return
+    }
     let parameters = [SqlParameter.Text(httpIntentText(binding, "thread_id")), SqlParameter.Text(httpIntentText(binding, "lane_id")),
-        SqlParameter.Text(httpIntentText(binding, "namespace")), SqlParameter.Text(intent.key)]
+        SqlParameter.Text(namespace), SqlParameter.Text(intent.key)]
     transaction.withBackendAllocationPhase({=>
         let size = queryPluginDocumentRows(transaction,"SELECT revision,length(CAST(payload AS BLOB)) FROM plugin_documents " +
             "WHERE thread_id=? AND lane_id=? AND namespace=? AND document_key=?", parameters)

@@ -69,7 +69,8 @@ func latestJournalApplicationSuccessful(f:MemoryPolicyFixture,before:String):Uni
     @Expect(f.database.scalarInt("SELECT COUNT(*) FROM model_attempts"),1)
     @Expect(f.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='context_snapshot_safe_cut'"),1)
     @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operations WHERE state IN ('prepared','executing','waiting_approval')"),0)
-    let operation=f.database.query("SELECT id,run_id FROM operations WHERE tool_name=?",[SqlParameter.Text(HOST_CONTEXT_READ_TOOL)])[0]
+    let operation=f.database.query("SELECT o.id,o.run_id FROM operations o JOIN operation_effect_records e "+
+        "ON e.operation_id=o.id AND e.run_id=o.run_id WHERE e.tool_id=?",[SqlParameter.Text(HOST_CONTEXT_READ_TOOL)])[0]
     let fact=lifecycleTestRequire(DurableOperationStore(f.database).loadContextReadFact(OperationId(operation.required(0)),RunId(operation.required(1))))
     let data=fact.output();@Expect(httpIntentText(data,"schema"),"axyndra.plugin-document-journal-stream-read-result/v3")
     @Expect(data.field("documents").getOrThrow().items.size,1)

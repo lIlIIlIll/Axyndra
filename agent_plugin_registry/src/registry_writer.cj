@@ -60,7 +60,7 @@ class PluginRegistryWriterFence {
         }
         // Logical locators stay unchanged; Native receives their physical
         // spelling with only CWD-leading parent components resolved.
-        let cwd = canonicalize(Path(".")).toString()
+        let cwd = if (Path(settingsRoot).isAbsolute() && (workspaceRoot == "" || Path(workspaceRoot).isAbsolute())) { "" } else { canonicalize(Path(".")).toString() }
         let settings = pluginRegistryFencePath180(settingsRoot, cwd)
         let work = if (workspaceRoot == "") { "" } else { pluginRegistryFencePath180(workspaceRoot, cwd) }
         let user = settings + "/plugins"

@@ -4,6 +4,8 @@ name = "memory_plugin"
 version = "1.0.0"
 description = "Independent Memory retrieval, context and correction policy"
 output-type = "executable"
+compile-option = "-O2"
+override-compile-option = "-O2"
 
 [dependencies]
 "agent_domain" = { path = "../../agent_domain", output-type = "static" }

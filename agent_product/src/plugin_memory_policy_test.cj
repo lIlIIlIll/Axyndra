@@ -74,13 +74,18 @@ class MemoryPolicyFixture {
                 ValueField("provider", textValue("memory")), ValueField("package_digest", textValue(digest))]))]))])).toArray())
     }
     func initialContextProfile():Unit{
-        let selected=record.getOrThrow();let directory=root+"/settings/plugins"
+        let selected=record.getOrThrow()
+        writeContextProfile(root,productRegistryCopyText83(selected.descriptor.copyText(PluginDescriptorText.Namespace)),
+            productRegistryCopyText83(selected.descriptor.copyText(PluginDescriptorText.ContentDigest)))
+    }
+    static func writeContextProfile(root:String,namespace:String,digest:String):Unit{
+        let directory=root+"/settings/plugins"
         File.writeTo(directory+"/document-context.json",stringifyUnifiedJson(objectValue([ValueField("version",integerValue(1)),
-            ValueField("providers",listValue([objectValue([ValueField("namespace",textValue(productRegistryCopyText83(selected.descriptor.copyText(PluginDescriptorText.Namespace)))),
-                ValueField("package_digest",textValue(productRegistryCopyText83(selected.descriptor.copyText(PluginDescriptorText.ContentDigest)))),ValueField("provider",textValue("memory_context")),
+            ValueField("providers",listValue([objectValue([ValueField("namespace",textValue(namespace)),
+                ValueField("package_digest",textValue(digest)),ValueField("provider",textValue("memory_context")),
                 ValueField("keys",listValue([textValue("journal")]))])]))])).toArray())
         File.writeTo(directory+"/context.json",stringifyUnifiedJson(objectValue([ValueField("version",integerValue(5)),
-            ValueField("namespace",textValue(productRegistryCopyText83(selected.descriptor.copyText(PluginDescriptorText.Namespace)))),ValueField("package_digest",textValue(productRegistryCopyText83(selected.descriptor.copyText(PluginDescriptorText.ContentDigest)))),
+            ValueField("namespace",textValue(namespace)),ValueField("package_digest",textValue(digest)),
             ValueField("provider",textValue("memory_context")),ValueField("resources",listValue([textValue("journal")])),
             ValueField("query",objectValue([ValueField("schema",textValue("axyndra.memory-context-query/v1")),
                 ValueField("max_bytes",integerValue(16384))])),ValueField("prompt_field",textValue("query"))])).toArray())
@@ -106,26 +111,30 @@ class MemoryPolicyFixture {
     func diagnoseRetainReceipt():Unit{
         try{
             let expected="memory-call-"+sequence.toString()
+            let expectedName="plugin."+productRegistryCopyText83(record.getOrThrow().descriptor.copyText(PluginDescriptorText.Namespace))+".retain"
             let parents=database.query("SELECT "+
                 "CASE WHEN length(CAST(o.id AS BLOB))<=1024 THEN o.id ELSE NULL END,"+
                 "CASE WHEN length(CAST(o.run_id AS BLOB))<=1024 THEN o.run_id ELSE NULL END,"+
                 "CASE WHEN length(CAST(o.state AS BLOB))<=64 THEN o.state ELSE '[oversized state]' END,"+
                 "length(CAST(o.id AS BLOB)),length(CAST(o.run_id AS BLOB)),length(CAST(i.payload AS BLOB)),"+
-                "CASE WHEN length(CAST(i.payload AS BLOB))<=65536 THEN i.payload ELSE NULL END "+
+                "CASE WHEN length(CAST(i.payload AS BLOB))<=65536 THEN i.payload ELSE NULL END,"+
+                "CASE WHEN instr(i.payload,?)>0 THEN 1 ELSE 0 END "+
                 "FROM operations o JOIN items i ON i.id=o.tool_call_item_id "+
                 "JOIN runs run ON run.id=o.run_id WHERE run.thread_id=? AND i.thread_id=run.thread_id "+
                 "AND i.kind='tool_call' AND instr(i.payload,?)>0 "+
                 "AND NOT EXISTS(SELECT 1 FROM derived_operation_admissions a WHERE a.operation_id=o.id) "+
-                "ORDER BY o.rowid DESC LIMIT 1",[SqlParameter.Text("memory-direct"),SqlParameter.Text(encodeStoredValue(textValue(expected)))])
+                "ORDER BY o.rowid DESC LIMIT 1",[SqlParameter.Text(encodeStoredValue(textValue(expectedName))),
+                    SqlParameter.Text("memory-direct"),SqlParameter.Text(encodeStoredValue(textValue(expected)))])
             if(parents.size!=1){println("memory retain receipt diagnostic-unresolved: no current parent for "+expected);return}
             let parent=parents[0]
-            if(parent[0].isNone() || parent[1].isNone() || parent[6].isNone()){
+            if(parent[0].isNone() || parent[1].isNone()){
                 println("memory retain receipt diagnostic-unresolved: oversized parent identity/header; expected="+expected+
                     " operation_bytes="+parent.required(3)+" run_bytes="+parent.required(4)+" call_payload_bytes="+parent.required(5));return}
-            let matched=match(decodeStoredThreadContent(parent.required(6))){
-                case ThreadItemContent.ToolCall(id,name,_)=>id.value==expected &&
-                    name=="plugin."+productRegistryCopyText83(record.getOrThrow().descriptor.copyText(PluginDescriptorText.Namespace))+".retain"
-                case _=>false}
+            let matched=if(parent[6].isSome()){
+                match(decodeStoredThreadContent(parent.required(6))){
+                    case ThreadItemContent.ToolCall(id,name,_)=>id.value==expected && name==expectedName
+                    case _=>false}
+            }else{parent.required(7)=="1"}
             if(!matched){println("memory retain receipt diagnostic-unresolved: latest parent does not match "+expected);return}
             println("memory retain correlated actual parent: "+stringifyUnifiedJson(objectValue([
                 ValueField("call_id",textValue(expected)),ValueField("operation_id",textValue(parent.required(0))),
@@ -317,9 +326,16 @@ class InstalledMemoryPolicyTests {
                 @Expect(loadProductPolicySelection(f.root + "/settings", "memory").isOk())
                 @Expect(loadProductPolicySelection(f.root + "/settings", "compaction").isOk())
                 @Expect(product.prepareRequest("normal Coding defaults").isOk())
+                let contextPath = f.root + "/settings/plugins/context.json"
+                let coding = File.readFrom(contextPath)
+                let memory = lifecycleTestRequire(loadProductPolicySelection(f.root + "/settings", "memory"))
+                try { MemoryPolicyFixture.writeContextProfile(f.root, memory.namespace, memory.digest) }
+                finally { memory.returnOwnedPolicy186() }
+                @Expect(product.prepareRequest("explicit Memory context").isOk())
                 @Expect(product.setPluginEnabled("axyndra:memory", false).isOk())
                 @Expect(applyProductDistributionDefaults(product, f.bundle).isOk())
                 @Expect(product.prepareRequest("disabled remains unavailable").isError())
+                File.writeTo(contextPath, coding)
                 File.writeTo(f.root + "/settings/plugins/policies.json", "{\"version\":1,\"bindings\":{}}".toArray())
                 @Expect(applyProductDistributionDefaults(product, f.bundle).isOk())
                 @Expect(loadProductPolicySelection(f.root + "/settings", "memory").error().getOrThrow().code, "policy.not_configured")
@@ -351,6 +367,7 @@ class InstalledMemoryPolicyTests {
         let f = MemoryPolicyFixture()
         try {
             let id = f.retain("MEMORY-AUTOCONTEXT concise documentation")
+            f.initialContextProfile()
             f.product.fixtureProbe.getOrThrow().enqueueToolCallReply("committed-recall", "plugin."+productRegistryCopyText83(f.record.getOrThrow().descriptor.copyText(PluginDescriptorText.Namespace))+".recall",
                 objectValue([ValueField("query", textValue("concise"))]))
             let app = f.product.applicationSession()
@@ -361,7 +378,22 @@ class InstalledMemoryPolicyTests {
             @Expect(rows.size, 1)
             let output = mcpProductOutput(f.database, app.id().value, "committed-recall")
             @Expect(output.field("memories").getOrThrow().items[0].field("id").getOrThrow().text, id)
-            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='completed'"), 2)
+            let receipts = f.database.query("SELECT e.tool_id,p.tool_id FROM operations o " +
+                "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id " +
+                "JOIN operation_receipts r ON r.operation_id=o.id AND r.id=e.reserved_receipt_id " +
+                "LEFT JOIN derived_operation_admissions a ON a.operation_id=o.id " +
+                "LEFT JOIN operation_effect_records p ON p.operation_id=a.parent_operation_id " +
+                "WHERE o.state='committed' AND r.outcome='completed' ORDER BY o.rowid")
+            let retain = "plugin.axyndra:memory.retain"
+            let recall = "plugin.axyndra:memory.recall"
+            let expected = [HOST_CONTEXT_READ_TOOL, retain, "host.plugin.document", HOST_CONTEXT_READ_TOOL,
+                HOST_CONTEXT_READ_TOOL, recall, "host.plugin.document"]
+            @Expect(receipts.size, expected.size)
+            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts"), expected.size)
+            for (index in 0..receipts.size) {
+                @Expect(receipts[index].required(0), expected[index])
+                @Expect(receipts[index][1] ?? "", if (index == 2) { retain } else if (index == 6) { recall } else { "" })
+            }
         } finally { f.close() }
     }
     @TestCase
@@ -402,6 +434,7 @@ class InstalledMemoryPolicyTests {
         } finally { empty.close() }
         let f = MemoryPolicyFixture()
         try {
+            f.initialContextProfile()
             @Expect(f.product.setPluginEnabled(productRegistryCopyText83(f.record.getOrThrow().descriptor.copyText(PluginDescriptorText.Namespace)), false).isOk())
             @Expect(f.product.prepareRequest("request with explicit unavailable policy").isError())
             @Expect(f.product.applicationSession().submit("same actual Application path").isError())
@@ -443,7 +476,20 @@ class InstalledMemoryPolicyTests {
                 @Expect(repository.search("concise", options: MemoryV3SearchOptions(
                     scope: Some(MemoryScope(MemoryScopeKind.Workspace, key: f.root))),
                     policy: Some(MemoryMutatingPolicy(repository, mode))).isError())
-                @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='completed'"), 1)
+                let receipts = f.database.query("SELECT e.tool_id,p.tool_id FROM operations o " +
+                    "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id " +
+                    "JOIN operation_receipts r ON r.operation_id=o.id AND r.id=e.reserved_receipt_id " +
+                    "LEFT JOIN derived_operation_admissions a ON a.operation_id=o.id " +
+                    "LEFT JOIN operation_effect_records p ON p.operation_id=a.parent_operation_id " +
+                    "WHERE o.state='committed' AND r.outcome='completed' ORDER BY o.rowid")
+                let retain = "plugin.axyndra:memory.retain"
+                let expected = [HOST_CONTEXT_READ_TOOL, retain, "host.plugin.document"]
+                @Expect(receipts.size, expected.size)
+                @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts"), expected.size)
+                for (index in 0..receipts.size) {
+                    @Expect(receipts[index].required(0), expected[index])
+                    @Expect(receipts[index][1] ?? "", if (index == 2) { retain } else { "" })
+                }
             } finally { f.close() }
         }
     }

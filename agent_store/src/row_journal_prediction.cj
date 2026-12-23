@@ -78,7 +78,7 @@ func journalPredictionWriteEvent(entry:OpaqueRowJournalPreparedAppend,digest:SHA
 // Current row bodies are streamed solely when their actual digest is needed.
 // An append cannot erase an existing row or change an unrelated row.
 func journalPredictionRows(transaction:SqliteTransaction,latest:HashMap<String,OpaqueRowJournalPreparedAppend>,
-    keys:Array<String>,bodyDigests:Bool,current:()->Result<Unit>,consume:(AgentValue)->Unit):Unit{
+    keys:Array<String>,bodyDigests:Bool,current:()->Result<Unit>,consume:(AgentValue)->Unit,allocate!:?((Int64)->LogicalJsonOwnerReservation)=None):Unit{
     var cursor:?String=None;var offset:Int64=0
     var found=journalStreamNextRow(transaction,cursor)
     while(!found.isEmpty() || offset<keys.size){
@@ -91,7 +91,7 @@ func journalPredictionRows(transaction:SqliteTransaction,latest:HashMap<String,O
         if(offset<keys.size && keys[offset]==key){consume(latest[key].rowValue());offset++}
         else{
             let payload=if(bodyDigests){
-                let hash=SHA256();journalStreamCurrentPayload(transaction,key,journalStreamInteger(row.required(4)),hash,current)
+                let hash=SHA256();journalStreamCurrentPayload(transaction,key,journalStreamInteger(row.required(4)),hash,current,allocate:allocate)
                 journalStreamHex(hash.finish())
             }else{"0000000000000000000000000000000000000000000000000000000000000000"}
             consume(journalStreamRow(row,payload))
@@ -151,15 +151,15 @@ public func predictOpaqueRowJournalAppendFence(transaction:SqliteTransaction,bef
         cursor=0;var chain=modelPolicySha256Text("axyndra.opaque-row-journal/v1")
         while(true){journalStreamCheck(current);let found=journalStreamNextEvent(transaction,cursor)
             if(found.isEmpty()){break};let row=found[0];journalStreamMetadata(row)
-            digest.write((journalStreamEventSize(row).toString()+":").toArray());journalStreamWriteEvent(transaction,row,digest,current)
-            let link=SHA256();link.write(chain.toArray());journalStreamWriteEvent(transaction,row,link,current)
+            digest.write((journalStreamEventSize(row).toString()+":").toArray());journalStreamWriteEvent(transaction,row,digest,current,allocate:Some({_=>lease.deriveRetainedLease()}))
+            let link=SHA256();link.write(chain.toArray());journalStreamWriteEvent(transaction,row,link,current,allocate:Some({_=>lease.deriveRetainedLease()}))
             chain=journalStreamHex(link.finish());cursor=journalStreamInteger(row.required(0))}
         for(entry in entries){journalStreamCheck(current)
             digest.write((journalStreamEventSize(entry.eventMetadata()).toString()+":").toArray());journalPredictionWriteEvent(entry,digest,current)
             let link=SHA256();link.write(chain.toArray());journalPredictionWriteEvent(entry,link,current);chain=journalStreamHex(link.finish())}
         digest.write(("]"+journalStreamFrame("next_event_id")+journalStreamFrame(canonicalAgentValue(integerValue(eventId)))+
             journalStreamFrame("rows")+progress.rowsSize.toString()+":[").toArray())
-        journalPredictionRows(transaction,latest,keys,true,current,{row=>digest.write(journalStreamFrame(canonicalAgentValue(row)).toArray())})
+        journalPredictionRows(transaction,latest,keys,true,current,{row=>digest.write(journalStreamFrame(canonicalAgentValue(row)).toArray())},allocate:Some({_=>lease.deriveRetainedLease()}))
         digest.write("]}".toArray());journalStreamCheck(current)
         journalPredictionRows(transaction,latest,keys,false,current,{row=>
             let key=httpIntentText(row,"key")

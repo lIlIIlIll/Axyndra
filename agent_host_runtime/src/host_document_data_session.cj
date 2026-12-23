@@ -999,7 +999,6 @@ public class HostDocumentDataSession {
                 if(count==0){break}
                 if(count>reference.bytes-offset){return hostPluginResourceError("plugin.document_payload_file_changed","document input exceeds its frozen size")}
                 let raw=buffer[..count];hash.write(raw)
-                match(current()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
                 match(consume(offset,raw)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
                 offset+=count
             }

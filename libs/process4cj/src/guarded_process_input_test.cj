@@ -123,8 +123,8 @@ class GuardedProcessInputTests {
         let pending=spawn{try{nativeProcessWriteAdmitted(writer,Array<Byte>(1048576,repeat:66),admission,{=>false})}
             catch(_:GuardedInputDenied){outcome.store(true)}}
         try{let deadline=MonoTime.now()+Duration.second*3
-            while(admission.checks.load()-2*admission.entered.load()<3 && MonoTime.now()<deadline){sleep(Duration.millisecond*5)}
-            @Expect(admission.checks.load()-2*admission.entered.load()>=3)
+            while(admission.checks.load()-admission.entered.load()<3 && MonoTime.now()<deadline){sleep(Duration.millisecond*5)}
+            @Expect(admission.checks.load()-admission.entered.load()>=3)
             admission.denied.store(true);pending.get()
             @Expect(outcome.load());@Expect(admission.entered.load()>0)
             @Expect(admission.entered.load(),admission.closed.load())
