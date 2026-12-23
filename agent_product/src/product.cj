@@ -2232,8 +2232,15 @@ public class ProductRuntime {
         // Closing OS resources alone is not consumer retirement. The concrete
         // input owner additionally requires all real API/Future/helper frames
         // to have returned and clears its own private caches before payment.
+        // Once OS resources and active frames are closed/idle, a failed
+        // exchange's conservatively-Held input identity remains paid and
+        // unretired without blocking OS close (matching catalog below).
         match (installedModelInputOwner159) { case None => (); case Some(owner) =>
-            match (owner.closeModelInputData159()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () } }
+            match (owner.closeModelInputData159()) {
+                case Result.Err(error) =>
+                    if (error.code != "model.input_cache_pending") { return Result.Err(error) }
+                case Result.Ok(_) => ()
+            } }
         // Business producers and installed input owners have returned above.
         // Retire only the fixture's independent, never-exported observation
         // cache; a raw exported snapshot remains conservatively paid.

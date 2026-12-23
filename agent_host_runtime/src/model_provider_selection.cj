@@ -115,12 +115,40 @@ public open class HostInstalledModelPort <: ModelPort & ReturningModelInputPort1
             modelRetiring159 = true
         } finally { lock.unlock() }
         try {
-            while (true) {
-                match (retireSelectedProviderFrame159()) {
-                    case Result.Err(error) => return Result.Err(error)
-                    case Result.Ok(more) => if (!more) { break }
+            let entries = { => lock.lock(); try {
+                let result = ArrayList<HostSelectedModelProvider>()
+                for ((_, value) in selected.getOrThrow()) { result.add(value) }
+                result.toArray()
+            } finally { lock.unlock() } }()
+            // Complete OS/resource cleanup and verify no active frames remain
+            // for every selected provider before attempting DATA retirement.
+            for (value in entries) {
+                match (value.endpoint.retryCleanup()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+                match (value.factory.retryCleanup()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+                if (!value.endpoint.allInputReferencesReturned159() || !value.factory.allInputReferencesReturned159() ||
+                    value.port.hasActiveInputFrames159()) {
+                    return modelInputPending159<Unit>()
                 }
             }
+            var retainedDebt: ?AgentError = None<AgentError>
+            for (value in entries) {
+                match (value.port.retireInputCache159()) {
+                    case Result.Ok(_) =>
+                        value.grant.close()
+                        lock.lock()
+                        try { selected.getOrThrow().remove(value.grant.binding.digest) } finally { lock.unlock() }
+                    case Result.Err(error) =>
+                        if (error.code == "model.input_cache_pending" && !value.port.hasActiveInputFrames159()) {
+                            // Keep conservatively-Held DATA identities paid and unretired,
+                            // while closing the already-idle provider grant.
+                            value.grant.close()
+                            if (retainedDebt.isNone()) { retainedDebt = Some(error) }
+                        } else {
+                            return Result.Err(error)
+                        }
+                }
+            }
+            match (retainedDebt) { case Some(error) => return Result.Err(error); case None => () }
             clearSelectionBackingsFrame159()
             while (true) {
                 // The entire clearing helper drops node/string/cache aliases
@@ -131,24 +159,6 @@ public open class HostInstalledModelPort <: ModelPort & ReturningModelInputPort1
             lock.lock(); try { modelClosed159 = true } finally { lock.unlock() }
             Result.Ok(())
         } finally { lock.lock(); try { modelRetiring159 = false } finally { lock.unlock() } }
-    }
-    private func retireSelectedProviderFrame159(): Result<Bool> {
-        let picked = { => lock.lock(); try {
-            for ((_, value) in selected.getOrThrow()) { return Some(value) }
-            None<HostSelectedModelProvider>
-        } finally { lock.unlock() } }()
-        let value = match (picked) { case Some(actual) => actual; case None => return Result.Ok(false) }
-        // None of these calls holds the selection lock. They may only retry
-        // already-closing resource cleanup, never inference or a Tool effect.
-        match (value.endpoint.retryCleanup()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        match (value.factory.retryCleanup()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        if (!value.endpoint.allInputReferencesReturned159() || !value.factory.allInputReferencesReturned159()) {
-            return modelInputPending159<Bool>() }
-        match (value.port.retireInputCache159()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        value.grant.close()
-        lock.lock()
-        try { selected.getOrThrow().remove(value.grant.binding.digest) } finally { lock.unlock() }
-        Result.Ok(true)
     }
     private func clearSelectionBackingsFrame159(): Unit {
         lock.lock()

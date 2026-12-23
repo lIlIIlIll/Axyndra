@@ -99,6 +99,11 @@ public class PluginModelPort <: ModelPort & ReturningModelInputPort159 & Returni
         Result.Err(AgentError(AgentErrorKind.RecoveryRequired, "model.input_cache_pending",
             "Model input consumers or retained observations have not returned"))
     }
+    public func hasActiveInputFrames159(): Bool {
+        lock.lock()
+        try { inputFrames159 != 0 || inputRetiring159 || !active.getOrThrow().isEmpty() }
+        finally { lock.unlock() }
+    }
     // DATA retirement only. Never authorizes execution, clears a Run, retries
     // a Tool, or interprets cancellation/registry close as an input receipt.
     public func retireInputCache159(): Result<Unit> {
