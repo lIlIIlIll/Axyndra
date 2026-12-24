@@ -278,8 +278,10 @@ def prepare_bundled_plugins(root, output_dir, specs, max_workers=None):
         # prepare_native_deps.sh or cloning git dependencies into ~/.cjpm/git.
         pinned = root / 'scripts/pinned_cangjie'
         if pinned.is_file():
-            subprocess.run([str(pinned), 'cjpm', 'build', '-m', 'yjson_support'], cwd=root, check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            warmup_log = output_dir / 'plugin-fixtures-warmup.log'
+            warmup_rc = run_logged([str(pinned), 'cjpm', 'build', '-m', 'libs/yjson_support'], warmup_log, root)
+            if warmup_rc != 0:
+                raise ValueError(f'plugin fixture warmup failed: {warmup_rc}; see {warmup_log.name}')
     # Plugins sharing one source directory (memory / memory_latest_context)
     # must build sequentially with respect to each other, while independent
     # plugins build in parallel.
