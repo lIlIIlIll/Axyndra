@@ -14,7 +14,7 @@ import yjson_support.*
 
 // Real installed Native and the original SQLite/child-worker fixture. No
 // synthetic job, Receipt, Source, service response or completion is inserted.
-func jobSnapshotSelection165(f: WorkflowChildFixture111): Unit {
+func jobHubSelection165(f: WorkflowChildFixture111, services: Array<String>): Unit {
     @Expect(f.product.setPluginEnabled(f.namespace, false).isOk())
     File.writeTo(f.root + "/settings/plugins/primitives.json", stringifyUnifiedJson(objectValue([
         ValueField("version", integerValue(1)), ValueField("plugins", listValue([objectValue([
@@ -23,8 +23,11 @@ func jobSnapshotSelection165(f: WorkflowChildFixture111): Unit {
                 objectValue([ValueField("name", textValue("task")), ValueField("profile", textValue("frozen-primitives-v1")),
                     ValueField("services", listValue([textValue("child.start")])), ValueField("preparation_provider", textValue("prepare_child"))]),
                 objectValue([ValueField("name", textValue("hub")), ValueField("profile", textValue("frozen-primitives-v1")),
-                    ValueField("services", listValue([textValue("job.list")])), ValueField("preparation_provider", textValue("prepare_child"))])]))])]))])).toArray())
+                    ValueField("services", listValue(services.map { s => textValue(s) })), ValueField("preparation_provider", textValue("prepare_child"))])]))])]))])).toArray())
     @Expect(f.product.setPluginEnabled(f.namespace, true).isOk())
+}
+func jobSnapshotSelection165(f: WorkflowChildFixture111): Unit {
+    jobHubSelection165(f, ["job.list"])
 }
 func jobSnapshotCall165(f: WorkflowChildFixture111, thread: SessionId, callId: String): ToolCall {
     ToolCall(callId, "plugin." + f.namespace + ".hub", objectValue([ValueField("op", textValue("jobs"))]))

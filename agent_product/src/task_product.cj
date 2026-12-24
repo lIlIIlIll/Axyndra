@@ -2505,7 +2505,8 @@ public class ProductTaskRuntime {
                 match (job.result) {
                     case Some(value) =>
                         let shape = meter.measureBorrowedValue151(value)
-                        invoice.add(shape.bytes, shape.nodes)
+                        if (shape.bytes > (Int64.Max - 1024) / 6) { return taskError("job.observation_size_invalid", "job snapshot invoice overflow") }
+                        invoice.add(shape.bytes * 6 + 1024, shape.nodes)
                     case None => () }
             }
             for (warning in recoveryWarnings where warning.rootSessionId == root || warning.rootSessionId == "unknown") {
@@ -2625,7 +2626,11 @@ public class ProductTaskRuntime {
                 let size=job.id.size+job.agentId.size+job.jobType.size+job.status.size+job.label.size+job.error.size
                 if(size>(Int64.Max-1024)/6){return taskError("job.observation_size_invalid","job snapshot invoice overflow")}
                 invoice.add(size*6+1024,24)
-                match(job.result){case Some(value)=>let shape=meter.measureBorrowedValue151(value);invoice.add(shape.bytes,shape.nodes);case None=>()}
+                match(job.result){case Some(value)=>
+                    let shape=meter.measureBorrowedValue151(value)
+                    if(shape.bytes>(Int64.Max-1024)/6){return taskError("job.observation_size_invalid","job snapshot invoice overflow")}
+                    invoice.add(shape.bytes*6+1024,shape.nodes)
+                case None=>()}
                 case None=>() } }
             for (warning in recoveryWarnings where warning.rootSessionId==root || warning.rootSessionId=="unknown") {
                 let size=warning.rootSessionId.size+warning.file.size+warning.reason.size

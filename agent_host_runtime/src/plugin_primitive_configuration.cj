@@ -149,7 +149,11 @@ class HostPrimitiveConfiguration111 {
     }
     func requiredCapabilities(localTool:String):Array<Capability> {
         let services=selectedEntry(localTool).field("services").getOrThrow()
-        [Capability(pluginPrimitiveRequiredCapability111(services.items[0].text))]
+        let first=pluginPrimitiveRequiredCapability111(services.items[0].text)
+        for (service in services.items) {
+            if (pluginPrimitiveRequiredCapability111(service.text) != first) { return [] }
+        }
+        [Capability(first)]
     }
     func callerAllows(localTool:String,capabilities:CapabilitySet,service!:String=""):Bool {
         if(service!="") {

@@ -15,14 +15,7 @@ import yjson_support.*
 // Real canonical background child and actual installed Native hub. The only
 // fixture Tool is a real held child executor; no job/Receipt/Source is seeded.
 func jobWaitSelection166(f: WorkflowChildFixture111): Unit {
-    jobSnapshotSelection165(f)
-    @Expect(f.product.setPluginEnabled(f.namespace, false).isOk())
-    let bytes=File.readFrom(f.root+"/settings/plugins/primitives.json")
-    let value=parseUnifiedJson(String.fromUtf8(bytes))
-    let tool=value.field("plugins").getOrThrow().items[0].field("tools").getOrThrow().items[1]
-    tool.put("services",listValue([textValue("job.list"),textValue("job.wait")]))
-    File.writeTo(f.root+"/settings/plugins/primitives.json",stringifyUnifiedJson(value).toArray())
-    @Expect(f.product.setPluginEnabled(f.namespace, true).isOk())
+    jobHubSelection165(f, ["job.list", "job.wait"])
 }
 func jobWaitCall166(f:WorkflowChildFixture111,id:String,ids:Array<String>,timeout:Int64):ToolCall {
     ToolCall(id,"plugin."+f.namespace+".hub",objectValue([ValueField("op",textValue("wait")),
