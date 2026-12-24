@@ -3460,10 +3460,13 @@ private func statelessNativeInvocation(namespace: String, tool: String, kind: St
         case "axyndra:memory" =>
             ((kind == "prepare" || kind == "tool") && (tool == "retain" || tool == "recall" || tool == "reflect" ||
                 tool == "memory_edit" || tool == "learn" || tool == "manage_skill" || tool == "memory_context")) ||
-            (kind == "provider" && (tool == "memory" || tool == "prepare_document" || tool == "prepare_window_document")) ||
+            (kind == "provider" && (tool == "prepare_document" || tool == "prepare_window_document")) ||
             (kind == "context_provider" && (tool == "memory_context" || tool == "prepare_window_context"))
         case "axyndra:program" => kind == "tool" && tool == "run"
         case "axyndra:shell-readonly" => (kind == "prepare" || kind == "tool") && tool == "exec"
+        case "axyndra:workflow" =>
+            (kind == "provider" && (tool == "propose" || tool == "prepare_child" || tool == "prepare_document")) ||
+            ((kind == "prepare" || kind == "tool") && tool == "hub")
         case "axyndra:workspace" =>
             (kind == "prepare" || kind == "tool") && (tool == "read" || tool == "grep" || tool == "glob")
         case _ => false

@@ -28,33 +28,63 @@ class JournalLatestStreamStorage {
         this.access=access;this.view=view;this.allocate=allocate
         this.latest=JournalLatestViewStorage(access,view,workspace,allocate)
     }
-    private func next(tx:SqliteTransaction,after:?Int64):?Int64{
-        let rows=match(after){
-            case None=>tx.query("SELECT id FROM memory_events ORDER BY id LIMIT 1")
-            case Some(previous)=>tx.query("SELECT id FROM memory_events WHERE id>? ORDER BY id LIMIT 1",[SqlParameter.Int64Value(previous)])}
-        if(rows.isEmpty()){return None}
-        if(rows.size!=1){throw IllegalStateException("fixed actual journal event order is ambiguous")}
-        Some(journalStreamInteger(rows[0].required(0)))
+    private func nextBatch(tx:SqliteTransaction,after:?Int64):Array<SqliteRow>{
+        match(after){
+            case None=>tx.query("SELECT id FROM memory_events ORDER BY id LIMIT 256")
+            case Some(previous)=>tx.query("SELECT id FROM memory_events WHERE id>? ORDER BY id LIMIT 256",[SqlParameter.Int64Value(previous)])}
+    }
+    private func nextFenceBatch(tx:SqliteTransaction,after:?Int64):Array<SqliteRow>{
+        let cols="id," +
+            "typeof(memory_id),CASE WHEN typeof(memory_id)='text' AND length(CAST(memory_id AS BLOB))<=4096 THEN hex(CAST(memory_id AS BLOB)) ELSE NULL END," +
+            "typeof(revision),CASE WHEN typeof(revision)='integer' THEN CAST(revision AS TEXT) ELSE NULL END," +
+            "typeof(operation),CASE WHEN typeof(operation)='text' AND length(CAST(operation AS BLOB))<=4096 THEN hex(CAST(operation AS BLOB)) ELSE NULL END," +
+            "typeof(payload),CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=4096 THEN hex(CAST(payload AS BLOB)) ELSE NULL END," +
+            "typeof(created_at_millis),CASE WHEN typeof(created_at_millis)='integer' THEN CAST(created_at_millis AS TEXT) ELSE NULL END"
+        match(after){
+            case None=>tx.query("SELECT "+cols+" FROM memory_events ORDER BY id LIMIT 64")
+            case Some(previous)=>tx.query("SELECT "+cols+" FROM memory_events WHERE id>? ORDER BY id LIMIT 64",[SqlParameter.Int64Value(previous)])}
+    }
+    private func inlineCellObservation(kind:String,inline:?String):?JournalOpaqueCellObservation{
+        match(inline){
+            case None=>None
+            case Some(raw)=>
+                let bytes=if(kind=="text"){journalStreamBytes(raw)}else if(kind=="integer"){raw.toArray()}else{return None}
+                let cellHash=SHA256();cellHash.write(bytes)
+                Some(JournalOpaqueCellObservation(kind,bytes.size,logicalJsonEncodeHex(cellHash.finish())))
+        }
     }
     func fence(tx:SqliteTransaction,guard:()->Result<Unit>):JournalLatestStreamFence{
+        journalStreamCheck(guard)
+        let stride=[0]
+        let periodicGuard={=>
+            stride[0] += 1
+            if((stride[0] & 63)==0){return guard()}
+            Result<Unit>.Ok(())
+        }
         let owner=allocate(65536)
         try{
             owner.ensureRetainedPeak(1048576)
             let hash=SHA256();hash.write("axyndra.event-cells-private-fence/v3".toArray())
             var after:?Int64=None;var count:Int64=0
+            let cells=[JournalOpaqueCell.EventMemoryId,JournalOpaqueCell.EventRevision,
+                JournalOpaqueCell.EventOperation,JournalOpaqueCell.EventPayload,JournalOpaqueCell.EventCreatedAt]
             while(true){
                 journalStreamCheck(guard)
-                let following=next(tx,after);if(following.isNone()){break}
-                let rowid=following.getOrThrow();after=Some(rowid)
-                hash.write(journalStreamFrame(rowid.toString()).toArray())
-                for(cell in [JournalOpaqueCell.EventMemoryId,JournalOpaqueCell.EventRevision,
-                    JournalOpaqueCell.EventOperation,JournalOpaqueCell.EventPayload,JournalOpaqueCell.EventCreatedAt]){
-                    let observed=latest.opaque(tx,cell,rowid,false,guard)
-                    let value=objectValue([ValueField("type",textValue(observed.sqliteType)),
-                        ValueField("bytes",integerValue(observed.bytes)),ValueField("sha256",textValue(observed.digest))])
-                    hash.write(journalStreamFrame(canonicalAgentValue(value)).toArray())
+                let rows=nextFenceBatch(tx,after);if(rows.isEmpty()){break}
+                for(row in rows){
+                    let rowid=journalStreamInteger(row.required(0));after=Some(rowid)
+                    hash.write(journalStreamFrame(rowid.toString()).toArray())
+                    for(i in 0..5){
+                        let observed=match(inlineCellObservation(row.required(1+i*2),row[2+i*2])){
+                            case Some(fast)=>fast
+                            case None=>latest.opaque(tx,cells[i],rowid,false,periodicGuard)
+                        }
+                        let value=objectValue([ValueField("type",textValue(observed.sqliteType)),
+                            ValueField("bytes",integerValue(observed.bytes)),ValueField("sha256",textValue(observed.digest))])
+                        hash.write(journalStreamFrame(canonicalAgentValue(value)).toArray())
+                    }
+                    count=journalStreamAdd(count,1)
                 }
-                count=journalStreamAdd(count,1)
             }
             hash.write(journalStreamFrame(count.toString()).toArray());journalStreamCheck(guard)
             JournalLatestStreamFence(count,logicalJsonEncodeHex(hash.finish()))
@@ -64,25 +94,39 @@ class JournalLatestStreamStorage {
     // the physical ownership transport shares this real lexical reservation.
     func fenceOwned(tx:SqliteTransaction,guard:()->Result<Unit>,owner:LogicalJsonOwnerReservation,extraRetained:Int64):JournalLatestStreamFence{
         if(extraRetained<0){throw IllegalStateException("full fence retained peak is negative")}
+        journalStreamCheck(guard)
+        let stride=[0]
+        let periodicGuard={=>
+            stride[0] += 1
+            if((stride[0] & 63)==0){return guard()}
+            Result<Unit>.Ok(())
+        }
         let retained=journalStreamAdd(extraRetained,1048576)
         try{
             owner.ensureRetainedPeak(retained)
             let hash=SHA256();hash.write("axyndra.event-cells-private-fence/v3".toArray())
             var after:?Int64=None;var count:Int64=0
+            let cells=[JournalOpaqueCell.EventMemoryId,JournalOpaqueCell.EventRevision,
+                JournalOpaqueCell.EventOperation,JournalOpaqueCell.EventPayload,JournalOpaqueCell.EventCreatedAt]
             while(true){
                 journalStreamCheck(guard)
-                let following=next(tx,after);if(following.isNone()){break}
-                let rowid=following.getOrThrow();after=Some(rowid)
-                hash.write(journalStreamFrame(rowid.toString()).toArray())
-                for(cell in [JournalOpaqueCell.EventMemoryId,JournalOpaqueCell.EventRevision,
-                    JournalOpaqueCell.EventOperation,JournalOpaqueCell.EventPayload,JournalOpaqueCell.EventCreatedAt]){
-                    let cursor=tx.openJournalOpaqueCellOwned(cell,rowid,None,false,guard,owner,retained)
-                    let observed=try{while(!cursor.next().isEmpty()){};cursor.finish()}finally{cursor.close()}
-                    let value=objectValue([ValueField("type",textValue(observed.sqliteType)),
-                        ValueField("bytes",integerValue(observed.bytes)),ValueField("sha256",textValue(observed.digest))])
-                    hash.write(journalStreamFrame(canonicalAgentValue(value)).toArray())
+                let rows=nextFenceBatch(tx,after);if(rows.isEmpty()){break}
+                for(row in rows){
+                    let rowid=journalStreamInteger(row.required(0));after=Some(rowid)
+                    hash.write(journalStreamFrame(rowid.toString()).toArray())
+                    for(i in 0..5){
+                        let observed=match(inlineCellObservation(row.required(1+i*2),row[2+i*2])){
+                            case Some(fast)=>fast
+                            case None=>
+                                let cursor=tx.openJournalOpaqueCellOwned(cells[i],rowid,None,false,periodicGuard,owner,retained)
+                                try{while(!cursor.next().isEmpty()){};cursor.finish()}finally{cursor.close()}
+                        }
+                        let value=objectValue([ValueField("type",textValue(observed.sqliteType)),
+                            ValueField("bytes",integerValue(observed.bytes)),ValueField("sha256",textValue(observed.digest))])
+                        hash.write(journalStreamFrame(canonicalAgentValue(value)).toArray())
+                    }
+                    count=journalStreamAdd(count,1)
                 }
-                count=journalStreamAdd(count,1)
             }
             hash.write(journalStreamFrame(count.toString()).toArray());journalStreamCheck(guard)
             JournalLatestStreamFence(count,logicalJsonEncodeHex(hash.finish()))
@@ -122,10 +166,17 @@ class JournalLatestStreamStorage {
     }
     func emit(tx:SqliteTransaction,thread:String,request:AgentValue,annotations:AgentValue,
         observedFence:JournalLatestStreamFence,guard:()->Result<Unit>,consume:?(Int64,Array<Byte>)->Unit):FixedJournalCellObservation{
+        journalStreamCheck(guard)
+        let stride=[0]
+        let periodicGuard={=>
+            stride[0] += 1
+            if((stride[0] & 63)==0){return guard()}
+            Result<Unit>.Ok(())
+        }
         let owner=allocate(65536)
         try{
             owner.ensureRetainedPeak(1048576)
-            let emitter=JournalStreamV2Emitter(consume,guard)
+            let emitter=JournalStreamV2Emitter(consume,periodicGuard)
             emitter.write("AXYNDRJ3\n".toArray())
             // Public revision is based only on the complete event projections
             // which this actual read purpose explicitly authorizes. No cache,
@@ -136,16 +187,40 @@ class JournalLatestStreamStorage {
                 ValueField("access_policy_digest",textValue(access.digest)),ValueField("view_policy_digest",textValue(view.digest)),
                 ValueField("revision",integerValue(journalStreamAdd(observedFence.events,1))),ValueField("annotations",annotations)]))
             var after:?Int64=None;var ordinal:Int64=0;var rawEvents:Int64=0
+            let eventCols="id,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=4096 THEN hex(CAST(payload AS BLOB)) ELSE NULL END"
             while(true){
                 journalStreamCheck(guard)
-                let following=next(tx,after);if(following.isNone()){break}
-                let rowid=following.getOrThrow();after=Some(rowid)
-                let observed=latest.observe(tx,rowid,thread,guard)
-                try{
-                    event(tx,rowid,ordinal,observed,guard,emitter)
-                    if(observed.readable){rawEvents=journalStreamAdd(rawEvents,1)}
-                    ordinal=journalStreamAdd(ordinal,1)
-                }finally{observed.close()}
+                let batch=match(after){
+                    case None=>tx.query("SELECT "+eventCols+" FROM memory_events ORDER BY id LIMIT 64")
+                    case Some(previous)=>tx.query("SELECT "+eventCols+" FROM memory_events WHERE id>? ORDER BY id LIMIT 64",[SqlParameter.Int64Value(previous)])}
+                if(batch.isEmpty()){break}
+                for(row in batch){
+                    let rowid=journalStreamInteger(row.required(0));after=Some(rowid)
+                    match(row[1]){
+                        case Some(hexPayload)=>
+                            let rawBytes=journalStreamBytes(hexPayload)
+                            let observed=latest.observeInline(rawBytes,thread,periodicGuard)
+                            try{
+                                if(observed.readable){
+                                    emitter.header(objectValue([ValueField("kind",textValue("event")),ValueField("ordinal",integerValue(ordinal)),
+                                        ValueField("visibility",textValue("raw")),ValueField("body_bytes",integerValue(observed.payload.bytes)),
+                                        ValueField("body_sha256",textValue(observed.payload.digest))]))
+                                    emitter.write(rawBytes)
+                                    rawEvents=journalStreamAdd(rawEvents,1)
+                                }else{
+                                    event(tx,rowid,ordinal,observed,periodicGuard,emitter)
+                                }
+                                ordinal=journalStreamAdd(ordinal,1)
+                            }finally{observed.close()}
+                        case None=>
+                            let observed=latest.observe(tx,rowid,thread,periodicGuard)
+                            try{
+                                event(tx,rowid,ordinal,observed,periodicGuard,emitter)
+                                if(observed.readable){rawEvents=journalStreamAdd(rawEvents,1)}
+                                ordinal=journalStreamAdd(ordinal,1)
+                            }finally{observed.close()}
+                    }
+                }
             }
             if(ordinal!=observedFence.events){throw IllegalStateException("public history lost one actually authorized structural event")}
             let rows=JournalLatestStreamRowCounter()
@@ -153,7 +228,10 @@ class JournalLatestStreamStorage {
                 emitter.header(objectValue([ValueField("kind",textValue("row")),ValueField("ordinal",integerValue(rows.value)),
                     ValueField("visibility",textValue("raw")),ValueField("body_bytes",integerValue(observed.payload.bytes)),
                     ValueField("body_sha256",textValue(observed.payload.digest))]))
-                raw(tx,entry.lastRowid,observed.payload,guard,emitter)
+                match(observed.inlineBytes){
+                    case Some(inlineRaw)=>if(!inlineRaw.isEmpty()){emitter.write(inlineRaw)}
+                    case None=>raw(tx,entry.lastRowid,observed.payload,periodicGuard,emitter)
+                }
                 rows.value=journalStreamAdd(rows.value,1)})
             emitter.header(objectValue([ValueField("kind",textValue("end")),ValueField("body_bytes",integerValue(0)),
                 ValueField("events",integerValue(ordinal)),ValueField("rows",integerValue(rows.value)),

@@ -1,4 +1,5 @@
 package agent_store
+import stdx.crypto.digest.SHA256
 
 import agent_domain.*
 import std.collection.*
@@ -19,10 +20,11 @@ class JournalLatestViewObserved {
     let projection:JsonFieldStreamProjection
     let key:JsonPrivateTextStreamObservation
     let readable:Bool
+    let inlineBytes:?Array<Byte>
     private let owner:LogicalJsonOwnerReservation
     init(payload:JournalOpaqueCellObservation,projection:JsonFieldStreamProjection,key:JsonPrivateTextStreamObservation,
-        readable:Bool,owner:LogicalJsonOwnerReservation){
-        this.payload=payload;this.projection=projection;this.key=key;this.readable=readable;this.owner=owner}
+        readable:Bool,owner:LogicalJsonOwnerReservation,inlineBytes!:?Array<Byte>=None){
+        this.payload=payload;this.projection=projection;this.key=key;this.readable=readable;this.owner=owner;this.inlineBytes=inlineBytes}
     func close():Unit{owner.close()}
 }
 class JournalPrivateByteQueue {
@@ -80,6 +82,20 @@ class JournalLatestViewStorage {
             }finally{cursor.close()}
         }catch(error:Exception){owner.close();throw error}
     }
+    func observeInline(bytes:Array<Byte>,thread:String,guard:()->Result<Unit>):JournalLatestViewObserved{
+        let digest=SHA256();digest.write(bytes)
+        let observed=JournalOpaqueCellObservation("text",bytes.size,logicalJsonEncodeHex(digest.finish()))
+        let owner=allocate(65536)
+        try{
+            let parser=access.projectorWithPrivateText(observed.bytes,observed.digest,owner,thread,workspace,
+                view.privateSink({_,_=>()}))
+            if(!bytes.isEmpty()){parser.append(0,bytes)}
+            let projection=parser.finish()
+            let key=parser.privateTextObservation()
+            let readable=access.describesReadable(projection,thread,workspace)
+            journalStreamCheck(guard);JournalLatestViewObserved(observed,projection,key,readable,owner,inlineBytes:Some(bytes))
+        }catch(error:Exception){owner.close();throw error}
+    }
     // Hash and decoded extent only index candidates. A collision can never
     // establish equality: two live actual blob cursors compare every decoded
     // UTF8 byte, without trimming, while both full JSON bodies validate to EOF.
@@ -130,50 +146,79 @@ class JournalLatestViewStorage {
     }
     func latest(tx:SqliteTransaction,thread:String,guard:()->Result<Unit>,
         consume:(JournalLatestViewEntry,JournalLatestViewObserved)->Unit):Unit{
+        journalStreamCheck(guard)
+        let stride=[0]
+        let periodicGuard={=>
+            stride[0] += 1
+            if((stride[0] & 63)==0){return guard()}
+            Result<Unit>.Ok(())
+        }
         let owner=allocate(65536)
         try{
             owner.ensureRetainedPeak(1048576)
             let entries=ArrayList<JournalLatestViewEntry>()
             let indexes=HashMap<String,ArrayList<Int64>>()
             var after:?Int64=None;var ordinal:Int64=0
+            let cols="id,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=4096 THEN hex(CAST(payload AS BLOB)) ELSE NULL END"
             while(true){
                 journalStreamCheck(guard)
                 let rows=match(after){
-                    case None=>tx.query("SELECT id FROM memory_events ORDER BY id LIMIT 1")
-                    case Some(previous)=>tx.query("SELECT id FROM memory_events WHERE id>? ORDER BY id LIMIT 1",[SqlParameter.Int64Value(previous)])}
-                if(rows.isEmpty()){break};if(rows.size!=1){throw IllegalStateException("actual event order is ambiguous")}
-                let rowid=journalStreamInteger(rows[0].required(0));after=Some(rowid)
-                let observed=observe(tx,rowid,thread,guard)
-                try{
-                    // Non-string group values remain in the complete history
-                    // stream for Native codec validation. They do not invent a
-                    // fallback private key or silently become a valid record.
-                    if(observed.key.kind=="string"){
-                        let indexKey=observed.key.bytes.toString()+":"+observed.key.digest
-                        let candidates=match(indexes.get(indexKey)){case Some(value)=>value;case None=>ArrayList<Int64>()}
-                        var found:Int64= -1
-                        for(index in candidates){
-                            let entry=entries[index]
-                            if(equal(tx,entry.lastRowid,entry.payload,rowid,observed.payload,thread,guard)){found=index;break}}
-                        if(found>=0){entries[found].lastRowid=rowid;entries[found].payload=observed.payload}
-                        else{
-                            if(entries.size>=Int64.Max/4096-1){throw LogicalJsonPayloadError("private latest metadata accounting overflow")}
-                            owner.ensureRetainedPeak(1048576+(entries.size+1)*4096)
-                            entries.add(JournalLatestViewEntry(ordinal,rowid,observed.payload,observed.key))
-                            candidates.add(entries.size-1);indexes[indexKey]=candidates}
+                    case None=>tx.query("SELECT "+cols+" FROM memory_events ORDER BY id LIMIT 64")
+                    case Some(previous)=>tx.query("SELECT "+cols+" FROM memory_events WHERE id>? ORDER BY id LIMIT 64",[SqlParameter.Int64Value(previous)])}
+                if(rows.isEmpty()){break}
+                for(row in rows){
+                    let rowid=journalStreamInteger(row.required(0));after=Some(rowid)
+                    let observed=match(row[1]){
+                        case Some(hexPayload)=>observeInline(journalStreamBytes(hexPayload),thread,periodicGuard)
+                        case None=>observe(tx,rowid,thread,periodicGuard)
                     }
-                    ordinal=journalStreamAdd(ordinal,1)
-                }finally{observed.close()}
+                    try{
+                        // Non-string group values remain in the complete history
+                        // stream for Native codec validation. They do not invent a
+                        // fallback private key or silently become a valid record.
+                        if(observed.key.kind=="string"){
+                            let indexKey=observed.key.bytes.toString()+":"+observed.key.digest
+                            let candidates=match(indexes.get(indexKey)){case Some(value)=>value;case None=>ArrayList<Int64>()}
+                            var found:Int64= -1
+                            for(index in candidates){
+                                let entry=entries[index]
+                                if(equal(tx,entry.lastRowid,entry.payload,rowid,observed.payload,thread,periodicGuard)){found=index;break}}
+                            if(found>=0){entries[found].lastRowid=rowid;entries[found].payload=observed.payload}
+                            else{
+                                if(entries.size>=Int64.Max/4096-1){throw LogicalJsonPayloadError("private latest metadata accounting overflow")}
+                                owner.ensureRetainedPeak(1048576+(entries.size+1)*4096)
+                                entries.add(JournalLatestViewEntry(ordinal,rowid,observed.payload,observed.key))
+                                candidates.add(entries.size-1);indexes[indexKey]=candidates}
+                        }
+                        ordinal=journalStreamAdd(ordinal,1)
+                    }finally{observed.close()}
+                }
             }
             // Only the currently readable actual latest raw fact may leave the
             // private group relation. Its relative order preserves the first
             // occurrence; private group positions/keys/hashes are never emitted.
-            for(entry in entries){
-                let observed=observe(tx,entry.lastRowid,thread,guard)
-                try{if(!entry.payload.same(observed.payload)){
-                    throw IllegalStateException("actual latest event changed before emission")}
-                    if(observed.readable){consume(entry,observed)}
-                }finally{observed.close()}}
+            var idx:Int64=0
+            while(idx<entries.size){
+                let end=min(entries.size,idx+64)
+                let placeholders=ArrayList<String>()
+                let params=ArrayList<SqlParameter>()
+                for(i in idx..end){placeholders.add("?");params.add(SqlParameter.Int64Value(entries[i].lastRowid))}
+                let byId=HashMap<Int64,Array<Byte>>()
+                let fetched=tx.query("SELECT id,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=4096 THEN hex(CAST(payload AS BLOB)) ELSE NULL END FROM memory_events WHERE id IN ("+String.join(placeholders.toArray(),delimiter:",")+")",params.toArray())
+                for(r in fetched){if(let Some(h)<-r[1]){byId[journalStreamInteger(r.required(0))]=journalStreamBytes(h)}}
+                for(i in idx..end){
+                    let entry=entries[i]
+                    let observed=match(byId.get(entry.lastRowid)){
+                        case Some(rawBytes)=>observeInline(rawBytes,thread,periodicGuard)
+                        case None=>observe(tx,entry.lastRowid,thread,periodicGuard)
+                    }
+                    try{if(!entry.payload.same(observed.payload)){
+                        throw IllegalStateException("actual latest event changed before emission")}
+                        if(observed.readable){consume(entry,observed)}
+                    }finally{observed.close()}
+                }
+                idx=end
+            }
             journalStreamCheck(guard)
         }finally{owner.close()}
     }
