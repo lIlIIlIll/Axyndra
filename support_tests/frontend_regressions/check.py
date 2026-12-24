@@ -265,6 +265,7 @@ def tui_once(root, letter):
             output.extend(os.read(master, 65536))
     try:
         wait(b'fixture')
+        wait(b'ready')
         output.clear()
         prompt = letter + 'ello'
         os.write(master, (prompt + '\r').encode())
