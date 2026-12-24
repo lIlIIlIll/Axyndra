@@ -13,10 +13,12 @@ import yjson_support.*
 
 func jobCancelSelection172(f: WorkflowChildFixture111): Unit {
     jobSnapshotSelection165(f)
+    @Expect(f.product.setPluginEnabled(f.namespace, false).isOk())
     let settings=parseUnifiedJson(String.fromUtf8(File.readFrom(f.root+"/settings/plugins/primitives.json")))
     settings.field("plugins").getOrThrow().items[0].field("tools").getOrThrow().items[1].put("services",
         listValue([textValue("job.list"),textValue("job.cancel")]))
     File.writeTo(f.root+"/settings/plugins/primitives.json",stringifyUnifiedJson(settings).toArray())
+    @Expect(f.product.setPluginEnabled(f.namespace, true).isOk())
 }
 func jobCancelCall172(f: WorkflowChildFixture111, id: String, target: String): ToolCall {
     ToolCall(id,"plugin."+f.namespace+".hub",objectValue([ValueField("op",textValue("cancel")),
