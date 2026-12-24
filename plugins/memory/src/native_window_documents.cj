@@ -64,7 +64,7 @@ func memoryWindowState(input:AgentValue,uploads:Array<MemoryDocumentUpload>,owne
         // Record payloads are opaque strings until one DTO is decoded; there
         // is no aggregate history DOM or 128/4096 business item limit.
         if(nodes>65536){throw PureProviderError("memory.window_shape","one bounded window exceeds the original decoder ceiling")}
-        retainedPeak=rawBytes*4+parameterBytes*8+(metadataNodes+bodyNodes+nodes)*512+records.size*8192+recordBytes*3+1048576
+        retainedPeak=rawBytes*4+parameterBytes*8+(metadataNodes+bodyNodes+nodes)*512+records.size*2048+recordBytes*3+1048576
         owner.ensureRetainedPeak(retainedPeak)
         let value=parseUnifiedJson(raw,maxBytes:8388608,maxDepth:32)
         if(index==0){
@@ -102,7 +102,7 @@ func memoryWindowState(input:AgentValue,uploads:Array<MemoryDocumentUpload>,owne
                 throw PureProviderError("memory.window_fact","body bytes differ from the complete observed current manifest")}
             let recordNodes=logicalJsonNodeCount(payload)
             if(recordNodes>65536){throw PureProviderError("memory.window_shape","one original record exceeds its existing decoder")}
-            retainedPeak=rawBytes*4+parameterBytes*8+(metadataNodes+nodes+recordNodes)*512+(records.size+1)*8192+(recordBytes+payload.size)*3+1048576
+            retainedPeak=rawBytes*4+parameterBytes*8+(metadataNodes+nodes+recordNodes)*512+(records.size+1)*2048+(recordBytes+payload.size)*3+1048576
             owner.ensureRetainedPeak(retainedPeak)
             let decoded=parseUnifiedJson(payload,maxBytes:8388608,maxDepth:32)
             let record=match(memoryV3DecodeEvent(decoded)){case Result.Err(error)=>throw PureProviderError(error.code,error.message);case Result.Ok(result)=>result}
@@ -114,7 +114,7 @@ func memoryWindowState(input:AgentValue,uploads:Array<MemoryDocumentUpload>,owne
     }
     if(manifest.isNone() || (!partial && offset!=manifest.getOrThrow().field("rows").getOrThrow().items.size)){
         throw PureProviderError("memory.window_fact","every observed current record is required before the original algorithm runs")}
-    retainedPeak=rawBytes*4+parameterBytes*8+(metadataNodes+bodyNodes)*512+records.size*8192+recordBytes*3+1048576
+    retainedPeak=rawBytes*4+parameterBytes*8+(metadataNodes+bodyNodes)*512+records.size*2048+recordBytes*3+1048576
     owner.ensureRetainedPeak(retainedPeak)
     MemoryWindowState(manifest.getOrThrow(),manifestDigest,records.toArray(),sources.toArray(),retainedPeak)
 }

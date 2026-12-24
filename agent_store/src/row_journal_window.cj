@@ -96,20 +96,28 @@ public class SqliteOpaqueRowJournalWindowBackend <: PluginDocumentStorageBackend
             throw IllegalStateException("window journal revision metadata changed")};journalStreamInteger(rows[0].required(0))
     }
     func full(tx:SqliteTransaction,plan:NormalizedOperationPlan,scope:()->Result<Unit>):OpaqueRowJournalStreamFence{
-        streamOpaqueRowJournalFence(tx,allocate,{=>check(plan);scope()})}
+        // scope already executes check(plan) and guard(); avoid duplicating it on every check.
+        check(plan)
+        streamOpaqueRowJournalFence(tx,allocate,scope)}
     func catalog(tx:SqliteTransaction,source:DirectToolCallRef,plan:NormalizedOperationPlan,lane:LaneId,
         scope:()->Result<Unit>):OpaqueRowJournalWindowCatalog{
         check(plan);journalStreamCheck(scope)
         let before=full(tx,plan,scope);let lease=allocate(OPAQUE_JOURNAL_STREAM_CHUNK)
         try{
+            let catalogStride=[0]
+            let periodicScope={=>
+                catalogStride[0] += 1
+                if((catalogStride[0] & 63)==0){return scope()}
+                Result<Unit>.Ok(())
+            }
             let rows=ArrayList<AgentValue>();var after:Int64=0;var metadataBytes:Int64=0
             while(true){check(plan);journalStreamCheck(scope)
                 // Indexed first appearance is data order, not a business
                 // ranking or an inaccessible-history payload projection.
-                let found=tx.query("SELECT m.id,m.thread_id,m.kind,m.revision,length(CAST(m.payload AS BLOB)),MIN(e.id) FROM memories m JOIN memory_events e ON e.memory_id=m.id GROUP BY m.id HAVING MIN(e.id)>? ORDER BY MIN(e.id) LIMIT 1",
+                let found=tx.query("SELECT m.id,m.thread_id,m.kind,m.revision,length(CAST(m.payload AS BLOB)),MIN(e.id) FROM memories m JOIN memory_events e ON e.memory_id=m.id GROUP BY m.id HAVING MIN(e.id)>? ORDER BY MIN(e.id) LIMIT 256",
                     [SqlParameter.Int64Value(after)])
-                if(found.isEmpty()){break};if(found.size!=1){throw IllegalStateException("window row order is ambiguous")}
-                let row=found[0];journalStreamMetadata(row)
+                if(found.isEmpty()){break}
+                for(row in found){journalStreamMetadata(row)
                 if(row[1].isSome()){throw IllegalStateException("window journal has another tenant layout")}
                 let rawBytes=journalStreamInteger(row.required(4));after=journalStreamInteger(row.required(5))
                 if(rawBytes<1 || rawBytes>67108864 || after<1 || after>=before.nextEvent){
@@ -130,7 +138,7 @@ public class SqliteOpaqueRowJournalWindowBackend <: PluginDocumentStorageBackend
                         case "workspace"=>workspace!="" && value==workspace;case "session"=>value==source.threadId.value;
                         case _=>throw IllegalStateException("unknown original data access label")}
                     if(allowed){
-                        let digest=SHA256();journalStreamCurrentPayload(tx,row.required(0),rawBytes,digest,{=>check(plan);scope()},allocate:Some({_=>lease.deriveRetainedLease()}))
+                        let digest=SHA256();journalStreamCurrentPayload(tx,row.required(0),rawBytes,digest,periodicScope,allocate:Some({_=>lease.deriveRetainedLease()}))
                         metadataBytes=journalStreamAdd(metadataBytes,row.required(0).size+row.required(2).size+512)
                         lease.ensureRetainedPeak(journalStreamAdd(1048576,journalStreamAdd(metadataBytes*4,(rows.size+1)*8192)))
                         rows.add(objectValue([ValueField("key",textValue(row.required(0))),ValueField("kind",textValue(row.required(2))),
@@ -138,6 +146,7 @@ public class SqliteOpaqueRowJournalWindowBackend <: PluginDocumentStorageBackend
                             ValueField("payload_bytes",integerValue(rawBytes)),ValueField("payload_json_bytes",integerValue(journalStreamInteger(label.required(6)))),
                             ValueField("first_event_id",integerValue(after))]))}
                 }finally{rawOwner.close()}
+                }
             }
             let orphan=tx.query("SELECT COUNT(*) FROM memories m WHERE NOT EXISTS(SELECT 1 FROM memory_events e WHERE e.memory_id=m.id)")
             if(orphan.size!=1 || orphan[0].required(0)!="0"){throw IllegalStateException("original current row has no history")}

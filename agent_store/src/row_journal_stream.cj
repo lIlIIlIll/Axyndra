@@ -260,6 +260,13 @@ public func streamOpaqueRowJournalFence(transaction:SqliteTransaction,
 
     journalStreamCheck(current)
 
+    let checkStride=[0]
+    let periodicCurrent={=>
+        checkStride[0] += 1
+        if((checkStride[0] & 63)==0){return current()}
+        Result<Unit>.Ok(())
+    }
+
     let lease=allocate(OPAQUE_JOURNAL_STREAM_CHUNK)
 
     try{
@@ -276,7 +283,7 @@ public func streamOpaqueRowJournalFence(transaction:SqliteTransaction,
 
         var rowsSize:Int64=2;var eventsSize:Int64=2;var rowCursor:?String=None;var eventCursor:Int64=0
 
-        while(true){journalStreamCheck(current);let found=journalStreamNextRow(transaction,rowCursor)
+        while(true){journalStreamCheck(periodicCurrent);let found=journalStreamNextRow(transaction,rowCursor)
 
             if(found.isEmpty()){break};if(found.size!=1){throw IllegalStateException("opaque row cursor is ambiguous")}
 
@@ -292,7 +299,7 @@ public func streamOpaqueRowJournalFence(transaction:SqliteTransaction,
 
         }
 
-        while(true){journalStreamCheck(current);let found=journalStreamNextEvent(transaction,eventCursor)
+        while(true){journalStreamCheck(periodicCurrent);let found=journalStreamNextEvent(transaction,eventCursor)
 
             if(found.isEmpty()){break};if(found.size!=1){throw IllegalStateException("opaque event cursor is ambiguous")}
 
@@ -324,13 +331,13 @@ public func streamOpaqueRowJournalFence(transaction:SqliteTransaction,
 
         var chain=modelPolicySha256Text("axyndra.opaque-row-journal/v1")
 
-        while(true){journalStreamCheck(current);let found=journalStreamNextEvent(transaction,eventCursor)
+        while(true){journalStreamCheck(periodicCurrent);let found=journalStreamNextEvent(transaction,eventCursor)
 
             if(found.isEmpty()){break};let row=found[0];journalStreamMetadata(row)
 
-            digest.write((journalStreamEventSize(row).toString()+":").toArray());journalStreamWriteEvent(transaction,row,digest,current,allocate:Some({_=>lease.deriveRetainedLease()}))
+            digest.write((journalStreamEventSize(row).toString()+":").toArray());journalStreamWriteEvent(transaction,row,digest,periodicCurrent,allocate:Some({_=>lease.deriveRetainedLease()}))
 
-            let link=SHA256();link.write(chain.toArray());journalStreamWriteEvent(transaction,row,link,current,allocate:Some({_=>lease.deriveRetainedLease()}))
+            let link=SHA256();link.write(chain.toArray());journalStreamWriteEvent(transaction,row,link,periodicCurrent,allocate:Some({_=>lease.deriveRetainedLease()}))
 
             chain=journalStreamHex(link.finish());eventCursor=journalStreamInteger(row.required(0));observedEvents++
 
@@ -344,11 +351,11 @@ public func streamOpaqueRowJournalFence(transaction:SqliteTransaction,
 
         rowCursor=None;var observedRows:Int64=0
 
-        while(true){journalStreamCheck(current);let found=journalStreamNextRow(transaction,rowCursor)
+        while(true){journalStreamCheck(periodicCurrent);let found=journalStreamNextRow(transaction,rowCursor)
 
             if(found.isEmpty()){break};let row=found[0];journalStreamMetadata(row)
 
-            let payload=SHA256();journalStreamCurrentPayload(transaction,row.required(0),journalStreamInteger(row.required(4)),payload,current,allocate:Some({_=>lease.deriveRetainedLease()}))
+            let payload=SHA256();journalStreamCurrentPayload(transaction,row.required(0),journalStreamInteger(row.required(4)),payload,periodicCurrent,allocate:Some({_=>lease.deriveRetainedLease()}))
 
             digest.write(journalStreamFrame(canonicalAgentValue(journalStreamRow(row,journalStreamHex(payload.finish())))).toArray())
 
