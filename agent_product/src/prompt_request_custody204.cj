@@ -10,7 +10,9 @@ import yjson_support.*
 // hypothetical instruction files for every ancestor.
 func productUnscopedPromptInvoice204(workspaceRoot: String, guide: String,
     modeSystem: String, requestText: String): Int64 {
-    let inputs = workspaceRoot.size + guide.size + modeSystem.size + requestText.size
+    // buildProductUnscopedPromptPaid204 never reads or copies requestText.
+    let _ = requestText
+    let inputs = workspaceRoot.size + guide.size + modeSystem.size
     let limit: Int64 = 1073741824
     if (workspaceRoot.size > (limit - 65536) / 2048 || inputs > limit / 256) {
         throw LogicalJsonPayloadError("request prompt metadata exceeds its DATA envelope")
