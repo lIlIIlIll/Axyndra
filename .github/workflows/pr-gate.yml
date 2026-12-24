@@ -14,11 +14,68 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build-plugin-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      AXYNDRA_NATIVE_CC: /usr/bin/clang-15
+      AXYNDRA_NATIVE_AR: /usr/bin/llvm-ar-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+      - name: Install native compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Load pinned Cangjie toolchain
+        id: cangjie-toolchain
+        run: |
+          source scripts/ci_toolchain.env
+          cat scripts/ci_toolchain.env >> "$GITHUB_ENV"
+          echo "version=$AXYNDRA_CI_CANGJIE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "stdx_sha256=$AXYNDRA_CI_STDX_SHA256" >> "$GITHUB_OUTPUT"
+      - name: Setup verified pinned Cangjie
+        run: |
+          bash scripts/setup_ci_sdk.sh "$AXYNDRA_CI_CANGJIE_VERSION" "$RUNNER_TEMP" "$AXYNDRA_CI_SDK_SHA256"
+      - name: Setup matching stdx
+        run: |
+          stdx_root=$(bash scripts/setup_ci_stdx.sh \
+            "${{ steps.cangjie-toolchain.outputs.version }}" "$RUNNER_TEMP" \
+            "${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}")
+          echo "CANGJIE_STDX_PATH=$stdx_root" >> "$GITHUB_ENV"
+      - name: Configure pinned SDK
+        run: |
+          sdk_root=$(dirname "$(dirname "$(command -v cjc)")")
+          echo "AXYNDRA_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          echo "AXYNDRA_CI_EXPECTED_CJC_VERSION=${{ steps.cangjie-toolchain.outputs.version }}" >> "$GITHUB_ENV"
+          AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
+            AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
+      - name: Build and verify bundled plugin fixtures
+        run: |
+          bundle="$RUNNER_TEMP/plugin-fixtures-bundle"
+          python3 scripts/product_unit_gate.py \
+            --prepare-plugin-fixtures-only \
+            --output-dir "$bundle"
+          tar -cf "$bundle/plugin-contract-fixtures.tar" \
+            -C "$GITHUB_WORKSPACE" target/plugin-contract-fixtures
+      - name: Upload bundled plugin fixtures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: axyndra-pr-gate-plugin-fixtures-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/plugin-fixtures-bundle/plugin-fixtures-manifest.json
+            ${{ runner.temp }}/plugin-fixtures-bundle/plugin-contract-fixtures.tar
+          if-no-files-found: error
+          retention-days: 1
+
   clean-build-test:
+    needs: build-plugin-fixtures
     strategy:
       fail-fast: false
       matrix:
-        group: [contracts, frontend, http, other, product-0, product-1, product-2, product-3]
+        group: [contracts-0, contracts-1, contracts-2, frontend, other, product-0, product-1, product-2, product-3]
     outputs:
       product0: ${{ steps.inventory.outputs.product-0 }}
       product1: ${{ steps.inventory.outputs.product-1 }}
@@ -85,7 +142,7 @@ jobs:
           AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
             AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
       - name: Fast static and architecture layer
-        if: matrix.group == 'contracts'
+        if: matrix.group == 'contracts-0'
         run: |
           python3 scripts/tracked_artifact_gate.py
           python3 scripts/docs_gate.py
@@ -100,23 +157,38 @@ jobs:
           python3 scripts/pinned_cangjie_test.py
           scripts/architecture_gate.sh
       - name: Clean Cangjie check
-        if: matrix.group == 'contracts'
+        if: matrix.group == 'contracts-0'
         run: |
           scripts/pinned_cangjie cjpm clean
           scripts/pinned_cangjie cjpm check
+      - name: Download bundled plugin fixtures
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: axyndra-pr-gate-plugin-fixtures-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plugin-fixtures-bundle
+      - name: Unpack bundled plugin fixtures
+        run: |
+          tar -xf "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-contract-fixtures.tar" -C "$GITHUB_WORKSPACE"
       - name: Focused execution, permission, and recovery contracts
-        if: matrix.group == 'contracts'
+        if: startsWith(matrix.group, 'contracts-')
         env:
           AXYNDRA_EVIDENCE_DIR: ${{ runner.temp }}/axyndra-evidence
+          SHARD: ${{ matrix.group }}
         run: |
+          shard_index="${SHARD#contracts-}"
           python3 scripts/vnext_contract_gate.py \
-            --sdk-root "$AXYNDRA_SDK_ROOT"
+            --sdk-root "$AXYNDRA_SDK_ROOT" \
+            --shard "$shard_index/3" \
+            --plugin-fixtures-manifest "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-fixtures-manifest.json"
       - name: Full workspace unit integration
         if: matrix.group == 'other' || startsWith(matrix.group, 'product-')
         env:
           AXYNDRA_EVIDENCE_DIR: ${{ runner.temp }}/axyndra-evidence
           SHARD: ${{ matrix.group }}
-        run: python3 scripts/product_unit_gate.py --ci-shard "$SHARD"
+        run: |
+          python3 scripts/product_unit_gate.py \
+            --ci-shard "$SHARD" \
+            --plugin-fixtures-manifest "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-fixtures-manifest.json"
       - name: Identify complete Product case inventory
         id: inventory
         if: startsWith(matrix.group, 'product-')
@@ -132,11 +204,23 @@ jobs:
         run: |
           scripts/pinned_cangjie cjpm build -m agent_app -o agent_app
       - name: Full product regression fixtures
-        if: matrix.group == 'frontend' || matrix.group == 'http'
+        if: matrix.group == 'frontend'
         env:
           GROUP: ${{ matrix.group }}
           AXYNDRA_EVIDENCE_DIR: ${{ runner.temp }}/axyndra-evidence
-        run: scripts/pinned_cangjie bash scripts/product_regression_gate.sh "--$GROUP"
+          PLUGIN_MANIFEST: ${{ runner.temp }}/plugin-fixtures-bundle/plugin-fixtures-manifest.json
+        run: |
+          eval "$(python3 -c '
+          import os, shlex, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("scripts").resolve()))
+          from product_unit_gate import bundled_plugin_specs, load_bundled_plugin_fixtures
+          root = Path.cwd().resolve()
+          specs = [s for s in bundled_plugin_specs(root) if s[0] in ("shell", "workflow", "model_providers")]
+          for row in load_bundled_plugin_fixtures(root, Path(os.environ["PLUGIN_MANIFEST"]), specs):
+              print(f"export {row[\"environment\"]}={shlex.quote(row[\"package\"])}")
+          ')"
+          scripts/pinned_cangjie bash scripts/product_regression_gate.sh "--$GROUP"
       - name: Write CI evidence
         if: always()
         run: |

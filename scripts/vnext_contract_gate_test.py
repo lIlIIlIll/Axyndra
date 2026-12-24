@@ -36,6 +36,15 @@ class ProductCaseExecutionTests(unittest.TestCase):
         self.assertEqual(len(commands), 3)
         target.assert_not_called()
 
+    def test_three_shards_partition_all_contracts_without_overlap_or_omission(self):
+        seen = []
+        for idx in range(3):
+            shard = gate.selected_contracts(gate.parse_shard(f"{idx}/3"))
+            self.assertGreater(len(shard), 0)
+            seen.extend(shard)
+        self.assertEqual(len(seen), len(set(seen)))
+        self.assertCountEqual(seen, gate.CONTRACTS)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -290,7 +290,7 @@ class UnitGateTest(unittest.TestCase):
         from product_unit_gate import PRODUCT_SHARDS, ROOT
         workflow = yaml.safe_load((ROOT / '.github/workflows/pr-gate.yml').read_text())
         groups = workflow['jobs']['clean-build-test']['strategy']['matrix']['group']
-        self.assertCountEqual(groups, ['contracts', 'frontend', 'http', 'other', *PRODUCT_SHARDS])
+        self.assertCountEqual(groups, ['contracts-0', 'contracts-1', 'contracts-2', 'frontend', 'other', *PRODUCT_SHARDS])
         names = [f'fixture{i}' for i in range(11)]
         executed = []
         for index, shard in enumerate(group for group in groups if group.startswith('product-')):
@@ -307,6 +307,46 @@ class UnitGateTest(unittest.TestCase):
                 result = run_isolated_agent_product(root, root, root / 'combined.log', shard=shard)
                 self.assertEqual(result['status'], 'PASS')
         self.assertCountEqual(executed, ['Tests.' + name for name in names])
+
+    def test_shard_dependency_and_plugin_fixture_trimming(self):
+        from product_unit_gate import dependency_preparation_members, required_bundled_plugins, ROOT
+        product_deps = dependency_preparation_members(['agent_product'])
+        self.assertIn('agent_product', product_deps)
+        self.assertNotIn('agent_rpc', product_deps)
+        self.assertNotIn('agent_app', product_deps)
+        other_deps = dependency_preparation_members(['agent_core', 'agent_rpc', 'agent_app'])
+        self.assertNotIn('agent_product', other_deps)
+        self.assertIn('agent_rpc', other_deps)
+        self.assertIn('agent_app', other_deps)
+        other_plugins = [spec[0] for spec in required_bundled_plugins(ROOT, ['agent_core', 'agent_rpc', 'agent_app'])]
+        self.assertEqual(other_plugins, ['workflow'])
+        product_plugins = [spec[0] for spec in required_bundled_plugins(ROOT, ['agent_product'])]
+        self.assertEqual(len(product_plugins), 17)
+
+    def test_reused_plugin_fixture_manifest_verifies_source_and_digest(self):
+        from product_unit_gate import load_bundled_plugin_fixtures
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {'GATE_PLUGIN_FIXTURE': 'stale'}):
+            root = Path(temporary).resolve()
+            package = self.fixture_package(root)
+            digest = hashlib.sha256(b'fixture-binary').hexdigest()
+            manifest = root / 'plugin-fixtures-manifest.json'
+            manifest.write_text(json.dumps({
+                'schema_version': 1,
+                'fixtures': {
+                    'example': {
+                        'package_relpath': package.relative_to(root).as_posix(),
+                        'environment': 'GATE_PLUGIN_FIXTURE',
+                        'entrypoint_sha256': digest,
+                    }
+                }
+            }))
+            specs = [('example', ['true'], 'GATE_PLUGIN_FIXTURE', None)]
+            rows = load_bundled_plugin_fixtures(root, manifest, specs)
+            self.assertEqual(os.environ['GATE_PLUGIN_FIXTURE'], str(package))
+            self.assertEqual(rows[0]['entrypoint_sha256'], digest)
+            (package / 'bin/worker').write_bytes(b'tampered')
+            with self.assertRaisesRegex(ValueError, 'provenance'):
+                load_bundled_plugin_fixtures(root, manifest, specs)
 
     def test_zero_match_or_wrong_filtered_counts_cannot_pass(self):
         with tempfile.TemporaryDirectory() as temporary:

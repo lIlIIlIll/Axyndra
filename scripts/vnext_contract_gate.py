@@ -55,12 +55,30 @@ def git_value(repo: Path, *arguments: str) -> str | None:
     return result.stdout.strip() or None
 
 
+def parse_shard(spec: str) -> tuple[int, int]:
+    parts = spec.split("/")
+    if len(parts) != 2:
+        raise ValueError(f"invalid --shard value: {spec}")
+    index, total = int(parts[0]), int(parts[1])
+    if total < 1 or index < 0 or index >= total:
+        raise ValueError(f"invalid --shard range: {spec}")
+    return index, total
+
+
+def selected_contracts(shard: tuple[int, int] | None = None) -> tuple[str, ...]:
+    if shard is None:
+        return CONTRACTS
+    index, total = shard
+    return tuple(CONTRACTS[index::total])
+
+
 def write_evidence(
     repo: Path,
     sdk_root: Path | None,
     started: float,
     result: str,
     records: list[dict[str, object]],
+    included: tuple[str, ...] = CONTRACTS,
 ) -> bool:
     destination = os.environ.get("AXYNDRA_EVIDENCE_DIR", "")
     if not destination:
@@ -78,7 +96,7 @@ def write_evidence(
             "tree": git_value(repo, "rev-parse", "HEAD^{tree}"),
             "sdk_root": str(sdk_root) if sdk_root is not None else None,
             "scope": {
-                "includes": list(CONTRACTS),
+                "includes": list(included),
                 "excludes": [
                     "provider_real_smoke",
                     "pty_and_tui_gates",
@@ -134,7 +152,20 @@ def main() -> int:
         default=os.environ.get("CANGJIE_SDK_ROOT", ""),
         help="Cangjie SDK root containing cjpm (or set CANGJIE_SDK_ROOT)",
     )
+    parser.add_argument(
+        "--shard",
+        default=None,
+        help="run only shard INDEX/TOTAL of CONTRACTS (e.g. 0/3)",
+    )
+    parser.add_argument(
+        "--plugin-fixtures-manifest",
+        type=Path,
+        default=None,
+        help="reuse verified prebuilt plugin fixtures from product_unit_gate manifest",
+    )
     args = parser.parse_args()
+    shard = parse_shard(args.shard) if args.shard else None
+    contracts = selected_contracts(shard)
     repo = Path(__file__).resolve().parent.parent
     started = time.monotonic()
     records: list[dict[str, object]] = []
@@ -158,10 +189,11 @@ def main() -> int:
     env["DISABLE_ZOXIDE"] = "1"
     env["CANGJIE_SDK_ROOT"] = str(sdk_root)
     try:
-        run([sys.executable, "scripts/vnext_contract_gate_test.py"], cwd=repo, env=env)
-        run([sys.executable, "scripts/vnext_fixture_gate_test.py"], cwd=repo, env=env)
-        run([sys.executable, "scripts/vnext_baseline_test.py"], cwd=repo, env=env)
-        run([sys.executable, "scripts/vnext_fixture_gate.py"], cwd=repo, env=env)
+        if shard is None or shard[0] == 0:
+            run([sys.executable, "scripts/vnext_contract_gate_test.py"], cwd=repo, env=env)
+            run([sys.executable, "scripts/vnext_fixture_gate_test.py"], cwd=repo, env=env)
+            run([sys.executable, "scripts/vnext_baseline_test.py"], cwd=repo, env=env)
+            run([sys.executable, "scripts/vnext_fixture_gate.py"], cwd=repo, env=env)
         # This gate precedes workspace unit tests in CI. Build its native
         # process fixtures here so the product broker contract never skips
         # the independent executable path or depends on a developer artifact.
@@ -170,17 +202,25 @@ def main() -> int:
         env["AXYNDRA_NATIVE_PLUGIN_FIXTURE"] = str(fixture / "target" / "native-plugin")
         env["AXYNDRA_NATIVE_TOOL_PLUGIN_FIXTURE"] = str(fixture / "target" / "tool" / "native-plugin-tool")
         env["AXYNDRA_NATIVE_SERVICE_PLUGIN_FIXTURE"] = str(fixture / "target" / "service" / "native-plugin-service")
-        for variable, preparer in (
-            ("AXYNDRA_COMPACTION_PLUGIN_PACKAGE", "prepare_compaction_plugin.py"),
-            ("AXYNDRA_AST_PLUGIN_PACKAGE", "prepare_ast_plugin.py"),
-            ("AXYNDRA_WORKSPACE_PLUGIN_PACKAGE", "prepare_workspace_plugin.py"),
-            ("AXYNDRA_PROGRAM_PLUGIN_PACKAGE", "prepare_program_plugin.py"),
-            ("AXYNDRA_SHELL_READONLY_PLUGIN_PACKAGE", "prepare_shell_readonly_plugin.py"),
-        ):
-            env[variable] = subprocess.check_output(
-                [sys.executable, str(repo / "scripts" / preparer)], cwd=repo, env=env, text=True,
-            ).strip()
-        for name in CONTRACTS:
+        required_plugins = (
+            ("compaction", "AXYNDRA_COMPACTION_PLUGIN_PACKAGE", "prepare_compaction_plugin.py"),
+            ("ast", "AXYNDRA_AST_PLUGIN_PACKAGE", "prepare_ast_plugin.py"),
+            ("workspace", "AXYNDRA_WORKSPACE_PLUGIN_PACKAGE", "prepare_workspace_plugin.py"),
+            ("program", "AXYNDRA_PROGRAM_PLUGIN_PACKAGE", "prepare_program_plugin.py"),
+            ("shell_readonly", "AXYNDRA_SHELL_READONLY_PLUGIN_PACKAGE", "prepare_shell_readonly_plugin.py"),
+        )
+        if args.plugin_fixtures_manifest is not None:
+            from product_unit_gate import bundled_plugin_specs, load_bundled_plugin_fixtures
+            wanted = {name for name, _, _ in required_plugins}
+            specs = [spec for spec in bundled_plugin_specs(repo) if spec[0] in wanted]
+            for row in load_bundled_plugin_fixtures(repo, args.plugin_fixtures_manifest, specs):
+                env[row["environment"]] = row["package"]
+        else:
+            for _name, variable, preparer in required_plugins:
+                env[variable] = subprocess.check_output(
+                    [sys.executable, str(repo / "scripts" / preparer)], cwd=repo, env=env, text=True,
+                ).strip()
+        for name in contracts:
             package = repo / "support_tests" / name
             contract_started = time.monotonic()
             try:
@@ -201,15 +241,15 @@ def main() -> int:
                 "status": "passed",
                 "elapsed_seconds": round(time.monotonic() - contract_started, 3),
             })
-    except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
-        write_evidence(repo, sdk_root, started, "failed", records)
+    except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as error:
+        write_evidence(repo, sdk_root, started, "failed", records, included=contracts)
         print(f"vNext contract gate failed: {error}", file=sys.stderr)
         return 1
     elapsed = time.monotonic() - started
-    if not write_evidence(repo, sdk_root, started, "passed", records):
+    if not write_evidence(repo, sdk_root, started, "passed", records, included=contracts):
         return 1
     print(
-        f"vNext focused contract gate passed contracts={len(CONTRACTS)} "
+        f"vNext focused contract gate passed contracts={len(contracts)} "
         f"elapsed_seconds={elapsed:.3f}",
         flush=True,
     )

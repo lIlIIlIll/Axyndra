@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Execute every inventoried workspace unit-test package and retain summaries."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import errno
 import hashlib
 import json
@@ -115,7 +116,24 @@ def preserve_member_unit_artifacts(root, target, output_dir, member):
     return preserve_previous_unit_artifacts(target, output_dir, name)
 
 
-def prepare_workspace_dependencies(root, output_dir):
+WORKSPACE_DEPENDENCY_STAGES = (
+    'agent_runtime', 'tool_runtime', 'agent_store', 'agent_core',
+    'agent_host_runtime', 'agent_product', 'agent_rpc', 'agent_app',
+)
+
+
+def dependency_preparation_members(selected_packages=None):
+    if selected_packages is None:
+        return WORKSPACE_DEPENDENCY_STAGES
+    selected = set(selected_packages)
+    if selected == {'agent_product'}:
+        return tuple(m for m in WORKSPACE_DEPENDENCY_STAGES if m not in ('agent_rpc', 'agent_app'))
+    if 'agent_product' not in selected:
+        return tuple(m for m in WORKSPACE_DEPENDENCY_STAGES if m != 'agent_product')
+    return WORKSPACE_DEPENDENCY_STAGES
+
+
+def prepare_workspace_dependencies(root, output_dir, selected_packages=None):
     """Prepare the existing DAG in bounded stages, with no unit-test credit.
 
     CJPM test defaults to rebuilding dependencies. A killed monolithic build
@@ -128,7 +146,7 @@ def prepare_workspace_dependencies(root, output_dir):
     from rpc_case_process_watch import run_compilation
     target = resolve_compilation_target(root)
     records = []
-    for member in ('agent_runtime', 'tool_runtime', 'agent_store', 'agent_core', 'agent_host_runtime', 'agent_product', 'agent_rpc', 'agent_app'):
+    for member in dependency_preparation_members(selected_packages):
         preserved = preserve_previous_unit_artifacts(target, output_dir, member)
         log = output_dir / (member + '.dependency-build.log')
         command = [str(root / 'scripts/pinned_cangjie'), 'cjpm', 'test', '--incremental', '--no-run', '-m', member]
@@ -162,6 +180,29 @@ def dry_run_cases(text):
     return cases
 
 
+def validate_bundled_plugin_package(root, directory, package, environment_name, manifest_directory=None):
+    package = Path(package).resolve(strict=True)
+    artifacts = (root / 'target/plugin-contract-fixtures').resolve()
+    if not package.is_dir() or not package.is_relative_to(artifacts):
+        raise ValueError(f'{directory} plugin fixture is outside its generated artifact directory')
+    manifest_path = package / 'axyndra.plugin.json'
+    manifest = json.loads(manifest_path.read_text())
+    expected = json.loads((root / 'plugins' / (manifest_directory or directory) /
+                           'axyndra.plugin.json').read_text())
+    if manifest != expected or manifest.get('entry_kind') != 'native-executable':
+        raise ValueError(f'{directory} plugin fixture manifest differs from the current source')
+    entrypoint = Path(manifest['entrypoint'])
+    binary = (package / entrypoint).resolve(strict=True)
+    if entrypoint.is_absolute() or not binary.is_relative_to(package) or not binary.is_file():
+        raise ValueError(f'{directory} plugin fixture entrypoint escapes its package')
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    provenance = json.loads((package / 'package-provenance.json').read_text())
+    if provenance.get('plugin_sha256') != digest:
+        raise ValueError(f'{directory} plugin fixture binary differs from its package provenance')
+    os.environ[environment_name] = str(package)
+    return package, digest, provenance
+
+
 def prepare_bundled_plugin(root, output_dir, directory, command, environment_name,
                            manifest_directory=None):
     """Build and check a fresh package; inherited fixture paths are not reused."""
@@ -182,28 +223,113 @@ def prepare_bundled_plugin(root, output_dir, directory, command, environment_nam
     package = Path(lines[-1])
     if not package.is_absolute():
         raise ValueError(f'{directory} plugin fixture returned a relative package path')
-    package = package.resolve(strict=True)
-    artifacts = (root / 'target/plugin-contract-fixtures').resolve()
-    if not package.is_dir() or not package.is_relative_to(artifacts):
-        raise ValueError(f'{directory} plugin fixture is outside its generated artifact directory')
-    manifest_path = package / 'axyndra.plugin.json'
-    manifest = json.loads(manifest_path.read_text())
-    expected = json.loads((root / 'plugins' / (manifest_directory or directory) /
-                           'axyndra.plugin.json').read_text())
-    if manifest != expected or manifest.get('entry_kind') != 'native-executable':
-        raise ValueError(f'{directory} plugin fixture manifest differs from the current source')
-    entrypoint = Path(manifest['entrypoint'])
-    binary = (package / entrypoint).resolve(strict=True)
-    if entrypoint.is_absolute() or not binary.is_relative_to(package) or not binary.is_file():
-        raise ValueError(f'{directory} plugin fixture entrypoint escapes its package')
-    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
-    provenance = json.loads((package / 'package-provenance.json').read_text())
-    if provenance.get('plugin_sha256') != digest:
-        raise ValueError(f'{directory} plugin fixture binary differs from its package provenance')
-    os.environ[environment_name] = str(package)
+    package, digest, provenance = validate_bundled_plugin_package(
+        root, directory, package, environment_name, manifest_directory=manifest_directory
+    )
     return dict(plugin=directory, command=command, log=log.name, status='PASS',
-                package=str(package), environment=environment_name,
+                package=str(package),
+                package_relpath=package.relative_to(root.resolve()).as_posix(),
+                environment=environment_name,
                 entrypoint_sha256=digest, package_provenance=provenance, process_evidence=process_evidence)
+
+
+def bundled_plugin_specs(root):
+    return [
+        ('ast', [sys.executable, str(root / 'scripts/prepare_ast_plugin.py')], 'AXYNDRA_AST_PLUGIN_PACKAGE', None),
+        ('web_search', ['bash', str(root / 'scripts/prepare_web_search_plugin.sh')], 'AXYNDRA_WEB_SEARCH_PLUGIN_PACKAGE', None),
+        ('mcp', [sys.executable, str(root / 'scripts/prepare_mcp_plugin.py')], 'AXYNDRA_MCP_CLIENT_PLUGIN_PACKAGE', None),
+        ('github', [sys.executable, str(root / 'scripts/prepare_github_plugin.py')], 'AXYNDRA_GITHUB_PLUGIN_PACKAGE', None),
+        ('workspace', [sys.executable, str(root / 'scripts/prepare_workspace_plugin.py')], 'AXYNDRA_WORKSPACE_PLUGIN_PACKAGE', None),
+        ('program', [sys.executable, str(root / 'scripts/prepare_program_plugin.py')], 'AXYNDRA_PROGRAM_PLUGIN_PACKAGE', None),
+        ('eval', [sys.executable, str(root / 'scripts/prepare_eval_plugin.py')], 'AXYNDRA_EVAL_PLUGIN_PACKAGE', None),
+        ('shell', [sys.executable, str(root / 'scripts/prepare_shell_plugin.py')], 'AXYNDRA_SHELL_PLUGIN_PACKAGE', None),
+        ('shell_readonly', [sys.executable, str(root / 'scripts/prepare_shell_readonly_plugin.py')], 'AXYNDRA_SHELL_READONLY_PLUGIN_PACKAGE', None),
+        ('lsp', [sys.executable, str(root / 'scripts/prepare_language_plugin.py'), '--plugin', 'lsp'], 'AXYNDRA_LSP_PLUGIN_PACKAGE', None),
+        ('dap', [sys.executable, str(root / 'scripts/prepare_language_plugin.py'), '--plugin', 'dap'], 'AXYNDRA_DAP_PLUGIN_PACKAGE', None),
+        ('skills', [sys.executable, str(root / 'scripts/prepare_skills_plugin.py')], 'AXYNDRA_SKILLS_PLUGIN_PACKAGE', None),
+        ('compaction', [sys.executable, str(root / 'scripts/prepare_compaction_plugin.py')], 'AXYNDRA_COMPACTION_PLUGIN_PACKAGE', None),
+        ('memory', [sys.executable, str(root / 'scripts/prepare_memory_plugin.py')], 'AXYNDRA_MEMORY_PLUGIN_PACKAGE', None),
+        # The latest-journal application cases require a freshly built
+        # latest-context package; without this variable they cannot even
+        # construct their fixture (E703/E704).
+        ('memory_latest_context', [sys.executable, str(root / 'scripts/prepare_memory_latest_context_plugin.py')],
+         'AXYNDRA_MEMORY_LATEST_CONTEXT_PLUGIN_PACKAGE', 'memory'),
+        ('workflow', [sys.executable, str(root / 'scripts/prepare_workflow_plugin.py')], 'AXYNDRA_WORKFLOW_PLUGIN_PACKAGE', None),
+        ('model_providers', ['bash', str(root / 'scripts/prepare_model_provider_plugin.sh')], 'AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE', None),
+    ]
+
+
+def required_bundled_plugins(root, selected_packages):
+    specs = bundled_plugin_specs(root)
+    if selected_packages is None or 'agent_product' in selected_packages:
+        return specs
+    if 'agent_app' in selected_packages:
+        return [spec for spec in specs if spec[0] == 'workflow']
+    return []
+
+
+def prepare_bundled_plugins(root, output_dir, specs, max_workers=None):
+    if not specs:
+        return []
+    workers = max(1, max_workers if max_workers is not None else min(4, os.cpu_count() or 4))
+    # Plugins sharing one source directory (memory / memory_latest_context)
+    # must build sequentially with respect to each other, while independent
+    # plugins build in parallel.
+    groups = {}
+    order = []
+    for spec in specs:
+        key = spec[3] or spec[0]
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(spec)
+
+    def run_group(group_specs):
+        out = []
+        for directory, command, environment_name, manifest_directory in group_specs:
+            out.append(prepare_bundled_plugin(
+                root, output_dir, directory, command, environment_name,
+                manifest_directory=manifest_directory
+            ))
+        return out
+
+    records_by_plugin = {}
+    if workers == 1 or len(order) <= 1:
+        for key in order:
+            for record in run_group(groups[key]):
+                records_by_plugin[record['plugin']] = record
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers, len(order))) as pool:
+            futures = {pool.submit(run_group, groups[key]): key for key in order}
+            for future in as_completed(futures):
+                for record in future.result():
+                    records_by_plugin[record['plugin']] = record
+    return [records_by_plugin[spec[0]] for spec in specs]
+
+
+def load_bundled_plugin_fixtures(root, manifest_path, specs):
+    data = json.loads(Path(manifest_path).read_text(encoding='utf-8'))
+    if data.get('schema_version') != 1 or not isinstance(data.get('fixtures'), dict):
+        raise ValueError('invalid plugin fixtures manifest')
+    fixtures = data['fixtures']
+    records = []
+    for directory, _command, environment_name, manifest_directory in specs:
+        entry = fixtures.get(directory)
+        if not isinstance(entry, dict) or not entry.get('package_relpath'):
+            raise ValueError(f'{directory} plugin fixture missing from manifest')
+        package, digest, provenance = validate_bundled_plugin_package(
+            root, directory, root.resolve() / entry['package_relpath'], environment_name,
+            manifest_directory=manifest_directory
+        )
+        if entry.get('entrypoint_sha256') and entry['entrypoint_sha256'] != digest:
+            raise ValueError(f'{directory} plugin fixture digest differs from manifest')
+        records.append(dict(
+            plugin=directory, status='PASS', reused=True,
+            package=str(package), package_relpath=entry['package_relpath'],
+            environment=environment_name, entrypoint_sha256=digest,
+            package_provenance=provenance
+        ))
+    return records
 
 
 def requested_scope(found, expected, package=None, case_prefix=None, inventory_only=False):
@@ -549,10 +675,35 @@ def main():
     parser.add_argument('--package', help='execute only this inventoried package after validating the entire inventory')
     parser.add_argument('--case-prefix', help='literal suite-qualified prefix; requires --package agent_product')
     parser.add_argument('--ci-shard', choices=('other', *PRODUCT_SHARDS))
+    parser.add_argument('--prepare-plugin-fixtures-only', action='store_true',
+                        help='build and validate all bundled plugin fixtures in parallel and write a reusable manifest')
+    parser.add_argument('--plugin-fixtures-manifest', type=Path,
+                        help='reuse and verify prebuilt bundled plugin fixtures from this manifest')
+    parser.add_argument('--fixture-workers', type=int, default=None,
+                        help='parallel worker count when preparing bundled plugin fixtures')
     args = parser.parse_args()
+    if args.prepare_plugin_fixtures_only and (args.ci_shard or args.package is not None or args.case_prefix is not None or args.inventory_only or args.plugin_fixtures_manifest is not None):
+        parser.error('--prepare-plugin-fixtures-only cannot be combined with execution or manifest reuse flags')
     if args.ci_shard and (args.package is not None or args.case_prefix is not None or args.inventory_only):
         parser.error('--ci-shard requires execution without package or prefix filters')
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    if args.prepare_plugin_fixtures_only:
+        fixture_result = {'schema_version': 1, 'mode': 'prepare-plugin-fixtures', 'status': 'FAIL', 'fixtures': {}}
+        try:
+            records = prepare_bundled_plugins(ROOT, args.output_dir, bundled_plugin_specs(ROOT), max_workers=args.fixture_workers)
+            fixture_result['fixtures'] = {
+                row['plugin']: {
+                    'package_relpath': row['package_relpath'],
+                    'environment': row['environment'],
+                    'entrypoint_sha256': row['entrypoint_sha256'],
+                } for row in records
+            }
+            fixture_result['plugin_fixtures'] = records
+            fixture_result['status'] = 'PASS'
+        except (OSError, ValueError, KeyError) as error:
+            fixture_result['error'] = str(error)
+        (args.output_dir / 'plugin-fixtures-manifest.json').write_text(json.dumps(fixture_result, indent=2) + '\n')
+        return 0 if fixture_result['status'] == 'PASS' else 1
     result = {'schema_version': 1, 'mode': 'inventory' if args.inventory_only else 'execute', 'status': 'FAIL', 'packages': [],
               'scope': {'requested': {'package': args.package, 'case_prefix': args.case_prefix}}}
     try:
@@ -565,7 +716,9 @@ def main():
             result['scope'].update(kind='shard', shard=args.ci_shard, selected_packages=members)
         result['sources'] = {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for files in found.values() for p in files}
         if not args.inventory_only:
-            result['dependency_preparation'] = prepare_workspace_dependencies(ROOT, args.output_dir)
+            result['dependency_preparation'] = prepare_workspace_dependencies(
+                ROOT, args.output_dir, selected_packages=result['scope']['selected_packages']
+            )
             read_view_exit = run_logged([
                 sys.executable, str(ROOT / 'libs/process4cj/native/test_read_view_native.py'),
                 '--source', str(ROOT / 'libs/process4cj/native/process4cj_native.c'),
@@ -590,36 +743,12 @@ def main():
             result.update(configure_language_fixture_environment(ROOT))
             result.update(configure_installed_model_fixture_environment(ROOT))
             result.update(configure_ordinary_request_fixture_environment(ROOT))
-            result['plugin_fixtures'] = []
-            for directory, command, environment_name, *manifest_override in [
-                ('ast', [sys.executable, str(ROOT / 'scripts/prepare_ast_plugin.py')], 'AXYNDRA_AST_PLUGIN_PACKAGE'),
-                ('web_search', ['bash', str(ROOT / 'scripts/prepare_web_search_plugin.sh')], 'AXYNDRA_WEB_SEARCH_PLUGIN_PACKAGE'),
-                ('mcp', [sys.executable, str(ROOT / 'scripts/prepare_mcp_plugin.py')], 'AXYNDRA_MCP_CLIENT_PLUGIN_PACKAGE'),
-                ('github', [sys.executable, str(ROOT / 'scripts/prepare_github_plugin.py')], 'AXYNDRA_GITHUB_PLUGIN_PACKAGE'),
-                ('workspace', [sys.executable, str(ROOT / 'scripts/prepare_workspace_plugin.py')], 'AXYNDRA_WORKSPACE_PLUGIN_PACKAGE'),
-                ('program', [sys.executable, str(ROOT / 'scripts/prepare_program_plugin.py')], 'AXYNDRA_PROGRAM_PLUGIN_PACKAGE'),
-                ('eval', [sys.executable, str(ROOT / 'scripts/prepare_eval_plugin.py')], 'AXYNDRA_EVAL_PLUGIN_PACKAGE'),
-                ('shell', [sys.executable, str(ROOT / 'scripts/prepare_shell_plugin.py')], 'AXYNDRA_SHELL_PLUGIN_PACKAGE'),
-                ('shell_readonly', [sys.executable, str(ROOT / 'scripts/prepare_shell_readonly_plugin.py')], 'AXYNDRA_SHELL_READONLY_PLUGIN_PACKAGE'),
-                ('lsp', [sys.executable, str(ROOT / 'scripts/prepare_language_plugin.py'), '--plugin', 'lsp'], 'AXYNDRA_LSP_PLUGIN_PACKAGE'),
-                ('dap', [sys.executable, str(ROOT / 'scripts/prepare_language_plugin.py'), '--plugin', 'dap'], 'AXYNDRA_DAP_PLUGIN_PACKAGE'),
-                ('skills', [sys.executable, str(ROOT / 'scripts/prepare_skills_plugin.py')], 'AXYNDRA_SKILLS_PLUGIN_PACKAGE'),
-                ('compaction', [sys.executable, str(ROOT / 'scripts/prepare_compaction_plugin.py')], 'AXYNDRA_COMPACTION_PLUGIN_PACKAGE'),
-                ('memory', [sys.executable, str(ROOT / 'scripts/prepare_memory_plugin.py')], 'AXYNDRA_MEMORY_PLUGIN_PACKAGE'),
-                # The latest-journal application cases require a freshly built
-                # latest-context package; without this variable they cannot even
-                # construct their fixture (E703/E704).
-                ('memory_latest_context', [sys.executable, str(ROOT / 'scripts/prepare_memory_latest_context_plugin.py')],
-                 'AXYNDRA_MEMORY_LATEST_CONTEXT_PLUGIN_PACKAGE', 'memory'),
-                ('workflow', [sys.executable, str(ROOT / 'scripts/prepare_workflow_plugin.py')], 'AXYNDRA_WORKFLOW_PLUGIN_PACKAGE'),
-                ('model_providers', ['bash', str(ROOT / 'scripts/prepare_model_provider_plugin.sh')], 'AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE'),
-            ]:
-                manifest_directory = manifest_override[0] if manifest_override else None
-                result['plugin_fixtures'].append(prepare_bundled_plugin(
-                    ROOT, args.output_dir, directory, command, environment_name,
-                    manifest_directory=manifest_directory
-                ))
-                (args.output_dir / 'summary.json').write_text(json.dumps(result, indent=2) + '\n')
+            specs = required_bundled_plugins(ROOT, result['scope']['selected_packages'])
+            if args.plugin_fixtures_manifest is not None:
+                result['plugin_fixtures'] = load_bundled_plugin_fixtures(ROOT, args.plugin_fixtures_manifest, specs)
+            else:
+                result['plugin_fixtures'] = prepare_bundled_plugins(ROOT, args.output_dir, specs, max_workers=args.fixture_workers)
+            (args.output_dir / 'summary.json').write_text(json.dumps(result, indent=2) + '\n')
             prepared_members = {row['member'] for row in result['dependency_preparation']}
             compilation_target = resolve_compilation_target(ROOT)
             for member in result['scope']['selected_packages']:
