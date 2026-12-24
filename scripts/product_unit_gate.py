@@ -746,6 +746,7 @@ def main():
                                       args.output_dir / 'native-plugin-fixture.log', ROOT)
             if fixture_exit != 0:
                 raise ValueError('native plugin fixture failed to build or validate')
+            os.environ.setdefault('cjHeapSize', '1024MB')
             os.environ['AXYNDRA_NATIVE_PLUGIN_FIXTURE'] = str(fixture / 'target/native-plugin')
             os.environ['AXYNDRA_NATIVE_TOOL_PLUGIN_FIXTURE'] = str(fixture / 'target/tool/native-plugin-tool')
             os.environ['AXYNDRA_NATIVE_SERVICE_PLUGIN_FIXTURE'] = str(fixture / 'target/service/native-plugin-service')

@@ -132,6 +132,7 @@ def run_product_contracts(wrapper: Path, package: Path, repo: Path, env: dict[st
         "--ast-plugin-contract",
         "--ast-edit-plugin-contract",
         "--program-budget-contract",
+        "--program-cancellation-recovery-contract",
         "--core-and-recovery-contract",
     ):
         run([str(wrapper), "target/release/bin/main", flag], cwd=package, env=env)
@@ -188,6 +189,7 @@ def main() -> int:
     env = os.environ.copy()
     env["DISABLE_ZOXIDE"] = "1"
     env["CANGJIE_SDK_ROOT"] = str(sdk_root)
+    env.setdefault("cjHeapSize", "1024MB")
     try:
         if shard is None or shard[0] == 0:
             run([sys.executable, "scripts/vnext_contract_gate_test.py"], cwd=repo, env=env)

@@ -563,6 +563,7 @@ class ProductAsyncJobState {
     var executing = false
     var settlementReceiptId = ""
     var settlementInjected = false
+    var settlementDeferred = false
     var projectionPayment151: ?HostPaidValueProjection151 = Option<HostPaidValueProjection151>.None
 
     init(
@@ -3817,7 +3818,7 @@ public class ProductTaskRuntime {
         var hasDeferredSettlement = false
         lock.lock()
         try {
-            for (job in jobs where job.status != "running" && !job.executing && !job.settlementInjected) {
+            for (job in jobs where job.settlementDeferred && !job.settlementInjected) {
                 hasDeferredSettlement = true; break
             }
         } finally { lock.unlock() }
@@ -5469,6 +5470,13 @@ public class ProductTaskRuntime {
         match (runtime.appendExternalMessageOnce(sessionId, receiptId, message)) {
             case Result.Err(appendError) =>
                 if (appendError.code == "thread.incomplete_tool_round" || appendError.code == "runtime.run_settling") {
+                    lock.lock()
+                    try {
+                        match (findJobLocked(key)) {
+                            case Some(job) => if (job.settlementReceiptId == receiptId && !job.settlementInjected) { job.settlementDeferred = true }
+                            case None => ()
+                        }
+                    } finally { lock.unlock() }
                     return false
                 }
                 match (runtime.messages(sessionId)) {
@@ -5504,7 +5512,9 @@ public class ProductTaskRuntime {
                     if (job.settlementReceiptId == receiptId && !job.settlementInjected) {
                         if (confirmed) {
                             job.settlementInjected = true
+                            job.settlementDeferred = false
                         } else {
+                            job.settlementDeferred = false
                             job.status = "recovery_required"
                             job.executing = false
                             job.updatedAt = nowMillis()

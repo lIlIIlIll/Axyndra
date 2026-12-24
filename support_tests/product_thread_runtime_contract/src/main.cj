@@ -2269,7 +2269,7 @@ func runBrokerOriginalCases96(
 }
 
 func runProductCoreAndRecoveryContract96(root: String, workspace: String, alphaSource: String,
-    onlyProgramBudget!: Bool = false): Int64 {
+    onlyProgramBudget!: Bool = false, skipProgramCancellation!: Bool = false): Int64 {
     let stateRoot = root + "/state"
     let product = openProduct(config: ProductConfig(
         settingsRoot: root + "/settings",
@@ -2806,7 +2806,9 @@ func runProductCoreAndRecoveryContract96(root: String, workspace: String, alphaS
             }
         } finally { denialDatabase.close() }
         runNativeReadCancellationContract(root, workspace)
-        runProgramCancellationRecoveryContract(root, workspace)
+        if (!skipProgramCancellation) {
+            runProgramCancellationRecoveryContract(root, workspace)
+        }
         closeAttempted = true
         product.close().value().getOrThrow()
         runSignedPluginProductContract(root)
@@ -3457,13 +3459,14 @@ main(): Int64 {
         // The no-argument entry retains the original aggregate scenario for
         // diagnosing shared-bank pressure from legacy Raw metadata exports.
         // The focused gate also runs every independent case in a fresh process.
-        if (!workerArguments.contains("--core-and-recovery-contract")) {
+        let isolatedCore = workerArguments.contains("--core-and-recovery-contract")
+        if (!isolatedCore) {
             runJavaScriptPluginServiceBrokerContract(root, workspace)
             runPluginAcquisitionControlContract(root, workspace)
             runAstPluginContract(root, workspace)
             runAstEditPluginContract(root, workspace)
         }
-        runProductCoreAndRecoveryContract96(root,workspace,alphaSource)
+        runProductCoreAndRecoveryContract96(root, workspace, alphaSource, skipProgramCancellation: isolatedCore)
     } finally {
         let _ = removeIfExists(root, recursive: true)
     }

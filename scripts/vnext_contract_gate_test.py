@@ -17,7 +17,7 @@ class ProductCaseExecutionTests(unittest.TestCase):
         self.assertEqual([command[-1] for command in commands[:-1]], [
             "--registry-worker-refusal-contract", "--plugin-acquisition-contract",
             "--ast-plugin-contract", "--ast-edit-plugin-contract",
-            "--program-budget-contract", "--core-and-recovery-contract",
+            "--program-budget-contract", "--program-cancellation-recovery-contract", "--core-and-recovery-contract",
         ])
         self.assertEqual(commands[-1][1], "/fixture/scripts/readonly_bridge_lifecycle_gate.py")
         self.assertIn("/fixture/target/release/bin/main", commands[-1])

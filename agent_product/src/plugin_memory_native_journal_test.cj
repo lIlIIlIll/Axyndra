@@ -8,13 +8,22 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
+import stdx.crypto.digest.*
+import stdx.encoding.hex.*
 import yjson.*
 import yjson_support.*
 
 func memoryNativeHistoryBytes(database:SqliteDatabase):String{
     let rows=database.query("SELECT id,memory_id,revision,operation,payload,created_at_millis FROM memory_events ORDER BY id")
     let values=ArrayList<AgentValue>()
-    for(row in rows){values.add(listValue(Array<AgentValue>(row.size,{index=>textValue(row.required(index))})))}
+    for(row in rows){
+        let payload=row.required(4)
+        let summary=if(payload.size>65536){
+            let h=SHA256();h.write(unsafe{payload.rawData()});"sha256:"+toHexString(h.finish())
+        }else{payload}
+        values.add(listValue([textValue(row.required(0)),textValue(row.required(1)),textValue(row.required(2)),
+            textValue(row.required(3)),textValue(summary),textValue(row.required(5))]))
+    }
     stringifyUnifiedJson(listValue(values.toArray()))
 }
 // The outer Result reports pipeline delivery. An already delivered Completed

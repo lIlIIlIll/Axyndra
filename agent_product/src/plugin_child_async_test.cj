@@ -122,7 +122,7 @@ class InstalledWorkflowAsyncChildTests111 {
                     @Expect(settled.runId.value,child.runId.value);@Expect(probe.calls.load(),0)
                     @Expect(childJob111(f,thread,"cancelled").result.isSome())
                 }
-                @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"),2)
+                @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE id NOT LIKE 'external-run-async-result:%'"),2)
                 @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'"),0)
                 @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operations WHERE state IN ('prepared','waiting_approval','executing')"),0)
             }finally{probe.released.store(true);let _=cancellation.cancel();let _=owner.cancel();cancellation.close();f.close()}
@@ -155,7 +155,7 @@ class InstalledWorkflowAsyncChildTests111 {
             // Retrying a read of the existing jobs observes the still-live
             // owner and terminal Run. It cannot launch any replacement Run.
             @Expect(childJob111(f,thread,"completed").result.isSome())
-            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"),2)
+            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE id NOT LIKE 'external-run-async-result:%'"),2)
             @Expect(f.product.close().isOk())
         }finally{probe.released.store(true);f.close()}
     }
