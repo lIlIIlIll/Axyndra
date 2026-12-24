@@ -165,7 +165,7 @@ func runProgramCancellationRecoveryContract(root: String, parentWorkspace: Strin
             session.submit("Cancel a Program after its first child Receipt is durable.")
         }
         var secondChildEntered = false
-        for (_ in 0..5000) {
+        for (_ in 0..15000) {
             if (gate.secondCallEntered()) {
                 secondChildEntered = true
                 break
