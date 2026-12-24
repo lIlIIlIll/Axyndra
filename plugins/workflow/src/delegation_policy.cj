@@ -436,7 +436,13 @@ func workflowHubRoute111(call: ToolCall): Result<AgentValue> {
             ValueField("arguments",call.arguments)])) }
     if(op=="send"){
         let to=match(workflowTaskText(call,"to",true)){case Result.Ok(v)=>v;case Result.Err(e)=>return Result.Err(e)}
-        let message=match(workflowTaskText(call,"message",true)){case Result.Ok(v)=>v;case Result.Err(e)=>return Result.Err(e)}
+        let message=match(call.arguments.field("message")){
+            case Some(value)=>
+                if(value.unifiedKind!=ValueKind.Text){return workflowTaskError("task.invalid_arguments","message must be a string")}
+                if(value.text.trimAscii()==""){return workflowTaskError("task.invalid_arguments","message must not be empty")}
+                value.text
+            case None=>return workflowTaskError("task.invalid_arguments","message is required")
+        }
         let reply=match(workflowTaskText(call,"replyTo",false)){case Result.Ok(v)=>v;case Result.Err(e)=>return Result.Err(e)}
         let timeout=match(workflowHubTimeout111(call)){case Result.Ok(v)=>v;case Result.Err(e)=>return Result.Err(e)}
         let awaitReply=workflowHubOptionalBoolean111(call,"await",false)

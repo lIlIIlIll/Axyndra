@@ -77,10 +77,15 @@ func hostFreezePeerMemberIntents111(host:HostJavaScriptPluginHost,operations:Ope
             httpIntentText(next.items[0],"service")!="peer.send") {
             return hostPluginResourceError("peer.member_plan_changed","member plan changed its exact primitive") }
         let frozen=next.items[0].field("input").getOrThrow()
-        if(!httpIntentExactFields(frozen,["recipient","body","reply_to","format","member_snapshot"]) ||
+        let awaited=input.field("await_reply").isSome()
+        let expectedFields=if(awaited){["recipient","body","reply_to","format","member_snapshot","await_reply"]}
+            else{["recipient","body","reply_to","format","member_snapshot"]}
+        if(!httpIntentExactFields(frozen,expectedFields) ||
             canonicalAgentValue(frozen.field("member_snapshot").getOrThrow())!=canonicalAgentValue(member)) {
             return hostPluginResourceError("peer.member_plan_changed","member plan changed its actual metadata") }
-        for(field in ["recipient","body","reply_to","format"]) {
+        let checkedFields=if(awaited){["recipient","body","reply_to","format","await_reply"]}
+            else{["recipient","body","reply_to","format"]}
+        for(field in checkedFields) {
             if(canonicalAgentValue(frozen.field(field).getOrThrow())!=canonicalAgentValue(input.field(field).getOrThrow())) {
                 return hostPluginResourceError("peer.member_plan_changed","member plan changed its original complete message") }
         }

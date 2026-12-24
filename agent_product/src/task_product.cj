@@ -3275,7 +3275,11 @@ public class ProductTaskRuntime {
                 match(runtime.appendExternalMessageOnce(delivery.targetSessionId,"hub-delivery:"+delivery.snapshot.id,
                     ModelMessage(ModelRole.User,[ModelBlock(ModelBlockKind.Text,text:delivery.deliveryText111.getOrThrow())]),
                     source:"hub_delivery")) {
-                    case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()
+                    case Result.Err(error)=>
+                        if (error.code != "thread.incomplete_tool_round" && error.code != "runtime.run_settling") {
+                            return Result.Err(error)
+                        }
+                    case Result.Ok(_)=>()
                 }
             }
             Result.Ok(ToolResult(admission.callId,output))
@@ -3810,6 +3814,14 @@ public class ProductTaskRuntime {
                 case Result.Ok(stage) => let _ = stage.collect()
             }
         }
+        var hasDeferredSettlement = false
+        lock.lock()
+        try {
+            for (job in jobs where job.status != "running" && !job.executing && !job.settlementInjected) {
+                hasDeferredSettlement = true; break
+            }
+        } finally { lock.unlock() }
+        if (hasDeferredSettlement) { replayPendingSettlements() }
     }
     private func collectCompletedPluginChildContexts180(): Unit {
         while (true) {
