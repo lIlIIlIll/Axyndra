@@ -2607,7 +2607,7 @@ public class ProductTaskRuntime {
             for (key in keys) {
                 match (findJobLocked(key)) { case Some(job) =>
                     present += 1
-                    if (job.status!="running" && job.settlementInjected && pluginJobPhysicalReturnedLocked111(job)) { return true }
+                    if (job.status!="running" && !job.executing && pluginJobPhysicalReturnedLocked111(job)) { return true }
                     case None => () }
             }
             // The original wait returns on ANY delivered settled job, or when
@@ -5455,7 +5455,11 @@ public class ProductTaskRuntime {
         var confirmed = false
         var verificationError = ""
         match (runtime.appendExternalMessageOnce(sessionId, receiptId, message)) {
-            case Result.Err(appendError) => match (runtime.messages(sessionId)) {
+            case Result.Err(appendError) =>
+                if (appendError.code == "thread.incomplete_tool_round" || appendError.code == "runtime.run_settling") {
+                    return false
+                }
+                match (runtime.messages(sessionId)) {
                 case Result.Ok(messages) =>
                     if (containsExactSettlementMessage(messages, message)) {
                         confirmed = true
