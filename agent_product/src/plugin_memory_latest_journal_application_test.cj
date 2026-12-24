@@ -13,11 +13,12 @@ import std.unittest.testmacro.*
 import yjson.*
 import yjson_support.*
 
-func latestJournalApplicationFixture(approval!:ApprovalMode=ApprovalMode.Yolo):MemoryPolicyFixture{
+func latestJournalApplicationFixture(approval!:ApprovalMode=ApprovalMode.Yolo,maxInputTokens!:Int64=100000):MemoryPolicyFixture{
     // This separate required environment names a genuine newly built v3
     // package. A baseline21/40 package is never silently substituted here.
     MemoryPolicyFixture(windowed:true,approval:approval,
-        pluginPackage:Some(getVariable("AXYNDRA_MEMORY_LATEST_CONTEXT_PLUGIN_PACKAGE").getOrThrow()))
+        pluginPackage:Some(getVariable("AXYNDRA_MEMORY_LATEST_CONTEXT_PLUGIN_PACKAGE").getOrThrow()),
+        maxInputTokens:maxInputTokens)
 }
 func latestJournalApplicationAccess():AgentValue{
     let paths:Array<Array<String>>=[["version"],["operation"],["record"],["record","id"],["record","kind"],
@@ -174,7 +175,10 @@ class InstalledNativeLatestJournalApplicationTests {
     }
     @TestCase
     func actualNearMaximumQueryMatchesSmallQueryOracleWithoutParameterTruncation():Unit{
-        let f=latestJournalApplicationFixture()
+        // This case exercises a ~4.5 MiB (~1.13M token) query through the
+        // full application submit path; explicitly provision maxInputTokens
+        // while keeping production defaults and payload bytes unchanged.
+        let f=latestJournalApplicationFixture(maxInputTokens:2000000)
         try{
             let query=String.fromUtf8(Array<Byte>(CONTENT_PAYLOAD_MESSAGE_BYTES-4096,repeat:b'a'))
             let _=memoryWindowSeed(f,query);let before=memoryNativeHistoryBytes(f.database)

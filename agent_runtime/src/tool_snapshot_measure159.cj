@@ -49,6 +49,9 @@ public class ToolSnapshotMeasure159 {
     public func addText159(value: String): Unit {
         invoice = add(invoice, add(1024, mul(value.size, 32)))
     }
+    private func addMessageText159(value: String): Unit {
+        invoice = add(invoice, add(1024, mul(value.size, 4)))
+    }
     public func addCapability159(value: Capability): Unit {
         invoice = add(invoice, 4096); addText159(value.resource)
     }
@@ -192,7 +195,7 @@ public class ToolSnapshotMeasure159 {
         for (message in value.messages) {
             addSlots159(message.blocks.size)
             for (block in message.blocks) {
-                addText159(block.text); addText159(block.callId); addText159(block.name)
+                addMessageText159(block.text); addText159(block.callId); addText159(block.name)
                 addText159(block.receiptId); addValue159(block.arguments)
                 match (block.image) {
                     case Some(image) => addText159(image.data); addText159(image.mediaType)

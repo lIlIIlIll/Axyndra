@@ -48,8 +48,8 @@ func appendStoredFrame(output: ArrayList<Byte>, value: String): Unit {
     output.add(all: bytes)
 }
 
-public func decodeStoredValue(source: String): AgentValue {
-    StoredValueParser(source).parse()
+public func decodeStoredValue(source: String, maxBytes!: Int64 = 8388608): AgentValue {
+    StoredValueParser(source, maxBytes: maxBytes).parse()
 }
 
 public func encodeStoredThreadContent(content: ThreadItemContent): String {
@@ -308,9 +308,9 @@ class StoredValueParser {
     let data: Array<Byte>
     var offset: Int64 = 0
 
-    init(source: String) {
+    init(source: String, maxBytes!: Int64 = 8388608) {
         data = unsafe { source.rawData() }
-        if (data.size > 8388608) {
+        if (data.size > maxBytes) {
             throw IllegalStateException("stored value exceeds 8 MiB")
         }
     }

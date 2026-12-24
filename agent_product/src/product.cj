@@ -672,7 +672,11 @@ public class ProductRuntime {
             toolContext: requestToolContext180(operatorOptions180, inheritedModelSettings180, planReviewControl: planReviewControl),
             contextSnapshot: resolvedContext,
             initializeContext: initializeContext,
-            contextWindow: providerContextWindow,
+            contextWindow: if (fixtureProbe.isSome() && metadata.isNone()) {
+                max(providerContextWindow, contextLimit + outputLimit + providerSafetyMargin)
+            } else {
+                providerContextWindow
+            },
             providerSafetyMargin: providerSafetyMargin,
             executionLaneId: executionLaneId, queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113,
             planContextFacts: scopedPrompt.contextFacts, planRequestCustody204: scopedPrompt.takeRequestCustody204(),

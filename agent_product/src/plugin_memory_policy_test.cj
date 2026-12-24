@@ -28,8 +28,14 @@ class MemoryPolicyFixture {
     let record: ?ProductPluginRecord
     var sequence: Int64 = 0
     private let windowed:Bool
-    init(install!: Bool = true,selectPolicy!: Bool = true,windowed!:Bool=false,approval!:ApprovalMode=ApprovalMode.Yolo,pluginPackage!:?String=None) {
+    init(install!: Bool = true,selectPolicy!: Bool = true,windowed!:Bool=false,approval!:ApprovalMode=ApprovalMode.Yolo,pluginPackage!:?String=None,maxInputTokens!:Int64=100000) {
         this.windowed=windowed
+        if (maxInputTokens != 100000) {
+            let settingsDir = root + "/settings"
+            if (!exists(Path(settingsDir))) { Directory.create(settingsDir, recursive: true) }
+            File.writeTo(settingsDir + "/config.yml", encodeProductSettings("fixture", false,
+                compaction: ProductCompactionSettings(enabled: false, maxInputTokens: maxInputTokens)).toArray())
+        }
         let opened = lifecycleTestRequire(openProduct(config: ProductConfig(workspaceRoot: root,
             settingsRoot: root + "/settings", stateRoot: root + "/state", fixture: true, approvalMode: approval,
             fixtureDerivedSettlementFailureObserver: Some({ operation, run, parent, message =>

@@ -23,8 +23,14 @@ public class RunContextBoundary {
 func copyContextBoundaryContinuation(value: DurableRunContinuationV1): DurableRunContinuationV1 {
     if (value.toolBatch.isSome()) { throw IllegalArgumentException("context boundary cannot retain a tool batch cursor") }
     let debt = value.workDebt
-    let phase = runExecutionPhaseWithState(value.phase, DurablePhaseState(parseUnifiedJson(
-        stringifyUnifiedJson(runExecutionPhasePayload(value.phase)), maxBytes: 8388608)))
+    // A context-cut phase legitimately carries both run_request_snapshot and
+    // core_context_boundary (each independently <= 8 MiB). Deep-copy per field
+    // so each field stays within 8 MiB without concatenating both into one parse.
+    let copiedPhaseFields = ArrayList<ValueField>()
+    for (field in runExecutionPhasePayload(value.phase).fields) {
+        copiedPhaseFields.add(ValueField(field.name, parseUnifiedJson(stringifyUnifiedJson(field.value), maxBytes: 8388608)))
+    }
+    let phase = runExecutionPhaseWithState(value.phase, DurablePhaseState(objectValue(copiedPhaseFields.toArray())))
     DurableRunContinuationV1(value.runId, value.laneId, value.turnId, value.stepOrdinal, phase,
         value.compositionSnapshotId, value.modelLaneSnapshotId, contextManifestId: value.contextManifestId,
         semanticRequestId: value.semanticRequestId, attemptId: value.attemptId,
