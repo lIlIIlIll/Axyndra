@@ -34,7 +34,8 @@ class InstalledNativeTaskProjection151Tests {
                 expectCanonicalReturnedReceipt(f.database, result)
             } finally { result.releasePayload() }
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"), 2)
-            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE state='completed'"), 2)
+            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE state='completed'"), 1)
+            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE state='failed'"), 1)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'"), 0)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operations WHERE state IN ('prepared','waiting_approval','executing')"), 0)
         } finally { f.close() }
@@ -56,7 +57,9 @@ class InstalledNativeTaskProjection151Tests {
                 @Expect(httpIntentText(row, "status"), "failed")
                 expectCanonicalReturnedReceipt(f.database, result)
             } finally { result.releasePayload() }
-            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE state='completed'"), 2)
+            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"), 2)
+            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE state='completed'"), 1)
+            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE state='failed'"), 1)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'"), 0)
         } finally { f.close() }
     }
