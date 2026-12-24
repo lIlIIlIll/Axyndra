@@ -192,6 +192,7 @@ public class HostOwnedPrimitiveConfiguration191 {
         withData191({ value => value.callerAllows(localTool, capabilities, service: service) })
     }
     public func validateCurrent(): Result<Unit> { withData191({ value => value.validateCurrent() }) }
+    public func configurationDigest(): String { withData191({ value => value.digest }) }
     // This complete private export registers the Raw backing PaidHeld before exposure.
     // Whole export-helper return permits only the never-exported view header to retire.
     func exportCompatibilityHeld191(): HostPrimitiveConfiguration111 {

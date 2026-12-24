@@ -1203,6 +1203,27 @@ public open class HostJavaScriptPluginHost {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
         Result.Ok((descriptor.entryKind, selected))
     }
+    func validateMountedPrimitiveDigest191(namespace: String, localTool: String, generation: UInt64, expectedDigest: String): Result<Unit> {
+        let selected = match (primitiveConfigurationOwned191(namespace, localTool, generation)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(Some(value)) => value
+            case Result.Ok(None) => return hostPluginResourceError("plugin.primitive_selection_changed",
+                "complete operator primitive selection changed before handoff")
+        }
+        try {
+            match (selected.validateCurrent()) {
+                case Result.Err(error) => return Result.Err(error)
+                case Result.Ok(_) => ()
+            }
+            if (selected.configurationDigest() != expectedDigest) {
+                return hostPluginResourceError("plugin.primitive_selection_changed",
+                    "complete operator primitive selection changed before handoff")
+            }
+            Result.Ok(())
+        } finally {
+            selected.returnOwnedPrimitive191()
+        }
+    }
     func checkPreparedPrimitiveService(namespace: String, generation: UInt64, prepared: PreparedToolInvocation, service: String): Result<Bool> {
         let (kind, selected) = match (loadPrimitiveSelection191(namespace, generation)) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
@@ -2833,6 +2854,22 @@ public class HostJavaScriptPluginToolExecutor <: ToolExecutor & OwnedToolExecuto
 
     public func acquireHandoffLease(context: ToolInvocationContext, prepared: PreparedToolInvocation): Result<ToolExecutionHandoffLease> {
         match (context.cancellation.check()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+        if (pluginPrimitivePlanService111(prepared.operationPlan) != "") {
+            let binding = match (prepared.operationPlan.canonicalArguments.field("host_plan")) {
+                case Some(hostPlan) => hostPlan.field("binding")
+                case None => prepared.operationPlan.canonicalArguments.field("binding")
+            }
+            let expectedDigest = match (binding) {
+                case Some(value) => httpIntentText(value, "configuration_digest")
+                case None => ""
+            }
+            if (expectedDigest != "") {
+                match (host.validateMountedPrimitiveDigest191(extensionId, toolName, instanceGeneration, expectedDigest)) {
+                    case Result.Err(error) => return Result.Err(error)
+                    case Result.Ok(_) => ()
+                }
+            }
+        }
         match (host.enterRegistryEffect(extensionId, instanceGeneration)) {
             case Result.Err(error) => Result.Err(error)
             case Result.Ok(value) => Result<ToolExecutionHandoffLease>.Ok(HostRegistryToolHandoffLease(value))
