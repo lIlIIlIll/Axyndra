@@ -69,6 +69,14 @@ jobs:
             ${{ runner.temp }}/plugin-fixtures-bundle/plugin-contract-fixtures.tar
           if-no-files-found: error
           retention-days: 1
+      - name: Upload plugin fixture failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: axyndra-pr-gate-plugin-fixture-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plugin-fixtures-bundle
+          if-no-files-found: warn
+          retention-days: 3
 
   clean-build-test:
     needs: build-plugin-fixtures

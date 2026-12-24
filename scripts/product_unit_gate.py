@@ -271,7 +271,14 @@ def required_bundled_plugins(root, selected_packages):
 def prepare_bundled_plugins(root, output_dir, specs, max_workers=None):
     if not specs:
         return []
-    workers = max(1, max_workers if max_workers is not None else min(4, os.cpu_count() or 4))
+    workers = max(1, max_workers if max_workers is not None else min(3, os.cpu_count() or 3))
+    if workers > 1 and len(specs) > 1:
+        # Warm shared native deps and network bridge once before spawning
+        # parallel plugin builds so workers do not race on prepare_native_deps.sh.
+        pinned = root / 'scripts/pinned_cangjie'
+        if pinned.is_file():
+            subprocess.run([str(pinned), '--print-cjpm-target'], cwd=root, check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     # Plugins sharing one source directory (memory / memory_latest_context)
     # must build sequentially with respect to each other, while independent
     # plugins build in parallel.
@@ -700,8 +707,13 @@ def main():
             }
             fixture_result['plugin_fixtures'] = records
             fixture_result['status'] = 'PASS'
-        except (OSError, ValueError, KeyError) as error:
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
             fixture_result['error'] = str(error)
+            print(f'plugin fixture preparation failed: {error}', file=sys.stderr, flush=True)
+            for log_file in sorted(args.output_dir.glob('*-plugin-fixture.log')):
+                tail = '\n'.join(log_file.read_text(errors='replace').splitlines()[-25:])
+                if 'failed' in tail.lower() or 'error:' in tail.lower():
+                    print(f'=== {log_file.name} ===\n{tail}', file=sys.stderr, flush=True)
         (args.output_dir / 'plugin-fixtures-manifest.json').write_text(json.dumps(fixture_result, indent=2) + '\n')
         return 0 if fixture_result['status'] == 'PASS' else 1
     result = {'schema_version': 1, 'mode': 'inventory' if args.inventory_only else 'execute', 'status': 'FAIL', 'packages': [],
