@@ -88,6 +88,7 @@ class PluginProgramPayloadTests {
                 let thread = if (change) { "program-logical-stale" } else { "program-logical-approved" }
                 let code = String.fromUtf8(Array<Byte>(262135, repeat: 32)) + "return 1;"
                 let session = f.product.applicationSession(sessionId: Some(SessionId(thread)))
+                session.setAutoCompaction(false)
                 f.product.fixtureProbe.getOrThrow().enqueueToolCallReply(thread, f.name, f.input(code: code))
                 @Expect(session.submit("Review this exact large ordinary Tool input.").isOk())
                 let pending = session.approval().getOrThrow(); @Expect(pending.toolName, f.name)

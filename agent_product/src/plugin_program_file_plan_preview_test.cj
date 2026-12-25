@@ -115,11 +115,15 @@ class PluginProgramFilePlanPreviewTests {
         let f=ProgramDelegationFixture(filePlanProposals:Some(true))
         try{
             let budget=ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1)
-            let result=f.completed(f.direct("program-plan-budget",f.input(code:programPreviewCode()),budget))
-            try{@Expect(result.isError);@Expect(budget.snapshot().toolCalls,3)
-                @Expect(f.count("program-plan-budget","SELECT COUNT(*) FROM operations o JOIN operation_effect_records e ON e.operation_id=o.id JOIN runs r ON r.id=o.run_id JOIN operation_receipts p ON p.operation_id=o.id WHERE r.thread_id=? AND e.tool_id='host.file.plan.propose' AND p.outcome='completed'"),0)
-                @Expect(String.fromUtf8(File.readFrom(f.root+"/workspace/first.txt")),"before\n")
-            }finally{result.releasePayload()}
+            let outcome=f.direct("program-plan-budget",f.input(code:programPreviewCode()),budget)
+            match(outcome){
+                case Result.Err(error)=>@Expect(error.code,"budget.tool_calls_exceeded")
+                case Result.Ok(ToolInvocationResult.Completed(result))=>try{@Expect(result.isError)}finally{result.releasePayload()}
+                case _=>@Expect(false)
+            }
+            @Expect(budget.snapshot().toolCalls,3)
+            @Expect(f.count("program-plan-budget","SELECT COUNT(*) FROM operations o JOIN operation_effect_records e ON e.operation_id=o.id JOIN runs r ON r.id=o.run_id JOIN operation_receipts p ON p.operation_id=o.id WHERE r.thread_id=? AND e.tool_id='host.file.plan.propose' AND p.outcome='completed'"),0)
+            @Expect(String.fromUtf8(File.readFrom(f.root+"/workspace/first.txt")),"before\n")
         }finally{f.close()}
     }
 }

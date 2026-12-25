@@ -322,8 +322,9 @@ class HostContextReadExecutor <: ToolExecutor & ToolApprovalPlanValidator {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
         if (httpIntentText(prepared.operationPlan.canonicalArguments, "read_scope_digest") != scopes.digest) {
             return hostPluginResourceError("context.read_scopes_changed", "read classification no longer matches its approved plan") }
-        let selected = ["axyndra.context-provider-read/v1", "axyndra.context-reference-read/v1"].contains(
-            httpIntentText(prepared.operationPlan.canonicalArguments.field("binding").getOrThrow(), "schema"))
+        let bindingSchema = httpIntentText(prepared.operationPlan.canonicalArguments.field("binding").getOrThrow(), "schema")
+        let referenceRead = bindingSchema == "axyndra.context-reference-read/v1"
+        let selected = ["axyndra.context-provider-read/v1", "axyndra.context-reference-read/v1"].contains(bindingSchema)
         let readScopes: ?HostContextReadScopes = if (selected) { Some(scopes) } else { None }
         let values = ArrayList<AgentValue>(); let workspace = host.readTargetInspector(context.workspaceRoot)
         var index: Int64 = 0; var observed: Int64 = 0
@@ -331,7 +332,10 @@ class HostContextReadExecutor <: ToolExecutor & ToolApprovalPlanValidator {
             match (validate(context, prepared)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
             let source = httpIntentText(resource, "source"); let witness = httpIntentText(resource, "witness")
             let info = match (workspace.inspectReadTarget(source)) { case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
-            let permission = hostContextReadPermission(host, readScopes, source, info.permissionClass)
+            let rawPermission = hostContextReadPermission(host, readScopes, source, info.permissionClass)
+            let permission = if (referenceRead && rawPermission == "sensitive-path.read" && !host.contextReadHardSensitive(source)) {
+                "outside-workspace.read"
+            } else { rawPermission }
             let absent = httpIntentText(resource, "kind") == "absence"
             if (info.exists == absent || info.normalizedPath != source || permission != httpIntentText(resource, "permission") ||
                 !context.capabilities.allows(CapabilityKind.WorkspaceRead, resource: source)) {

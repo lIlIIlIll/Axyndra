@@ -749,6 +749,37 @@ public open class HostJavaScriptPluginHost {
     }
     func validateFrozenReadViewPlan(plan: NormalizedOperationPlan, namespace: String, tool: String,
         generation: UInt64): Result<Unit> {
+        if (isFrozenReadonlyDelegationParentPlan(plan)) {
+            let descriptor = match (servicePackageData81(namespace, generation)) {
+                case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error)
+            }
+            let configuration = match (loadHostPluginHttpConfiguration(settingsRoot, namespace, descriptor.contentDigest)) {
+                case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error)
+            }
+            match (plan.canonicalArguments.field("host_plan")) {
+                case Some(hostPlan) =>
+                    if (httpIntentText(hostPlan, "plugin") != namespace ||
+                        httpIntentText(hostPlan, "contribution") != tool ||
+                        httpIntentText(hostPlan, "generation") != generation.toString() ||
+                        httpIntentText(hostPlan, "package_digest") != descriptor.contentDigest ||
+                        httpIntentText(hostPlan, "configuration_digest") != configuration.digest) {
+                        return hostPluginResourceError("tool.approval_context_changed",
+                            "readonly delegation configuration or generation changed while approval was pending")
+                    }
+                    let selectedPayload = match (configuration.toolPayloadLimits(tool)) { case Some(v) => v.value(); case None => nullValue() }
+                    match (hostPlan.field("tool_payload_limits")) {
+                        case Some(frozenPayload) =>
+                            if (canonicalAgentValue(frozenPayload) != canonicalAgentValue(selectedPayload)) {
+                                return hostPluginResourceError("tool.approval_context_changed",
+                                    "readonly delegation payload profile changed while approval was pending")
+                            }
+                        case None => ()
+                    }
+                case None => ()
+            }
+            match (configuration.stillCurrent()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+            return Result.Ok(())
+        }
         if (!FrozenPluginPlanRule.ReadViewParent.matches(plan)) { return Result.Ok(()) }
         match (hostCheckCurrentReadViewParent(this, settingsRoot, namespace, tool, generation, { rule => rule.matches(plan) })) {
             case Result.Err(error) => return Result.Err(error)

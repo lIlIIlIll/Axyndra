@@ -21,7 +21,7 @@ public func completedToolInputAttachmentEvidence(tx: SqliteTransaction, operatio
             "JOIN items result ON result.id=e.reserved_result_item_id AND result.thread_id=r.thread_id AND result.turn_id=r.turn_id AND result.kind='tool_result' " +
             "JOIN audit_events a ON a.operation_id=o.id AND a.run_id=r.id AND a.thread_id=r.thread_id AND a.kind='tool_input_attached' " +
             "JOIN audit_events handoff ON handoff.operation_id=o.id AND handoff.run_id=r.id AND handoff.thread_id=r.thread_id AND handoff.kind='operation_execution_handoff' " +
-            "WHERE o.id=? AND o.run_id=? AND o.state='committed' AND receipt.outcome='completed' " +
+            "WHERE o.id=? AND o.run_id=? AND o.state='committed' AND receipt.outcome IN ('completed','failed') " +
             "AND NOT EXISTS(SELECT 1 FROM derived_operation_admissions d WHERE d.operation_id=o.id)",
             [SqlParameter.Text(operation.value), SqlParameter.Text(run.value)])
         if (rows.size != 1) { return None }

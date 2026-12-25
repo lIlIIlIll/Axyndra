@@ -171,8 +171,12 @@ class ReadonlyQNameAuthorityTests {
             try{
                 let path=f.root+"/settings/plugins/services.json"
                 let changed=parseUnifiedJson(String.fromUtf8(File.readFrom(path)))
-                changed.field("plugins").getOrThrow().items[0].put("tool_read_grants",
-                    listValue([textValue("read"),textValue("grep"),textValue("glob"),textValue(target)]))
+                let grants = ArrayList<AgentValue>()
+                for (grantName in ["read", "grep", "glob", target]) {
+                    grants.add(objectValue([ValueField("kind", textValue("tool")), ValueField("name", textValue(grantName)),
+                        ValueField("effect", textValue("read_only")), ValueField("services", listValue([textValue("process.readview")]))]))
+                }
+                changed.field("plugins").getOrThrow().items[0].put("tool_read_grants", listValue(grants.toArray()))
                 File.writeTo(path,stringifyUnifiedJson(changed).toArray())
                 let thread="readonly-qname-misconfigured-"+target
                 let caps=f.product.request("Read only.",sessionId:Some(SessionId(thread)),readOnly:true).capabilities
