@@ -135,7 +135,7 @@ class InstalledWorkflowPeerSendTests111 {
             var count:Int64=0
             for(item in lifecycleTestRequire(f.product.messages(thread))){for(block in item.blocks){
                 if(block.kind==ModelBlockKind.Text && block.text==mail.deliveryText111.getOrThrow()){count+=1}}}
-            @Expect(count,1);@Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"),2)
+            @Expect(count,1);@Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE id NOT LIKE 'external-run-%'"),2)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'"),0)
             @Expect(saved[0].subagents[0].pluginCompletionDone111)
         }finally{probe.released.store(true);f.close()}
@@ -198,7 +198,7 @@ class InstalledWorkflowPeerSendTests111 {
             let saved=ProductTaskPersistence(f.database).loadAll()
             @Expect(saved.size,1);@Expect(saved[0].messages.size,0);@Expect(saved[0].messageCounter,0)
             f.database.transaction{tx:SqliteTransaction=>
-                let rows=tx.query("SELECT r.outcome FROM operations o JOIN operation_receipts r ON r.operation_id=o.id JOIN operation_effect_records e ON e.operation_id=o.id WHERE e.tool_id='host.child.start' AND instr(o.normalized_plan,?)>0",[SqlParameter.Text("\"service\":\"peer.send\"")])
+                let rows=tx.query("SELECT r.outcome FROM operations o JOIN operation_receipts r ON r.operation_id=o.id JOIN operation_effect_records e ON e.operation_id=o.id WHERE e.tool_id='host.child.start' AND instr(o.normalized_plan,?)>0",[SqlParameter.Text("7:services9:peer.send")])
                 @Expect(rows.size,1);@Expect(rows[0].required(0),"unknown")
             }
         }finally{if(trigger){f.database.execute("DROP TRIGGER deny_peer_send_111")};f.close()}

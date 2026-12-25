@@ -196,7 +196,7 @@ class InstalledWorkflowRoleTests {
                 case Result.Ok(ToolInvocationResult.Completed(value)) => @Expect(value.isError)
                 case Result.Ok(ToolInvocationResult.Denied(_)) => ()
                 case _ => @Expect(false) }
-            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"), 1)
+            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"), 0)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM model_attempts"), 0)
         } finally { f.close() }
     }

@@ -53,32 +53,37 @@ private func primitiveCapabilityPlan111(database:SqliteDatabase,tool:String,expe
 class InstalledPrimitiveInvocationCapabilityTests111 {
     @TestCase
     func sixActualRolesUseInstalledReadonlyPeerToolWithoutAcquiringExtensionOrDelegate():Unit {
-        for(name in ["task","scout","designer","reviewer","librarian","sonic"]){
-            let f=WorkflowChildFixture111();let token=CancellationSource()
-            try {
-                primitiveCapabilityMount111(f,primitiveCapabilitySelection111(f,textValue("workspace.read")))
-                let role=lifecycleTestRequire(queryProductWorkflowRole(f.product,name,SessionId("role-"+name),token.token,"actual-role-"+name))
-                @Expect(role.ceiling.allows(CapabilityKind.WorkspaceRead))
-                @Expect(role.ceiling.allows(CapabilityKind.ExtensionInvoke),name=="task")
-                @Expect(role.ceiling.allows(CapabilityKind.Delegate),name=="task")
-                @Expect(role.pin.validateCurrent().isOk())
-                f.product.fixtureProbe.getOrThrow().enqueueToolCallReply("role-peer-call","plugin."+f.namespace+".hub",
-                    objectValue([ValueField("op",textValue("list"))]))
-                let call=ToolCall("role-parent","plugin."+f.namespace+".task",objectValue([
-                    ValueField("agent",textValue(name)),ValueField("task",textValue("List the current peers, then finish."))]))
-                let result=hostServiceEntryCompleted(f.product.vnext.executeCanonicalTool(SessionId("role-"+name),f.capabilities(),call,budget:f.budget()))
-                try{@Expect(!result.isError);expectCanonicalReturnedReceipt(f.database,result)}finally{result.releasePayload()}
-                @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"),2)
-                @Expect(f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions"),2)
-                primitiveCapabilityPlan111(f.database,"plugin."+f.namespace+".hub","workspace.read")
-                let reduced=ArrayList<Capability>()
-                for(cap in role.ceiling.values where cap.kind!=CapabilityKind.WorkspaceRead){reduced.add(cap)}
-                let before=f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions")
-                primitiveCapabilityRefused111(f.product.vnext.executeCanonicalTool(SessionId("role-denied-"+name),
-                    CapabilitySet(values:reduced.toArray()),primitiveCapabilityList111(f,"role-denied"),budget:f.budget()))
-                @Expect(f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions"),before)
-            }finally{token.close();f.close()}
-        }
+        let f=WorkflowChildFixture111()
+        try {
+            primitiveCapabilityMount111(f,primitiveCapabilitySelection111(f,textValue("workspace.read")))
+            for(name in ["task","scout","designer","reviewer","librarian","sonic"]){
+                let token=CancellationSource()
+                try {
+                    let beforeRuns=f.database.scalarInt("SELECT COUNT(*) FROM runs")
+                    let beforeAdmissions=f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions")
+                    let role=lifecycleTestRequire(queryProductWorkflowRole(f.product,name,SessionId("role-"+name),token.token,"actual-role-"+name))
+                    @Expect(role.ceiling.allows(CapabilityKind.WorkspaceRead))
+                    @Expect(role.ceiling.allows(CapabilityKind.ExtensionInvoke),name=="task")
+                    @Expect(role.ceiling.allows(CapabilityKind.Delegate),name=="task")
+                    @Expect(role.pin.validateCurrent().isOk())
+                    f.product.fixtureProbe.getOrThrow().enqueueToolCallReply("role-peer-call-"+name,"plugin."+f.namespace+".hub",
+                        objectValue([ValueField("op",textValue("list"))]))
+                    let call=ToolCall("role-parent-"+name,"plugin."+f.namespace+".task",objectValue([
+                        ValueField("agent",textValue(name)),ValueField("task",textValue("List the current peers, then finish."))]))
+                    let result=hostServiceEntryCompleted(f.product.vnext.executeCanonicalTool(SessionId("role-"+name),f.capabilities(),call,budget:f.budget()))
+                    try{@Expect(!result.isError);expectCanonicalReturnedReceipt(f.database,result)}finally{result.releasePayload()}
+                    @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"),beforeRuns+2)
+                    @Expect(f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions"),beforeAdmissions+2)
+                    primitiveCapabilityPlan111(f.database,"plugin."+f.namespace+".hub","workspace.read")
+                    let reduced=ArrayList<Capability>()
+                    for(cap in role.ceiling.values where cap.kind!=CapabilityKind.WorkspaceRead){reduced.add(cap)}
+                    let before=f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions")
+                    primitiveCapabilityRefused111(f.product.vnext.executeCanonicalTool(SessionId("role-denied-"+name),
+                        CapabilitySet(values:reduced.toArray()),primitiveCapabilityList111(f,"role-denied-"+name),budget:f.budget()))
+                    @Expect(f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions"),before)
+                }finally{token.close()}
+            }
+        }finally{f.close()}
     }
     @TestCase
     func readonlyWriteAndAlwaysAskKeepOriginalNoPromptAndOneCapabilityInBothPlans():Unit {

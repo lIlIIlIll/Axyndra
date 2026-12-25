@@ -1963,8 +1963,7 @@ public open class HostJavaScriptPluginHost {
                 if (identity.kind != "tool" || observer.isNone() || documentToolPayload || toolPayloadLimits.isSome() ||
                     config.isNone() || config.getOrThrow().digest != httpIntentText(binding, "configuration_digest") ||
                     config.getOrThrow().packageDigest != generation.descriptor.contentDigest ||
-                    (!config.getOrThrow().permitsService(tool, "process.observe") &&
-                     !config.getOrThrow().permitsService(tool, "peer.send"))) {
+                    !permitsObservationPayload197(config.getOrThrow(), tool)) {
                     return hostPluginResourceError("plugin.tool_payload_selection_invalid", "process observation binding changed")
                 }
                 config
@@ -3478,6 +3477,10 @@ private func workflowProcessPlan180(namespace: String, tool: String, plan: Norma
     if (!isWorkflowProcessTool180(namespace, tool) || !isFrozenPluginChildParent111(plan)) { return false }
     let service = pluginPrimitivePlanService111(plan)
     service == "process.service" || service == "process.observe"
+}
+
+private func permitsObservationPayload197(config: HostPrimitiveConfiguration111, tool: String): Bool {
+    config.permitsService(tool, "process.observe") || config.permitsService(tool, "peer.send")
 }
 
 private func processObservationBinding(plan: NormalizedOperationPlan): ?AgentValue {
