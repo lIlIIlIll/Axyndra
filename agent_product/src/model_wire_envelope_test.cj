@@ -19,6 +19,7 @@ class ModelWireEnvelopeTests {
             registryCapacityRequireMounted(fixture.product, 17)
             let session = fixture.product.applicationSession(sessionId: Some(SessionId("model-envelope-parity")))
             session.setThinking(ThinkingLevel.Off)
+            session.setAutoCompaction(false)
             let outcome = session.submit("Return the bounded capacity fixture response.")
             match (outcome) { case Result.Err(error) => println("MODEL_ENVELOPE_DIAGNOSTIC error=" + error.describe()); case Result.Ok(_) => () }
             println("MODEL_ENVELOPE_DIAGNOSTIC requests=" + fixture.observed().size.toString() +

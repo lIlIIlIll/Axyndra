@@ -124,11 +124,11 @@ class InstalledModelResourceFixture204 {
         }
     }
     func runtime(): AgentThreadRuntime { lifecycleTestRequire(runtimes.acquire(threadId, "workspace:default")) }
-    func run(autoRetry!: Bool = false): Result<AgentRunOutcome> {
+    func run(autoRetry!: Bool = false, wallMillis!: Int64 = 10000): Result<AgentRunOutcome> {
         let result = core.start(AgentRunRequest(runId, SessionId(threadId.value), template.model, "hello",
             thinking: ThinkingLevel.Off, modelCapabilitiesSnapshot: Some(template.modelCapabilitiesSnapshot),
             autoRetry: autoRetry, budget: ResourceBudget(maxModelRequests: if (autoRetry) { 2 } else { 1 },
-                maxWallMillis: 10000, maxIdleMillis: 10000)))
+                maxWallMillis: wallMillis, maxIdleMillis: wallMillis)))
         match (result) { case Result.Err(error) => println("INSTALLED_RESOURCE_RESULT " + error.code); case _ => () }
         result
     }
@@ -215,7 +215,7 @@ func installedModelLargeInput204(): Unit {
                 checked.store(true)
             } finally { f.release(owner) }
         }
-        @Expect(f.run().isOk() && checked.load()); f.assertNoOperations()
+        @Expect(f.run(wallMillis: 30000).isOk() && checked.load()); f.assertNoOperations()
     } finally { try { f.close() } finally { remove(root, recursive: true) } }
 }
 

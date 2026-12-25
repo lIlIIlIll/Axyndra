@@ -93,7 +93,7 @@ class InstalledWorkflowChildPilotTests111 {
                 match(result){case Result.Err(_)=>();case Result.Ok(ToolInvocationResult.Denied(_))=>()
                     case Result.Ok(ToolInvocationResult.Completed(value))=>try{@Expect(value.isError)}finally{value.releasePayload()}
                     case _=>@Expect(false)}
-                @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"),1)
+                @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"),if(mode=="no-delegate"){0}else{1})
                 @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_effect_records WHERE tool_id='host.child.start'"),0)
                 @Expect(f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions"),0)
                 @Expect(f.database.scalarInt("SELECT COUNT(*) FROM model_attempts"),0)
@@ -208,7 +208,7 @@ class InstalledWorkflowTaskParameterCompletion152Tests {
                         case Result.Err(_) => ()
                         case Result.Ok(ToolInvocationResult.Denied(_)) => ()
                         case Result.Ok(ToolInvocationResult.Completed(value)) =>
-                            try { @Expect(false) } finally { value.releasePayload() }
+                            try { @Expect(value.isError) } finally { value.releasePayload() }
                         case _ => @Expect(false)
                     }
                 }

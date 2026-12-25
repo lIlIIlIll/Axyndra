@@ -9,6 +9,7 @@ import agent_runtime.*
 import agent_store.*
 import persistence_runtime.*
 import tool_runtime.*
+import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -261,8 +262,11 @@ class OwnedCheckpointConsumer11318Tests {
                 @Expect(!caller.isAcknowledged())
                 // Keep the original 64+32+32 MiB payload reservations. One
                 // additional product floor stays held across the caller ACK.
-                let extraFloor = reserveNativeDocumentPayload(1)
+                let extraFloors = ArrayList<LogicalJsonOwnerReservation>()
                 try {
+                    let capacity = nativeControlMetadataCapacityReader173c()
+                    let neededFloors = max(1, (capacity - 150994944) / 16777216 + 1)
+                    for (_ in 0..neededFloors) { extraFloors.add(reserveNativeDocumentPayload(1)) }
                     let first = reserveNativeDocumentPayload(8388608)
                     try {
                         let second = reserveNativeDocumentPayload(4194304)
@@ -275,7 +279,7 @@ class OwnedCheckpointConsumer11318Tests {
                             let restored = reserveNativeDocumentPayload(4194304); restored.close()
                         } finally { second.close() }
                     } finally { first.close() }
-                } finally { extraFloor.close() }
+                } finally { for (floor in extraFloors) { floor.close() } }
                 f.expectCanonical()
             } finally { let _ = caller.acknowledgeAfterConsumption() }
         } finally { f.close() }
@@ -410,8 +414,11 @@ class OwnedCheckpointConsumer11318Tests {
                 @Expect(caller.withError({ error, fund => fund(65536).value().getOrThrow()
                     expectCheckpointConsumerError11318(error, f.observer.kind, f.observer.lastReceipt)
                     Result<Unit>.Ok(()) }).isOk())
-                let extraFloor = reserveNativeDocumentPayload(1)
+                let extraFloors = ArrayList<LogicalJsonOwnerReservation>()
                 try {
+                    let capacity = nativeControlMetadataCapacityReader173c()
+                    let neededFloors = max(1, (capacity - 150994944) / 16777216 + 1)
+                    for (_ in 0..neededFloors) { extraFloors.add(reserveNativeDocumentPayload(1)) }
                     let first = reserveNativeDocumentPayload(8388608)
                     try {
                         let second = reserveNativeDocumentPayload(4194304)
@@ -424,7 +431,7 @@ class OwnedCheckpointConsumer11318Tests {
                             let restored = reserveNativeDocumentPayload(4194304); restored.close()
                         } finally { second.close() }
                     } finally { first.close() }
-                } finally { extraFloor.close() }
+                } finally { for (floor in extraFloors) { floor.close() } }
                 f.expectCanonical()
             } finally { let _ = caller.acknowledgeAfterConsumption() }
         } finally { f.close() }

@@ -4,6 +4,7 @@ import agent_domain.*
 import agent_store.*
 import agent_extension_runtime.{reserveNativeDocumentPayload}
 import tool_runtime.*
+import std.collection.*
 import std.fs.*
 import std.sync.*
 import std.time.*
@@ -15,11 +16,17 @@ import yjson_support.*
 // This observes the existing aggregate through its actual allocation API.
 // A failed probe closes its own attempted reservation and releases no other owner.
 private func inputAttachmentSixtyFourMiBAvailable(): Bool {
+    let held = ArrayList<LogicalJsonOwnerReservation>()
     try {
-        let reservation = reserveNativeDocumentPayload(8388608)
-        reservation.close()
+        held.add(reserveNativeDocumentPayload(8388608))
+        let extraFloors = max(0, (nativeControlMetadataCapacityReader173c() - 150994944) / 16777216)
+        for (_ in 0..extraFloors) { held.add(reserveNativeDocumentPayload(1)) }
         true
-    } catch (_: LogicalJsonPayloadError) { false }
+    } catch (_: LogicalJsonPayloadError) {
+        false
+    } finally {
+        for (reservation in held) { reservation.close() }
+    }
 }
 
 private class InputAttachmentPartialFileProbe {

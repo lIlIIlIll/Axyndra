@@ -87,6 +87,7 @@ class ModelProviderPayloadTests {
         try {
             let session = fixture.product.applicationSession(sessionId: Some(SessionId("large-model-payload")))
             session.setThinking(ThinkingLevel.Off)
+            session.setAutoCompaction(false)
             let prompt = String.fromUtf8(Array<Byte>(300000, repeat: b'x')) + " 雪";
             lifecycleTestRequire(session.submit(prompt))
             @Expect(fixture.observed().size, 1)
