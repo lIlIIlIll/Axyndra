@@ -2426,6 +2426,10 @@ public class ProductTaskRuntime {
                 return Result.Err(error)
             case Result.Ok(_) => ()
         }
+        if (context.budget.maxChildren <= 0) {
+            return Result.Err(AgentError(AgentErrorKind.BudgetExceeded, "child.max_children_exceeded",
+                "parent budget does not allow child runs"))
+        }
         let state = match (createPluginChild111(runtime, context, data, child, depth, admission, frame)) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(item) => item }
         frame.stateId = state.id

@@ -257,13 +257,24 @@ public class HostTrustedControlToolExecutor {
         // The parent call is already attested, so these two failures must still
         // record its terminal ToolResult; a bare Err here would leave the call
         // pending and block every Turn settlement path.
-        match (pipeline.prepareDirectPreparedData204(context, prepared, directRoot, operations)) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return settleUnpreparedDirectParent(operations, runtime, context, directRoot, call, error)
-        }
-        prepared = match (pipeline.bindDirectRoot(context, prepared, directRoot)) {
-            case Result.Err(error) => return settleUnpreparedDirectParent(operations, runtime, context, directRoot, call, error)
-            case Result.Ok(value) => value
+        if (isManagedChannelOwnedParentPlan(prepared.operationPlan)) {
+            prepared = match (pipeline.bindDirectRoot(context, prepared, directRoot)) {
+                case Result.Err(error) => return settleUnpreparedDirectParent(operations, runtime, context, directRoot, call, error)
+                case Result.Ok(value) => value
+            }
+            match (pipeline.persistOwnedPrepared(context, prepared)) {
+                case Result.Ok(_) => ()
+                case Result.Err(error) => return settleUnpreparedDirectParent(operations, runtime, context, directRoot, call, error)
+            }
+        } else {
+            match (pipeline.prepareDirectPreparedData204(context, prepared, directRoot, operations)) {
+                case Result.Ok(_) => ()
+                case Result.Err(error) => return settleUnpreparedDirectParent(operations, runtime, context, directRoot, call, error)
+            }
+            prepared = match (pipeline.bindDirectRoot(context, prepared, directRoot)) {
+                case Result.Err(error) => return settleUnpreparedDirectParent(operations, runtime, context, directRoot, call, error)
+                case Result.Ok(value) => value
+            }
         }
         match (effectivePreparationOwner) {
             case Some(owner) => HostDirectPreparationFlow(pipeline, operations, runtime, this,
@@ -295,11 +306,17 @@ public class HostTrustedControlToolExecutor {
     private func resolvePreparedRuntimeRaw204(context: ToolInvocationContext,
         prepared: PreparedToolInvocation, resultItem: ItemId, callId: CanonicalToolCallId,
         stage: OperationAttemptStage, execution: Result<ToolInvocationResult>,
-        receiptId: String, observedAtMillis: Int64): Result<Unit> {
+        receiptId: String, observedAtMillis: Int64,
+        knownParentSource!: ?OperationRootSource = None): Result<Unit> {
         // The compatibility getter records the actual original Raw escape.
+        let knownGuard: ?() -> Result<Unit> = match (knownParentSource) {
+            case Some(_) => Some({ => context.cancellation.check() })
+            case None => None
+        }
         match (runtime.resolveOperation(resultItem, prepared.operationId, callId,
             prepared.operationPlan, stage, execution, receiptId, observedAtMillis,
-            expectedRunId: Some(context.runId), expectedEpoch: Some(context.epoch))) {
+            expectedRunId: Some(context.runId), expectedEpoch: Some(context.epoch),
+            knownParentSource: knownParentSource, knownParentGuard: knownGuard)) {
             case Result.Ok(_) => Result.Ok(()); case Result.Err(error) => Result.Err(error) }
     }
 
@@ -319,6 +336,10 @@ public class HostTrustedControlToolExecutor {
             expectedRunId: Some(context.runId), expectedEpoch: Some(context.epoch)) })
         context.setDerivedToolFrameHandler({ parent, child, name, entering => schedule.frame(parent, child, name, entering) })
         context.setNestedToolScheduler({ parent, action => schedule.child(parent, action) })
+        if (preparationError.isNone() && isManagedChannelOwnedParentPlan(prepared.operationPlan)) {
+            return executeDirectManagedChannelOwned(context, prepared, directRoot, approvalDecision,
+                schedule, handedOff, enteredExecution)
+        }
         let execution: Result<ToolInvocationResult> = if (preparationError.isSome()) {
             Result.Err(preparationError.getOrThrow())
         } else if (hostServiceAdmission.isSome() && prepared.authorization != PreparedAuthorization.ApprovalRequired && match (approvalDecision) {
@@ -438,5 +459,121 @@ public class HostTrustedControlToolExecutor {
         }
         } finally { if (!resultTransferred) { releaseToolInvocationPayload(execution) } }
         } finally { match (projection) { case Some(value) => value.close(); case None => () } }
+    }
+
+    private func executeDirectManagedChannelOwned(context: ToolInvocationContext, prepared: PreparedToolInvocation,
+        _: DirectToolCallRef, approvalDecision: ?ApprovalDecision,
+        schedule: HostDirectToolSchedule, handedOff: AtomicBool, enteredExecution: AtomicBool): Result<ToolInvocationResult> {
+        let call = prepared.call
+        let receiptId = "receipt-" + prepared.operationId.value
+        let resultItem = ItemId("result-" + prepared.operationId.value)
+            let progress: Result<OwnedToolPipelineProgress> = match (schedule.begin()) {
+                case Result.Err(error) => Result.Err(error)
+                case Result.Ok(_) => try {
+                    match (prepared.authorization) {
+                        case PreparedAuthorization.ApprovalRequired => match (approvalDecision) {
+                            case Some(decision) => pipeline.decideOwnedPrepared(context, prepared, decision,
+                                decisionSource: ApprovalDecisionSource.User,
+                                afterHandoff: { _ => handedOff.store(true); Result.Ok(()) },
+                                afterExecutionAdmission: { => enteredExecution.store(true) })
+                            case None => Result.Err(AgentError(AgentErrorKind.Conflict,
+                                "plugin.acquisition_approval_missing",
+                                "prepared plugin acquisition reached execution without user approval"))
+                        }
+                        case _ => pipeline.executeOwnedPrepared(context, prepared,
+                            afterHandoff: { _ => handedOff.store(true); Result.Ok(()) },
+                            afterExecutionAdmission: { => enteredExecution.store(true) })
+                    }
+                } finally { schedule.finish() }
+            }
+            let stage = if (enteredExecution.load() || handedOff.load()) { OperationAttemptStage.Executing } else { OperationAttemptStage.Prepared }
+            match (progress) {
+                case Result.Err(error) =>
+                    let _ = resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
+                        stage, Result.Err(error), receiptId, agentUtcMillis())
+                    Result.Err(error)
+                case Result.Ok(OwnedToolPipelineProgress.Waiting(publication)) =>
+                    Result.Ok(ToolInvocationResult.NeedsApproval(publication.continuation.approval))
+                case Result.Ok(OwnedToolPipelineProgress.Completed(outcome)) =>
+                    let canonicalOutcome: Result<ToolInvocationResult> = match (outcome) {
+                        case Result.Ok(ToolInvocationResult.Completed(value)) =>
+                            Result.Ok(ToolInvocationResult.Completed(ToolResult(value.callId, value.output,
+                                isError: value.isError, receiptId: receiptId, payloadLease: value.payloadLease)))
+                        case _ => outcome
+                    }
+                    let known: ?OperationRootSource = match (canonicalOutcome) {
+                        case Result.Ok(ToolInvocationResult.Completed(_)) => prepared.source.operationRoot
+                        case _ => None
+                    }
+                    match (resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
+                        stage, canonicalOutcome, receiptId, agentUtcMillis(), knownParentSource: known)) {
+                        case Result.Ok(_) => canonicalOutcome
+                        case Result.Err(error) =>
+                            releaseToolInvocationPayload(canonicalOutcome)
+                            Result.Err(error)
+                    }
+                case Result.Ok(OwnedToolPipelineProgress.CompletedWithDebt(outcome, debt)) =>
+                    let canonicalOutcome: Result<ToolInvocationResult> = match (outcome) {
+                        case Result.Ok(ToolInvocationResult.Completed(value)) =>
+                            Result.Ok(ToolInvocationResult.Completed(ToolResult(value.callId, value.output,
+                                isError: value.isError, receiptId: receiptId, payloadLease: value.payloadLease)))
+                        case _ => outcome
+                    }
+                    let known: ?OperationRootSource = match (canonicalOutcome) {
+                        case Result.Ok(ToolInvocationResult.Completed(_)) => prepared.source.operationRoot
+                        case _ => None
+                    }
+                    let _ = resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
+                        stage, canonicalOutcome, receiptId, agentUtcMillis(), knownParentSource: known)
+                    releaseToolInvocationPayload(canonicalOutcome)
+                    Result.Err(debt)
+                case Result.Ok(OwnedToolPipelineProgress.Retained(output)) =>
+                    match (output.prepareCanonicalBacking()) {
+                        case Result.Err(error) => return Result.Err(error)
+                        case Result.Ok(_) => ()
+                    }
+                    let copied = ArrayList<ToolResult>()
+                    let resolved = output.withOutput({ actual =>
+                        let withReceipt = ToolResult(actual.callId, actual.output, isError: actual.isError,
+                            receiptId: receiptId, payloadLease: actual.payloadLease)
+                        let r = resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
+                            stage, Result.Ok(ToolInvocationResult.Completed(withReceipt)), receiptId, agentUtcMillis(),
+                            knownParentSource: prepared.source.operationRoot)
+                        if (r.isOk()) {
+                            let cloned = parseUnifiedJson(stringifyUnifiedJson(actual.output), maxBytes: 8388608)
+                            copied.add(ToolResult(actual.callId, cloned, isError: actual.isError, receiptId: receiptId))
+                        }
+                        r
+                    })
+                    match (resolved) {
+                        case Result.Err(error) =>
+                            let _ = output.closeAfterConsumption()
+                            return Result.Err(error)
+                        case Result.Ok(_) => ()
+                    }
+                    match (output.closeAfterConsumption()) {
+                        case Result.Err(error) => Result.Err(error)
+                        case Result.Ok(_) => Result.Ok(ToolInvocationResult.Completed(copied[0]))
+                    }
+                case Result.Ok(OwnedToolPipelineProgress.RetainedWithDebt(output, debt)) =>
+                    match (output.prepareCanonicalBacking()) {
+                        case Result.Err(error) => return Result.Err(error)
+                        case Result.Ok(_) => ()
+                    }
+                    let _ = output.withOutput({ actual =>
+                        let withReceipt = ToolResult(actual.callId, actual.output, isError: actual.isError,
+                            receiptId: receiptId, payloadLease: actual.payloadLease)
+                        resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
+                            stage, Result.Ok(ToolInvocationResult.Completed(withReceipt)), receiptId, agentUtcMillis(),
+                            knownParentSource: prepared.source.operationRoot)
+                    })
+                    let _ = output.closeAfterConsumption()
+                    Result.Err(debt)
+                case Result.Ok(OwnedToolPipelineProgress.FailedRetained(failed, error)) =>
+                    let _ = failed.closeAfterFailure()
+                    let _ = resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
+                        stage, Result.Err(error), receiptId, agentUtcMillis())
+                    Result.Err(error)
+            }
     }
 }

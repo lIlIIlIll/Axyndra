@@ -1820,7 +1820,16 @@ public class AgentCore <: AgentRunner {
             })
             match (validation) {
                 case Result.Ok(_) => ()
-                case Result.Err(error) => return Result.Err(error)
+                case Result.Err(error) =>
+                    let staleOwned = (preflightControl.pendingOwnedExecutionFor(durableApproval.operationId).isSome() ||
+                        preflightControl.pendingOwnedParentFor(durableApproval.operationId).isSome()) &&
+                        ["tool.live_prepared_descriptor_changed", "tool.live_prepared_registration_missing",
+                         "tool.live_prepared_capability_revoked", "tool.live_owned_registration_revoked",
+                         "managed_channel.parent_executor_missing", "managed_channel.child_executor_missing"].contains(error.code)
+                    if (staleOwned) {
+                        let _ = settleStaleOwnedApproval(durableRequest, preflightControl, previous, durableApproval, error, sink)
+                    }
+                    return Result.Err(error)
             }
         }
         let decisionReceipt = ApprovalDecisionReceipt(
@@ -4384,7 +4393,12 @@ public class AgentCore <: AgentRunner {
         let progress=slot.progress
         let loopState=CoreToolLoopState()
         match (progress) {
-            case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
+            case Result.Err(error) =>
+                if (!pending.publication.isPreparedPhase()) { let _ = pending.publication.continuation.close() }
+                let _ = commitOwnedParentOutcome(context, control, pending.work, Result<ToolInvocationResult>.Err(error),
+                    OperationAttemptStage.Executing, sink, loopState)
+                control.releasePendingOwnedExecution(pending)
+                return fail(request,context,control,error,sink,counter:Some(counter))
             case Result.Ok(OwnedToolPipelineProgress.Waiting(publication)) =>
                 match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink,counter:Some(counter));case None=>()}
                 let next=CorePendingOwnedExecution(CorePreparedTool(pending.work.index,pending.work.committed,
@@ -4483,7 +4497,11 @@ public class AgentCore <: AgentRunner {
         let progress=slot.progress
         let loopState=CoreToolLoopState()
         match (progress) {
-            case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
+            case Result.Err(error) =>
+                let _ = commitOwnedParentOutcome(context, control, pending.work, Result<ToolInvocationResult>.Err(error),
+                    if (handoff.started) { OperationAttemptStage.Executing } else { OperationAttemptStage.Prepared }, sink, loopState)
+                control.releasePendingOwnedParent(pending)
+                return fail(request,context,control,error,sink,counter:Some(counter))
             case Result.Ok(OwnedToolPipelineProgress.Waiting(publication)) =>
                 match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink,counter:Some(counter));case None=>()}
                 if (!handoff.started) { return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink,counter:Some(counter)) }
@@ -4506,6 +4524,9 @@ public class AgentCore <: AgentRunner {
                 }
                 let closed=result.closeAfterFailure()
                 match(closed){case Result.Ok(_)=>control.releaseFailureCleanupDebt(debt);case Result.Err(_)=>()}
+                let _ = commitOwnedParentOutcome(context, control, pending.work, Result<ToolInvocationResult>.Err(error),
+                    if (handoff.started) { OperationAttemptStage.Executing } else { OperationAttemptStage.Prepared }, sink, loopState)
+                control.releasePendingOwnedParent(pending)
                 return fail(request,context,control,coreOwnedMergeSettlementError(error,match(closed){
                     case Result.Err(failure)=>Some(failure);case Result.Ok(_)=>slot.settlementError}),sink,counter:Some(counter))
             case Result.Ok(OwnedToolPipelineProgress.Retained(result)) =>
@@ -8086,6 +8107,67 @@ public class AgentCore <: AgentRunner {
         }
     }
 
+    private func settleStaleOwnedApproval(
+        request: AgentRunRequest,
+        control: CoreRunControl,
+        previous: RunSnapshot,
+        approval: ApprovalRequest,
+        error: AgentError,
+        sink: AgentEventSink
+    ): Result<Unit> {
+        let _ = control.resumeAfterApproval()
+        let staleContext = ToolInvocationContext(
+            request.runId, request.sessionId, CapabilitySet(),
+            sequence: previous.sequence, epoch: coreOwnedControlMetadata(control.runtime).activeEpoch,
+            cancellation: control.source.token, budget: control.ledger)
+        let loopState = CoreToolLoopState()
+        match (control.pendingOwnedExecutionFor(approval.operationId)) {
+            case Some(pending) =>
+                let _ = pending.claim()
+                if (!pending.publication.isPreparedPhase()) {
+                    let cont = pending.publication.continuation
+                    let parent = cont.parent
+                    let child = cont.child
+                    match (parent.source.operationRoot) {
+                        case Some(root) =>
+                            if (isManagedChannelOwnedParentPlan(parent.operationPlan)) {
+                                let _ = operationRuntime.recordManagedChannelOwnedChildApprovalWithRejectionError(
+                                    root, parent.operationId, child.operationId,
+                                    staleContext.runId, ThreadId(staleContext.sessionId.value), staleContext.epoch,
+                                    parent.operationPlan, child.operationPlan, child.source.requestKey, child.call.callId,
+                                    cont.approval, "stale-" + child.operationId.value,
+                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, "system", None,
+                                    { => Result<Unit>.Ok(()) }, Some(error))
+                            } else {
+                                let _ = operationRuntime.recordPluginLivePolicyChildApprovalWithRejectionError(
+                                    root, parent.operationId, child.operationId,
+                                    staleContext.runId, ThreadId(staleContext.sessionId.value), staleContext.epoch,
+                                    parent.operationPlan, child.operationPlan, child.source.requestKey, child.call.callId,
+                                    cont.approval, "stale-" + child.operationId.value,
+                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, "system", None,
+                                    { => Result<Unit>.Ok(()) }, Some(error))
+                            }
+                        case None => ()
+                    }
+                    let _ = cont.close()
+                }
+                let _ = commitOwnedParentOutcome(staleContext, control, pending.work,
+                    Result<ToolInvocationResult>.Err(error), OperationAttemptStage.Executing, sink, loopState)
+                control.releasePendingOwnedExecution(pending)
+            case None => ()
+        }
+        match (control.pendingOwnedParentFor(approval.operationId)) {
+            case Some(pending) =>
+                let _ = pending.claim()
+                let _ = commitOwnedParentOutcome(staleContext, control, pending.work,
+                    Result<ToolInvocationResult>.Err(error), OperationAttemptStage.Prepared, sink, loopState)
+                control.releasePendingOwnedParent(pending)
+            case None => ()
+        }
+        let _ = fail(request, staleContext, control, error, sink, counter: Some(coreOwnedCounter(previous)))
+        Result.Ok(())
+    }
+
     private func cancelPendingApproval(
         control: CoreRunControl,
         snapshot: RunSnapshot,
@@ -8101,6 +8183,64 @@ public class AgentCore <: AgentRunner {
         )) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
+        }
+        match (control.pendingOwnedExecutionFor(approval.operationId)) {
+            case Some(pending) =>
+                if (!pending.claim()) { return Result.Err(coreOwnedLiveBusy()) }
+                match (control.beginCancellationSettlement(cancelContext.epoch)) {
+                    case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+                let cancelErr = AgentError(AgentErrorKind.Cancelled, "operation.cancelled_before_execution",
+                    "pending Operation was cancelled before execution")
+                if (!pending.publication.isPreparedPhase()) {
+                    let cont = pending.publication.continuation
+                    let parent = cont.parent
+                    let child = cont.child
+                    match (parent.source.operationRoot) {
+                        case Some(root) =>
+                            if (isManagedChannelOwnedParentPlan(parent.operationPlan)) {
+                                let _ = operationRuntime.recordManagedChannelOwnedChildApprovalWithRejectionError(
+                                    root, parent.operationId, child.operationId,
+                                    cancelContext.runId, ThreadId(cancelContext.sessionId.value), cancelContext.epoch,
+                                    parent.operationPlan, child.operationPlan, child.source.requestKey, child.call.callId,
+                                    cont.approval, "cancel-" + child.operationId.value,
+                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, "cancel", None,
+                                    { => Result<Unit>.Ok(()) }, Some(cancelErr))
+                            } else {
+                                let _ = operationRuntime.recordPluginLivePolicyChildApprovalWithRejectionError(
+                                    root, parent.operationId, child.operationId,
+                                    cancelContext.runId, ThreadId(cancelContext.sessionId.value), cancelContext.epoch,
+                                    parent.operationPlan, child.operationPlan, child.source.requestKey, child.call.callId,
+                                    cont.approval, "cancel-" + child.operationId.value,
+                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, "cancel", None,
+                                    { => Result<Unit>.Ok(()) }, Some(cancelErr))
+                            }
+                        case None => ()
+                    }
+                    let _ = cont.close()
+                }
+                let cancelDeadline = MonoTime.now() + Duration.second * 2
+                while (tools.cancel(snapshot.runId, threadId: Some(ThreadId(snapshot.sessionId.value))).isError() && MonoTime.now() < cancelDeadline) {
+                    sleep(Duration.millisecond * 10)
+                }
+                control.releasePendingOwnedExecution(pending)
+                return match (commitCanonicalToolAttempt(control, CoreToolOutcome(
+                    0, pending.work.committed,
+                    Result.Ok(ToolInvocationResult.Denied(ToolDenial(
+                        pending.work.committed.block.callId, pending.work.committed.block.name, cancelErr))),
+                    operationId: Some(pending.work.prepared.operationId),
+                    operationPlan: Some(pending.work.operationPlan204()),
+                    attemptStage: OperationAttemptStage.Executing
+                ))) {
+                    case Result.Ok(_) => Result.Ok(())
+                    case Result.Err(error) => Result.Err(error)
+                }
+            case None => ()
+        }
+        match (control.pendingOwnedParentFor(approval.operationId)) {
+            case Some(pending) =>
+                let _ = pending.claim()
+                control.releasePendingOwnedParent(pending)
+            case None => ()
         }
         if (approval.toolName == HOST_CONTEXT_READ_TOOL) {
             let pending = match (control.pendingRead(approval.operationId)) {

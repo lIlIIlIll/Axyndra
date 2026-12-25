@@ -1024,8 +1024,9 @@ public class HostPluginManagedService {
             invocationOpening=true;endpoint.getOrThrow()
         }finally{lock.unlock()}
         let session=try{HostManagedChannelActualOwnedSession(this,host,actual.resource,selected,actual.port,revision,context,parent)}
-            catch(_:Exception){lock.lock();try{invocationOpening=false}finally{lock.unlock()}
-                return managedChannelDriverError<HostManagedChannelOwnedSession>("managed_channel.actual_invocation_capacity")}
+            catch(error:Exception){lock.lock();try{invocationOpening=false}finally{lock.unlock()}
+                return Result.Err(AgentError(AgentErrorKind.Conflict,"managed_channel.actual_invocation_capacity",
+                    "managed channel lacks its actual current prepared stage or physical owner (" + error.message + ")"))}
         lock.lock();let stopped=try{invocation=Some(session);invocationOpening=false;closing}finally{lock.unlock()}
         if(stopped){let _=session.close();return managedChannelDriverError("managed_channel.actual_invocation_revoked")}
         Result.Ok(session)

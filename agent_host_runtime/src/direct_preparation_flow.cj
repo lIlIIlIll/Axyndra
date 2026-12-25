@@ -106,8 +106,13 @@ class HostDirectPreparationFlow {
         // this flow settles it through rejectParent, which records a terminal
         // ToolResult; returning a bare Err here left the call pending forever,
         // so the Turn could not settle even as Failed (thread.incomplete_tool_round).
-        match (pipeline.prepareDirectPreparedData204(context, prepared, source, operations)) {
-            case Result.Err(error) => return rejectParent(error); case Result.Ok(_) => () }
+        if (isManagedChannelOwnedParentPlan(prepared.operationPlan)) {
+            match (pipeline.persistOwnedPrepared(context, prepared)) {
+                case Result.Err(error) => return rejectParent(error); case Result.Ok(_) => () }
+        } else {
+            match (pipeline.prepareDirectPreparedData204(context, prepared, source, operations)) {
+                case Result.Err(error) => return rejectParent(error); case Result.Ok(_) => () }
+        }
         executeStage(context, prepared, source, { value => value })
     }
     func finishPrepared(stageContext: ToolInvocationContext, prepared: PreparedToolInvocation,
@@ -182,8 +187,13 @@ class HostDirectPreparationFlow {
                     "command.preparation_failed", "continued Direct preparation was rejected")) }
             // Same settlement obligation as the single-read path above: the
             // parent call must receive a terminal ToolResult on this failure.
-            match (pipeline.prepareDirectPreparedData204(context, prepared, source, operations)) {
-                case Result.Err(error) => return rejectParent(error); case Result.Ok(_) => () }
+            if (isManagedChannelOwnedParentPlan(prepared.operationPlan)) {
+                match (pipeline.persistOwnedPrepared(context, prepared)) {
+                    case Result.Err(error) => return rejectParent(error); case Result.Ok(_) => () }
+            } else {
+                match (pipeline.prepareDirectPreparedData204(context, prepared, source, operations)) {
+                    case Result.Err(error) => return rejectParent(error); case Result.Ok(_) => () }
+            }
             executeStage(context, prepared, source, { value => value })
         } finally { match (result) { case Result.Ok(ToolInvocationResult.Completed(value)) => value.releasePayload(); case _ => () } }
     }
@@ -251,7 +261,11 @@ class HostDirectPreparationFlow {
                     // The bounded sequence path carries the same settlement
                     // obligation: the committed parent must get its terminal
                     // ToolResult, otherwise the Turn cannot settle at all.
-                    match(pipeline.prepareDirectPreparedData204(context,prepared,source,operations)){case Result.Err(error)=>return rejectParent(error);case Result.Ok(_)=>()}
+                    if (isManagedChannelOwnedParentPlan(prepared.operationPlan)) {
+                        match (pipeline.persistOwnedPrepared(context, prepared)) { case Result.Err(error) => return rejectParent(error); case Result.Ok(_) => () }
+                    } else {
+                        match(pipeline.prepareDirectPreparedData204(context,prepared,source,operations)){case Result.Err(error)=>return rejectParent(error);case Result.Ok(_)=>()}
+                    }
                     executeStage(context,prepared,source,{value=>value})
             }
         }finally{match(result){case Result.Ok(ToolInvocationResult.Completed(value))=>value.releasePayload();case _=>()}}

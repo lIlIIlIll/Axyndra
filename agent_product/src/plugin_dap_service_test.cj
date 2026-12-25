@@ -137,9 +137,13 @@ class DapProductFixture {
     }
     func close(): Unit {
         let deadline = MonoTime.now() + Duration.second * 10
-        while (!product.close().isOk()) {
-            if (MonoTime.now() >= deadline) { throw IllegalStateException("DAP native cleanup acknowledgment missing") }
-            sleep(Duration.millisecond * 10)
+        while (true) {
+            match (product.close()) {
+                case Result.Ok(_) => break
+                case Result.Err(error) =>
+                    if (MonoTime.now() >= deadline) { throw IllegalStateException("DAP native cleanup acknowledgment missing: " + error.describe()) }
+                    sleep(Duration.millisecond * 10)
+            }
         }
         record.close()
         database.close(); files.close()

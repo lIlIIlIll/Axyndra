@@ -107,10 +107,15 @@ class NativeReadonlyShellProductFixture {
     }
     func close():Unit {
         let deadline=MonoTime.now()+Duration.second*10
+        var lastError = ""
         var acknowledged=false
-        while(!acknowledged && MonoTime.now()<deadline){acknowledged=product.close().isOk()
-            if(!acknowledged){sleep(Duration.millisecond*10)}}
-        if(!acknowledged){throw IllegalStateException("actual readonly owner cleanup has not acknowledged")}
+        while(!acknowledged && MonoTime.now()<deadline){
+            match(product.close()){
+                case Result.Ok(_)=>acknowledged=true
+                case Result.Err(error)=>lastError=error.describe();sleep(Duration.millisecond*10)
+            }
+        }
+        if(!acknowledged){throw IllegalStateException("actual readonly owner cleanup has not acknowledged: " + lastError)}
         database.close();files.close()
     }
 }
