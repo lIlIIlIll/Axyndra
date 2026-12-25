@@ -79,7 +79,20 @@ class HostServiceEntryFixture {
 func hostServiceEntryCompleted(result: Result<ToolInvocationResult>): ToolResult {
     match (result) {
         case Result.Ok(ToolInvocationResult.Completed(value)) => value
-        case Result.Err(error) => throw IllegalStateException(error.code)
+        case Result.Err(error) =>
+            let detail = StringBuilder()
+            detail.append("hostServiceEntryCompleted Err code=")
+            detail.append(error.code)
+            detail.append(" msg=")
+            detail.append(error.message)
+            for (field in error.fields) {
+                detail.append(" ")
+                detail.append(field.name)
+                detail.append("=")
+                detail.append(field.value)
+            }
+            eprintln(detail.toString())
+            throw IllegalStateException(error.code)
         case _ => throw IllegalStateException("host service did not complete")
     }
 }

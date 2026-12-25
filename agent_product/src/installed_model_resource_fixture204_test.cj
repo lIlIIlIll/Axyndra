@@ -99,7 +99,9 @@ class InstalledModelResourceFixture204 {
             let seed = lifecycleTestRequire(opened.product.prepareRequest("capability snapshot only",
                 sessionId: Some(SessionId("installed-resource-policy-only")), thinking: ThinkingLevel.Off))
             let db = opened.database
-            let port = LocalProcessPort(LocalWorkspace(opened.root), sandboxEnabled: true); native = Some(port)
+            let port = lifecycleTestRequire(createProductProcessPort(LocalWorkspace(opened.root),
+                lifecycleTestRequire(resolveProductSandboxCaBundle("")), opened.root + "/settings"))
+            native = Some(port)
             let instrumented = InstalledResourceLauncher204(port)
             let registry = SqliteThreadRuntimeRegistry(db,
                 ContextProjector("installed-model-resource-contract", ConservativeThreadTokenEstimator()), { => agentUtcMillis() })
