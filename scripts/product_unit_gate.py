@@ -702,6 +702,7 @@ def main():
         parser.error('--ci-shard requires execution without package or prefix filters')
     args.output_dir.mkdir(parents=True, exist_ok=True)
     if args.prepare_plugin_fixtures_only:
+        os.environ.setdefault('cjHeapSize', '1024MB')
         fixture_result = {'schema_version': 1, 'mode': 'prepare-plugin-fixtures', 'status': 'FAIL', 'fixtures': {}}
         try:
             records = prepare_bundled_plugins(ROOT, args.output_dir, bundled_plugin_specs(ROOT), max_workers=args.fixture_workers)

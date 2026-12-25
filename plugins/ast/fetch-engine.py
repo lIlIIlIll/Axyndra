@@ -4,6 +4,8 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -16,8 +18,19 @@ def verified_download(url, path, expected, limit):
             raise ValueError(f'pinned cache exceeds its size limit: {path.name}')
         data = path.read_bytes()
     else:
-        with urllib.request.urlopen(url, timeout=60) as response:
-            data = response.read(limit + 1)
+        last_error = None
+        data = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(url, timeout=60) as response:
+                    data = response.read(limit + 1)
+                break
+            except (urllib.error.URLError, TimeoutError, OSError) as error:
+                last_error = error
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+        if data is None:
+            raise last_error
     if len(data) > limit or hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f'pinned download integrity check failed: {path.name}')
     if not path.exists():
