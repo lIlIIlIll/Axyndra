@@ -42,9 +42,8 @@ private func peerSendTaskPayload111(database:SqliteDatabase):String {
 
 @Test
 class InstalledWorkflowPeerSendTests111 {
-    @TestCase
-    func allSixActualRolesSendThroughInstalledCanonicalPeerAndPersistNativeDelivery():Unit {
-        for(name in ["task","scout","designer","reviewer","librarian","sonic"]){
+    private func runPeerSendRoles111(roles: Array<String>): Unit {
+        for(name in roles){
             let f=WorkflowChildFixture111(mode:if(name=="scout" || name=="reviewer" || name=="sonic"){ApprovalMode.AlwaysAsk}else{ApprovalMode.Write})
             let cancellation=CancellationSource();let owner=ProductDirectPreparationOwner({=>cancellation.token.check()})
             let thread=SessionId("native-peer-"+name)
@@ -91,6 +90,18 @@ class InstalledWorkflowPeerSendTests111 {
                 @Expect(f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions"),2)
             }finally{let _=cancellation.cancel();let _=owner.cancel();cancellation.close();f.close()}
         }
+    }
+    @TestCase
+    func allSixActualRolesSendThroughInstalledCanonicalPeerAndPersistNativeDelivery():Unit {
+        runPeerSendRoles111(["task","scout"])
+    }
+    @TestCase
+    func allSixActualRolesSendThroughInstalledCanonicalPeerAndPersistNativeDeliveryPart2():Unit {
+        runPeerSendRoles111(["designer","reviewer"])
+    }
+    @TestCase
+    func allSixActualRolesSendThroughInstalledCanonicalPeerAndPersistNativeDeliveryPart3():Unit {
+        runPeerSendRoles111(["librarian","sonic"])
     }
     @TestCase
     func actualCommittedCoreParentDrainsTheSameFrozenMailOnlyAfterItsToolResult():Unit {

@@ -452,6 +452,14 @@ class HostManagedProcessGrant <: HostLifecycleProcessLaunchGrant{
             match(held){case Some(owner)=>held=None;owner.close();case None=>()};true
         }finally{ownership.unlock()}
     }
+    func hasNamespaces(): Bool {
+        namespaceLock.lock(); try { namespaces.isSome() } finally { namespaceLock.unlock() }
+    }
+    func adoptNamespaces(value: process.ProcessSandboxNamespaces): Unit {
+        namespaceLock.lock(); try {
+            if (namespaces.isNone()) { namespaces = Some(value) }
+        } finally { namespaceLock.unlock() }
+    }
     func cleanupBorrowState():(Int64,Bool,Bool,Bool){
         ownership.lock();try{(active,held.isSome(),released,namespaces.isSome())}finally{ownership.unlock()}
     }

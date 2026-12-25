@@ -93,9 +93,8 @@ class PluginContinuationObservationTests {
         } finally { cancellation.close(); f.close() }
     }
 
-    @TestCase
-    func canonicalDirectAndCommittedProgressKeepTheActualUserBudgetAndTypedRunSource(): Unit {
-        for (mode in ["direct", "committed"]) {
+    private func runContinuationProgressMode(mode: String): Unit {
+        if (true) {
             let f = WorkflowCommandFixture(mode: ApprovalMode.Yolo)
             try {
                 @Expect(f.command("goal", "set Keep this exact user objective").isOk())
@@ -133,6 +132,16 @@ class PluginContinuationObservationTests {
                 }
             } finally { f.close() }
         }
+    }
+
+    @TestCase
+    func canonicalDirectAndCommittedProgressKeepTheActualUserBudgetAndTypedRunSource(): Unit {
+        runContinuationProgressMode("direct")
+    }
+
+    @TestCase
+    func canonicalDirectAndCommittedProgressKeepTheActualUserBudgetAndTypedRunSourceCommitted(): Unit {
+        runContinuationProgressMode("committed")
     }
 
     @TestCase

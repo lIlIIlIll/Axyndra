@@ -205,6 +205,12 @@ public class HostPluginLifecycleOwner {
                 case Result.Err(error) => lease.openFailed(); Result.Err(error)
                 case Result.Ok(channel) => match (lease.attach(channel)) {
                     case Result.Err(error) => Result.Err(error); case Result.Ok(_) =>
+                        if (actual.role == "adapter") {
+                            match (channel as HostManagedChannelNamespaceObservation) {
+                                case Some(obs) => let _ = obs.captureManagedNamespaces({ ns => actual.adoptNamespaces(ns) })
+                                case None => ()
+                            }
+                        }
                         match(cleanupObserver){case Some(observer)=>
                             try{actual.observeCleanupBorrow(observer,lease)}catch(_:Exception){lease.openFailed();return hostLifecycleLeaseError("managed_channel.cleanup_observer_failed")}
                             case None=>()}
@@ -889,6 +895,21 @@ public class HostPluginLifecycleLease {
         } finally { lock.unlock() }
         match (registration) { case Some(value) => value.dispose(); case None => () }
         if (!active) { let _ = revoke(); return hostLifecycleLeaseError("plugin.lifecycle_activation_stale") }
+        match (managedGrant) {
+            case Some(actual) =>
+                if (actual.role == "adapter" && !actual.hasNamespaces()) {
+                    match (selected as HostManagedChannelNamespaceObservation) {
+                        case Some(obs) =>
+                            let nsDeadline = MonoTime.now() + Duration.millisecond * 500
+                            while (!actual.hasNamespaces() && MonoTime.now() < nsDeadline) {
+                                if (obs.captureManagedNamespaces({ ns => actual.adoptNamespaces(ns) }).isOk()) { break }
+                                sleep(Duration.millisecond * 5)
+                            }
+                        case None => ()
+                    }
+                }
+            case None => ()
+        }
         verifyManagedResource(actualContext, parent, binding, port)
     }
     func attemptManagedForeignScope(action:()->Result<HostManagedProcessGrant>,peer:HostManagedProcessGrant):Result<Unit>{
@@ -948,15 +969,16 @@ public class HostPluginLifecycleLease {
     func withManagedPhysicalCustodyBorrow(body:()->Result<Unit>):Result<Unit>{
         lock.lock();let actual=try{
             if(managedGrant.isNone() || state!=HostLifecycleLeaseState.Active || channel.isNone() ||
-                (processes as HostLocalProcessPort).isNone()){
+                (processes as HostLifecycleProcessLauncher).isNone()){
                 return hostLifecycleLeaseError("managed_channel.physical_custody_unavailable")}
-            match(channel.getOrThrow() as HostNativeProcessChannel){
-                case Some(value)=>managedPhysicalCustodyObserved=true;value
-                case None=>return hostLifecycleLeaseError("managed_channel.physical_custody_unavailable")}
+            match(channel.getOrThrow()){
+                case value: HostNativeProcessChannel => managedPhysicalCustodyObserved=true; { => value.withManagedReadOnlyIoCustody(body) }
+                case value: HostProcessSecretChannel => managedPhysicalCustodyObserved=true; { => value.withManagedReadOnlyIoCustody(body) }
+                case _ => return hostLifecycleLeaseError("managed_channel.physical_custody_unavailable")}
         }finally{lock.unlock()}
         // The original dynamic grant remains borrowed by the opaque caller.
         // No lifecycle, Store or owner lock is held while borrowing native IO.
-        actual.withManagedReadOnlyIoCustody(body)
+        actual()
     }
     func managedCleanupPhysicalState():(Bool,Bool,Bool,Bool,Bool,Bool){
         lock.lock();try{

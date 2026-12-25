@@ -106,7 +106,7 @@ class HostDirectPreparationFlow {
         // this flow settles it through rejectParent, which records a terminal
         // ToolResult; returning a bare Err here left the call pending forever,
         // so the Turn could not settle even as Failed (thread.incomplete_tool_round).
-        if (isManagedChannelOwnedParentPlan(prepared.operationPlan)) {
+        if (prepared.isManagedChannelOwnedParent()) {
             match (pipeline.persistOwnedPrepared(context, prepared)) {
                 case Result.Err(error) => return rejectParent(error); case Result.Ok(_) => () }
         } else {
@@ -187,7 +187,7 @@ class HostDirectPreparationFlow {
                     "command.preparation_failed", "continued Direct preparation was rejected")) }
             // Same settlement obligation as the single-read path above: the
             // parent call must receive a terminal ToolResult on this failure.
-            if (isManagedChannelOwnedParentPlan(prepared.operationPlan)) {
+            if (prepared.isManagedChannelOwnedParent()) {
                 match (pipeline.persistOwnedPrepared(context, prepared)) {
                     case Result.Err(error) => return rejectParent(error); case Result.Ok(_) => () }
             } else {
@@ -261,7 +261,7 @@ class HostDirectPreparationFlow {
                     // The bounded sequence path carries the same settlement
                     // obligation: the committed parent must get its terminal
                     // ToolResult, otherwise the Turn cannot settle at all.
-                    if (isManagedChannelOwnedParentPlan(prepared.operationPlan)) {
+                    if (prepared.isManagedChannelOwnedParent()) {
                         match (pipeline.persistOwnedPrepared(context, prepared)) { case Result.Err(error) => return rejectParent(error); case Result.Ok(_) => () }
                     } else {
                         match(pipeline.prepareDirectPreparedData204(context,prepared,source,operations)){case Result.Err(error)=>return rejectParent(error);case Result.Ok(_)=>()}

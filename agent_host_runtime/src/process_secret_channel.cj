@@ -34,6 +34,11 @@ public class HostProcessSecretChannel <: ProcessChannel & HostManagedChannelPhys
         stdout = HostProcessFilteredStream(secrets, maximum)
         stderr = HostProcessFilteredStream(secrets, maximum)
     }
+    func withManagedReadOnlyIoCustody(body:()->Result<Unit>):Result<Unit>{
+        match(raw as HostNativeProcessChannel){
+            case Some(value)=>value.withManagedReadOnlyIoCustody(body)
+            case None=>hostProcessEnvironmentChannelError("managed_channel.physical_custody_unavailable")}
+    }
     public func observedManagedProcessId():Result<Int64>{
         if(closed.load() || failed.load()){return hostProcessEnvironmentChannelError("managed_channel.actual_process_unavailable")}
         match(raw as HostManagedChannelPhysicalProcessObservation){

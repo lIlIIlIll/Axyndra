@@ -8136,7 +8136,7 @@ public class AgentCore <: AgentRunner {
                                     staleContext.runId, ThreadId(staleContext.sessionId.value), staleContext.epoch,
                                     parent.operationPlan, child.operationPlan, child.source.requestKey, child.call.callId,
                                     cont.approval, "stale-" + child.operationId.value,
-                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, "system", None,
+                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, approvalDecisionSourceName(ApprovalDecisionSource.User), None,
                                     { => Result<Unit>.Ok(()) }, Some(error))
                             } else {
                                 let _ = operationRuntime.recordPluginLivePolicyChildApprovalWithRejectionError(
@@ -8144,7 +8144,7 @@ public class AgentCore <: AgentRunner {
                                     staleContext.runId, ThreadId(staleContext.sessionId.value), staleContext.epoch,
                                     parent.operationPlan, child.operationPlan, child.source.requestKey, child.call.callId,
                                     cont.approval, "stale-" + child.operationId.value,
-                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, "system", None,
+                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, approvalDecisionSourceName(ApprovalDecisionSource.User), None,
                                     { => Result<Unit>.Ok(()) }, Some(error))
                             }
                         case None => ()
@@ -8203,7 +8203,7 @@ public class AgentCore <: AgentRunner {
                                     cancelContext.runId, ThreadId(cancelContext.sessionId.value), cancelContext.epoch,
                                     parent.operationPlan, child.operationPlan, child.source.requestKey, child.call.callId,
                                     cont.approval, "cancel-" + child.operationId.value,
-                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, "cancel", None,
+                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, approvalDecisionSourceName(ApprovalDecisionSource.User), None,
                                     { => Result<Unit>.Ok(()) }, Some(cancelErr))
                             } else {
                                 let _ = operationRuntime.recordPluginLivePolicyChildApprovalWithRejectionError(
@@ -8211,7 +8211,7 @@ public class AgentCore <: AgentRunner {
                                     cancelContext.runId, ThreadId(cancelContext.sessionId.value), cancelContext.epoch,
                                     parent.operationPlan, child.operationPlan, child.source.requestKey, child.call.callId,
                                     cont.approval, "cancel-" + child.operationId.value,
-                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, "cancel", None,
+                                    CapabilitySet(values: child.operationPlan.requiredCapabilities), false, approvalDecisionSourceName(ApprovalDecisionSource.User), None,
                                     { => Result<Unit>.Ok(()) }, Some(cancelErr))
                             }
                         case None => ()
@@ -8781,6 +8781,8 @@ public class AgentCore <: AgentRunner {
                     attemptId,
                     if (error.kind == AgentErrorKind.Cancelled) {
                         ModelAttemptLifecycle.Cancelled
+                    } else if (control.runtime.requireModelBoundary(context.runId, context.epoch).isError()) {
+                        ModelAttemptLifecycle.Abandoned
                     } else { ModelAttemptLifecycle.Failed },
                     match (error.attemptFailure) {
                         case Some(value) => attemptFailureKindName(value.kind)

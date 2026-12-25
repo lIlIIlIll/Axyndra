@@ -51,12 +51,11 @@ private func primitiveCapabilityPlan111(database:SqliteDatabase,tool:String,expe
 
 @Test
 class InstalledPrimitiveInvocationCapabilityTests111 {
-    @TestCase
-    func sixActualRolesUseInstalledReadonlyPeerToolWithoutAcquiringExtensionOrDelegate():Unit {
+    private func runSixActualRoles111(roles: Array<String>): Unit {
         let f=WorkflowChildFixture111()
         try {
             primitiveCapabilityMount111(f,primitiveCapabilitySelection111(f,textValue("workspace.read")))
-            for(name in ["task","scout","designer","reviewer","librarian","sonic"]){
+            for(name in roles){
                 let token=CancellationSource()
                 try {
                     let beforeRuns=f.database.scalarInt("SELECT COUNT(*) FROM runs")
@@ -84,6 +83,14 @@ class InstalledPrimitiveInvocationCapabilityTests111 {
                 }finally{token.close()}
             }
         }finally{f.close()}
+    }
+    @TestCase
+    func sixActualRolesUseInstalledReadonlyPeerToolWithoutAcquiringExtensionOrDelegate():Unit {
+        runSixActualRoles111(["task","scout","designer"])
+    }
+    @TestCase
+    func sixActualRolesUseInstalledReadonlyPeerToolWithoutAcquiringExtensionOrDelegatePart2():Unit {
+        runSixActualRoles111(["reviewer","librarian","sonic"])
     }
     @TestCase
     func readonlyWriteAndAlwaysAskKeepOriginalNoPromptAndOneCapabilityInBothPlans():Unit {

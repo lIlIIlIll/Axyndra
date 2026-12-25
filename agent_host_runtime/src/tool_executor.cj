@@ -257,7 +257,7 @@ public class HostTrustedControlToolExecutor {
         // The parent call is already attested, so these two failures must still
         // record its terminal ToolResult; a bare Err here would leave the call
         // pending and block every Turn settlement path.
-        if (isManagedChannelOwnedParentPlan(prepared.operationPlan)) {
+        if (prepared.isManagedChannelOwnedParent()) {
             prepared = match (pipeline.bindDirectRoot(context, prepared, directRoot)) {
                 case Result.Err(error) => return settleUnpreparedDirectParent(operations, runtime, context, directRoot, call, error)
                 case Result.Ok(value) => value
@@ -336,7 +336,7 @@ public class HostTrustedControlToolExecutor {
             expectedRunId: Some(context.runId), expectedEpoch: Some(context.epoch)) })
         context.setDerivedToolFrameHandler({ parent, child, name, entering => schedule.frame(parent, child, name, entering) })
         context.setNestedToolScheduler({ parent, action => schedule.child(parent, action) })
-        if (preparationError.isNone() && isManagedChannelOwnedParentPlan(prepared.operationPlan)) {
+        if (preparationError.isNone() && prepared.isManagedChannelOwnedParent()) {
             return executeDirectManagedChannelOwned(context, prepared, directRoot, approvalDecision,
                 schedule, handedOff, enteredExecution)
         }

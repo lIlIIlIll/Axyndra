@@ -179,6 +179,25 @@ public class PreparedToolInvocation {
             textEqualsFrame(PreparedMetadataText.CallName, plan.toolName) && isManagedChannelOwnedChildPlan(plan)
         })
     }
+    public func isManagedChannelOwnedParent(): Bool {
+        match (detachedMetadata204) {
+            case Some(owner) =>
+                owner.beginScopedRead204(this)
+                try { isManagedChannelOwnedParentPlan(operationPlanData204.getOrThrow()) }
+                catch (error: Exception) { owner.holdUnknown204(); throw error }
+                finally { owner.consumerReturned204() }
+            case None =>
+                if (metadataReturned204) { throw IllegalStateException("prepared metadata has returned") }
+                match (catalogConsumer204) {
+                    case Some(owner) =>
+                        let frame = owner.beginFrame204()
+                        try { isManagedChannelOwnedParentPlan(operationPlanData204.getOrThrow()) }
+                        catch (error: Exception) { owner.holdUnknown204(); throw error }
+                        finally { frame.returnedWholeAction204() }
+                    case None => isManagedChannelOwnedParentPlan(operationPlanData204.getOrThrow())
+                }
+        }
+    }
     func nativeReadViewCapabilitiesWithin(parent: CapabilitySet, current: CapabilitySet): Bool {
         withClosedPlanComparison({ plan =>
             let name = callData204.getOrThrow().name
