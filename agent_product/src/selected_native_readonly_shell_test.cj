@@ -174,7 +174,7 @@ class SelectedNativeReadonlyShellTests {
     }
     @TestCase
     func explicitRootReviewAndWrongDecisionCannotBorrowStartupApproval():Unit {
-        let f=NativeReadonlyShellProductFixture(approval:ApprovalMode.AlwaysAsk)
+        let f=NativeReadonlyShellProductFixture(approval:ApprovalMode.Write)
         try{let actual=f.invoke("readonly-review",f.input("printf reviewed"))
             try{let review=actual.approval().getOrThrow()
                 @Expect(f.workerHandoffs("readonly-review"),0);@Expect(actual.decide("different-operation",ApprovalDecision.Approve).isError())
@@ -258,7 +258,17 @@ class SelectedNativeReadonlyShellTests {
     @TestCase
     func planModeInspectionUsesSameActualThreadReadonlyQNamesAsModelRequest():Unit {
         let f=NativeReadonlyShellProductFixture()
-        try{let thread=SessionId("readonly-plan-inspection")
+        try{
+            let wf=match(f.product.importLocalPlugin(getVariable("AXYNDRA_WORKFLOW_PLUGIN_PACKAGE").getOrThrow(),PluginInstallScope.Workspace)){
+                case PluginRegistryResult.Ok(value)=>value;case PluginRegistryResult.Err(error)=>throw IllegalStateException(error.code)}
+            match(f.product.setPluginEnabled(productRegistryCopyText83(wf.descriptor.copyText(PluginDescriptorText.Namespace)),true,PluginInstallScope.Workspace)){
+                case PluginRegistryResult.Err(error)=>throw IllegalStateException(error.code);case PluginRegistryResult.Ok(_)=>()}
+            File.writeTo(f.files.settings+"/plugins/policies.json",stringifyUnifiedJson(objectValue([
+                ValueField("version",integerValue(1)),ValueField("bindings",objectValue([
+                    ValueField("workflow",objectValue([ValueField("namespace",textValue(productRegistryCopyText83(wf.descriptor.copyText(PluginDescriptorText.Namespace)))),
+                        ValueField("provider",textValue("propose")),ValueField("package_digest",textValue(productRegistryCopyText83(wf.descriptor.copyText(PluginDescriptorText.ContentDigest)))),
+                        ValueField("plan_tool",textValue("plan_write"))]))]))])).toArray())
+            let thread=SessionId("readonly-plan-inspection")
             let application=f.product.applicationSession(sessionId:Some(thread))
             lifecycleTestRequire(application.handle("/plan"))
             let request=f.product.request("Read this workspace.",sessionId:Some(thread),readOnly:true)

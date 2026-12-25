@@ -398,8 +398,9 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
                 let proof: Result<Unit> = database.readTransaction { transaction: SqliteTransaction =>
                     let identity = [SqlParameter.Text(started.runId.value)]
                     let total = scope.query(transaction, "SELECT COUNT(*) FROM operations WHERE run_id=?", identity, 1)
-                    if (total.size != 1 || Int64.parse(total[0].required(0)) < 1 ||
-                        Int64.parse(total[0].required(0)) > 255) { return hostDirectCleanupError() }
+                    if (total.size != 1) { return hostDirectCleanupError() }
+                    let opCount = Int64.parse(total[0].required(0))
+                    if (opCount < 0 || opCount > 255) { return hostDirectCleanupError() }
                     let runs = scope.query(transaction,
                         "SELECT r.thread_id,r.turn_id,r.epoch,r.state,r.finished_at_millis," +
                             "t.thread_id,t.state,t.active_run_id,h.active_turn_id FROM runs r " +
@@ -410,6 +411,12 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
                         runs[0].required(5) != started.threadId.value ||
                         !["completed", "failed", "cancelled"].contains(runs[0].required(6)) || runs[0][7].isSome() ||
                         runs[0][8] == Some(started.turnId.value)) { return hostDirectCleanupError() }
+                    if (opCount == 0) {
+                        if (["failed", "cancelled"].contains(runs[0].required(3)) && budget.snapshot().activeTools == 0) {
+                            return Result.Ok(())
+                        }
+                        return hostDirectCleanupError()
+                    }
                     let effects = scope.query(transaction,
                         "SELECT o.id,o.state,o.tool_call_item_id,o.normalized_plan,e.run_id,e.tool_call_item_id," +
                             "e.normalized_plan,e.reserved_receipt_id,e.reserved_result_item_id,r.id,r.outcome," +

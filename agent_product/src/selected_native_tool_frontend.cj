@@ -31,16 +31,18 @@ class ProductSelectedNativeTool {
     let serviceId: String
     let expectedNetwork: String
     let networkConfigurationDigest: String
+    let readViewServicesDigest: String
     let nativeCallTimeoutMillis: Int64
-    init(product: ProductRuntime, session: SessionId, selectionPath: String,
-        selectionDigest: String, namespace: String, packageDigest: String,
-        generation: UInt64, toolName: String, version: String, fingerprint: String,
-        capabilities: CapabilitySet, serviceId!: String="", expectedNetwork!: String="", networkConfigurationDigest!: String="", nativeCallTimeoutMillis!: Int64=0) {
+    init(product: ProductRuntime, session: SessionId, selectionPath: String, selectionDigest: String,
+        namespace: String, packageDigest: String, generation: UInt64, toolName: String, version: String, fingerprint: String,
+        capabilities: CapabilitySet, serviceId!: String="", expectedNetwork!: String="", networkConfigurationDigest!: String="",
+        readViewServicesDigest!: String="", nativeCallTimeoutMillis!: Int64=0) {
         this.product=product;this.session=session;this.selectionPath=selectionPath
         this.selectionDigest=selectionDigest;this.namespace=namespace;this.packageDigest=packageDigest
         this.generation=generation;this.toolName=toolName;this.version=version
         this.fingerprint=fingerprint;this.capabilities=capabilities
-        this.serviceId=serviceId;this.expectedNetwork=expectedNetwork;this.networkConfigurationDigest=networkConfigurationDigest;this.nativeCallTimeoutMillis=nativeCallTimeoutMillis
+        this.serviceId=serviceId;this.expectedNetwork=expectedNetwork;this.networkConfigurationDigest=networkConfigurationDigest
+        this.readViewServicesDigest=readViewServicesDigest;this.nativeCallTimeoutMillis=nativeCallTimeoutMillis
     }
     // Missing timeout is a frontend choice, frozen as an explicit actual
     // canonical argument. Explicit seconds/milliseconds are never clamped.
@@ -91,6 +93,10 @@ class ProductSelectedNativeTool {
                     case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
                 if(actual.digest!=networkConfigurationDigest || (expectedNetwork!="" && stringifyUnifiedJson(network)!=expectedNetwork)){
                     return selectedNativeToolError("shell.network_selection_changed")}}
+            if(readViewServicesDigest!=""){
+                let servicesPath=Path(product.settingsRoot).join("plugins/services.json")
+                if(!exists(servicesPath) || modelPolicySha256Text(String.fromUtf8(File.readFrom(servicesPath)))!=readViewServicesDigest){
+                    return selectedNativeToolError("plugin.frontend_selection_changed")}}
             Result.Ok(())
             }finally{descriptor.close()}
         }catch(_:Exception){selectedNativeToolError("plugin.frontend_selection_changed")}
@@ -142,7 +148,7 @@ func selectProductNativeFrontendTool(product: ProductRuntime, session: SessionId
         let capabilities=if(shell){productCapabilities()}else if(readonlyView){CapabilitySet(values:[
             Capability(CapabilityKind.WorkspaceRead),Capability(CapabilityKind.ExtensionInvoke,resource:name)])}else{CapabilitySet(values:[
             Capability(CapabilityKind.WorkspaceRead),Capability(CapabilityKind.ExtensionInvoke)])}
-        var expectedNetwork="";var configurationDigest="";var callTimeout: Int64=0
+        var expectedNetwork="";var configurationDigest="";var readViewServicesDigest="";var callTimeout: Int64=0
         if(shell){
             let actual=match(loadPluginLifecycleConfiguration(product.settingsRoot,namespace,digest,productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Root)))){
                 case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
@@ -167,10 +173,13 @@ func selectProductNativeFrontendTool(product: ProductRuntime, session: SessionId
                 case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
             if(!actual.ordinaryReadTools.contains(contribution) || !actual.usesReadViewParameterReference(contribution)){
                 return selectedNativeToolError("plugin.frontend_selection_invalid")}
+            let servicesPath=Path(product.settingsRoot).join("plugins/services.json")
+            if(exists(servicesPath)){readViewServicesDigest=modelPolicySha256Text(String.fromUtf8(File.readFrom(servicesPath)))}
         }else if(networkPolicy.isSome()){return selectedNativeToolError("plugin.frontend_selection_invalid")}
         let selection=ProductSelectedNativeTool(product,session,path.toString(),modelPolicySha256Text(encoded),namespace,digest,
             generation,name,published.implementationVersion,published.implementationFingerprint,capabilities,
-            serviceId:serviceId,expectedNetwork:expectedNetwork,networkConfigurationDigest:configurationDigest,nativeCallTimeoutMillis:callTimeout)
+            serviceId:serviceId,expectedNetwork:expectedNetwork,networkConfigurationDigest:configurationDigest,
+            readViewServicesDigest:readViewServicesDigest,nativeCallTimeoutMillis:callTimeout)
         match(selection.current()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         Result.Ok(selection)
         }finally{descriptor.close()}

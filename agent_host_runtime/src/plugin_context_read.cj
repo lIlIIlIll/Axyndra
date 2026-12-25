@@ -48,7 +48,7 @@ public func hostPrepareContextRead(host: HostJavaScriptPluginHost, context: Tool
     let scopes = match (host.captureContextReadScopes()) {
         case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
     let collector = HostReadViewCollector(context, host, contextSelection: contextSelection,
-        scopes: if (contextSelection) { Some(scopes) } else { None }, pathIdentityAllowed: true)
+        scopes: if (contextSelection) { Some(scopes) } else { None }, pathIdentityAllowed: true, referenceRead: referenceRead)
     let resources = match (collector.collect(args.field("resources").getOrThrow())) {
         case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
     // Classification comes from the host's existing workspace policy. A pure

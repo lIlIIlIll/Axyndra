@@ -29,7 +29,7 @@ func hostReadViewRelativeWorkingDirectory(workspace: String, cwd: String): Resul
 }
 
 func hostReadViewContextBinding(host: HostJavaScriptPluginHost, configuration: HostPluginHttpConfiguration, tool: String,
-    context: ToolInvocationContext, binding: AgentValue): Result<AgentValue> {
+    context: ToolInvocationContext, binding: AgentValue, inputCwd!: String = ""): Result<AgentValue> {
     if (!configuration.usesReadViewParameterContext(tool)) { return Result.Ok(binding) }
     if (!configuration.usesReadViewParameterReference(tool) || !configuration.ordinaryReadTools.contains(tool)) {
         return hostPluginResourceError("read_view.parameter_context_ungranted", "actual contribution has no context metadata grant") }
@@ -50,6 +50,20 @@ func hostReadViewContextBinding(host: HostJavaScriptPluginHost, configuration: H
         case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
     if (!witness.startsWith("d:")) {
         return hostPluginResourceError("read_view.parameter_context_invalid", "actual working directory is not a link-free directory") }
+    if (inputCwd != "") {
+        let target = if (Path(inputCwd).isAbsolute()) { Path(inputCwd).normalize().toString() }
+            else { Path(absolute).join(inputCwd).normalize().toString() }
+        match (hostReadViewRelativeWorkingDirectory(context.workspaceRoot, target)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
+        }
+        let targetWitness = match (hostReadResourceWitness(target)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(value) => value
+        }
+        if (!targetWitness.startsWith("d:")) {
+            return hostPluginResourceError("read_view.parameter_context_invalid", "requested working directory is not a link-free directory") }
+    }
     let fields = ArrayList<ValueField>(); for (field in binding.fields) { fields.add(field) }
     fields.add(ValueField("working_directory", textValue(cwd)))
     Result.Ok(objectValue(fields.toArray()))

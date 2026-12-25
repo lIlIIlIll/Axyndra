@@ -63,6 +63,7 @@ public class HostReadViewCollector {
     private let host: HostJavaScriptPluginHost
     private let contextSelection: Bool
     private let pathIdentityAllowed: Bool
+    private let referenceRead: Bool
     private let scopes: ?HostContextReadScopes
     private let values = ArrayList<AgentValue>()
     private let destinations = HashSet<String>()
@@ -81,9 +82,10 @@ public class HostReadViewCollector {
     public var requiresApproval: Bool = false
 
     public init(context: ToolInvocationContext, host: HostJavaScriptPluginHost, contextSelection!: Bool = false, scopes!: ?HostContextReadScopes = None,
-        pathIdentityAllowed!: Bool = false) {
+        pathIdentityAllowed!: Bool = false, referenceRead!: Bool = false) {
         this.context = context; this.workspace = host.readTargetInspector(context.workspaceRoot); this.host = host
         this.contextSelection = contextSelection; this.pathIdentityAllowed = pathIdentityAllowed
+        this.referenceRead = referenceRead
         this.scopes = if (contextSelection) { scopes } else { None }
     }
 
@@ -327,7 +329,10 @@ public class HostReadViewCollector {
         }
         // The original lexical path must itself be link-free. Classification
         // follows existing host policy, but cannot turn a link into authority.
-        let permission = hostContextReadPermission(host, scopes, source, classification.permissionClass)
+        let rawPermission = hostContextReadPermission(host, scopes, source, classification.permissionClass)
+        let permission = if (referenceRead && rawPermission == "sensitive-path.read" && !host.contextReadHardSensitive(source)) {
+            "outside-workspace.read"
+        } else { rawPermission }
         if (discovered && ((!contextSelection && permission == "sensitive-path.read") || !classification.exists ||
             FileInfo(Path(source)).isSymbolicLink() ||
             (!FileInfo(Path(source)).isRegular() && !FileInfo(Path(source)).isDirectory()))) { return Result.Ok(()) }

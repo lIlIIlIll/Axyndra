@@ -101,7 +101,11 @@ func hostPrepareReferencedReadViewInvocation(host: HostJavaScriptPluginHost, des
             ValueField("plugin", textValue(namespace)), ValueField("contribution", textValue(tool)),
             ValueField("package_digest", textValue(descriptor.contentDigest)), ValueField("generation", textValue(generation.toString())),
             ValueField("configuration_digest", textValue(configuration.digest))])
-        let binding = match (hostReadViewContextBinding(host, configuration, tool, context, baseBinding)) {
+        let requestedCwd = match (call.arguments.field("cwd")) {
+            case Some(v) where v.unifiedKind == ValueKind.Text => v.text
+            case _ => ""
+        }
+        let binding = match (hostReadViewContextBinding(host, configuration, tool, context, baseBinding, inputCwd: requestedCwd)) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
         let reference = hostReadViewParameterReference(binding, call.arguments)
         let arguments = objectValue([ValueField("schema", textValue(READ_VIEW_PARAMETER_SCHEMA)), ValueField("reference", reference)])
