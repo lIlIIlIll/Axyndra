@@ -112,6 +112,9 @@ class LspPackageTests(unittest.TestCase):
   self.peer=Peer();self.addCleanup(self.peer.close);self.assertTrue(self.peer.start()['ok'])
  def test_actual_initialization_documents_navigation_and_diagnostics(self):
   p=self.peer
+  deadline=time.monotonic()+1.0
+  while len(p.messages())<2 and time.monotonic()<deadline:
+   time.sleep(0.02)
   self.assertEqual([m.get('method') for m in p.messages()][:2],['initialize','initialized'])
   initial=len(p.writes);frame,intents=p.prepare('hover',input_value());self.assertEqual(len(p.writes),initial)
   result=p.execute(frame,intents);self.assertTrue(result['ok'])

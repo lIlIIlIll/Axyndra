@@ -75,12 +75,27 @@ class Peer:
         except BaseException as error:
             self.frames.put(error)
         finally:
-            self.frames.put(EOFError('plugin exited'))
+            rc = self.plugin.poll()
+            if rc is None:
+                try:
+                    rc = self.plugin.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    rc = None
+            try:
+                self.error_reader.join(timeout=1)
+            except RuntimeError:
+                pass
+            stderr_tail = bytes(self.errors[-2048:]).decode('utf-8', 'replace').strip()
+            detail = f'plugin exited (rc={rc})' + (f': {stderr_tail}' if stderr_tail else '')
+            self.frames.put(EOFError(detail))
 
     def _errors(self):
-        for chunk in iter(lambda: self.plugin.stderr.read(4096), b''):
-            if len(self.errors) < 65536:
-                self.errors.extend(chunk)
+        try:
+            for chunk in iter(lambda: self.plugin.stderr.read(4096), b''):
+                if len(self.errors) < 65536:
+                    self.errors.extend(chunk)
+        except ValueError:
+            pass
 
     def send(self, frame):
         encoded = (json.dumps(frame, ensure_ascii=False, separators=(',', ':')) + '\n').encode()
