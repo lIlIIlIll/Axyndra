@@ -1950,17 +1950,19 @@ public class SqliteDatabase {
             case JournalOpaqueCell.EventCreatedAt=>("memory_events","created_at_millis",5)
             case JournalOpaqueCell.SequenceValue=>("sqlite_sequence","seq",1)}
     }
-    private func journalOpaqueCellTypeLocked(table:String,column:String,index:Int64,rowid:Int64):String{
+    private func journalOpaqueCellTypeLocked(table:String,column:String,index:Int64,rowid:Int64,verifyExplain!:Bool=true):String{
         let sql="SELECT typeof("+column+") FROM "+table+" WHERE rowid=?"
         let parameters=[SqlParameter.Int64Value(rowid)]
-        let program=queryBoundLocked("EXPLAIN "+sql,parameters)
-        var typeOnly=false
-        for(instruction in program where instruction.required(1)=="Column"){
-            if(journalStreamInteger(instruction.required(3))==index){
-                if((journalStreamInteger(instruction.required(6))&128)==0){
-                    throw IllegalStateException("opaque typeof program would load a whole cell")}
-                typeOnly=true}}
-        if(!typeOnly){throw IllegalStateException("opaque typeof program has no verified metadata-only column")}
+        if(verifyExplain){
+            let program=queryBoundLocked("EXPLAIN "+sql,parameters)
+            var typeOnly=false
+            for(instruction in program where instruction.required(1)=="Column"){
+                if(journalStreamInteger(instruction.required(3))==index){
+                    if((journalStreamInteger(instruction.required(6))&128)==0){
+                        throw IllegalStateException("opaque typeof program would load a whole cell")}
+                    typeOnly=true}}
+            if(!typeOnly){throw IllegalStateException("opaque typeof program has no verified metadata-only column")}
+        }
         let rows=queryBoundLocked(sql,parameters)
         if(rows.size!=1 || rows[0].size!=1){throw IllegalStateException("opaque cell disappeared or became ambiguous")}
         let kind=rows[0].required(0)
@@ -2018,7 +2020,7 @@ public class SqliteDatabase {
             let mapping=journalOpaqueCellMapping(cell);let table=mapping[0];let column=mapping[1];let index=mapping[2]
             let kind=journalOpaqueCellTypeLocked(table,column,index,rowid);journalStreamCheck(current)
             let valid={=>journalStreamCheck(current)
-                if(journalOpaqueCellTypeLocked(table,column,index,rowid)!=kind){
+                if(journalOpaqueCellTypeLocked(table,column,index,rowid,verifyExplain:false)!=kind){
                     return Result<Unit>.Err(AgentError(AgentErrorKind.Conflict,"plugin.document_journal_cell_changed","opaque SQLite cell type changed"))}
                 Result<Unit>.Ok(())}
             if(kind=="null" || kind=="integer" || kind=="real"){
@@ -2075,7 +2077,7 @@ public class SqliteDatabase {
             let mapping=journalOpaqueCellMapping(cell);let table=mapping[0];let column=mapping[1];let index=mapping[2]
             let kind=journalOpaqueCellTypeLocked(table,column,index,rowid);journalStreamCheck(current)
             let valid={=>journalStreamCheck(current)
-                if(journalOpaqueCellTypeLocked(table,column,index,rowid)!=kind){
+                if(journalOpaqueCellTypeLocked(table,column,index,rowid,verifyExplain:false)!=kind){
                     return Result<Unit>.Err(AgentError(AgentErrorKind.Conflict,"plugin.document_journal_cell_changed","opaque SQLite cell type changed"))}
                 Result<Unit>.Ok(())}
             if(kind=="null" || kind=="integer" || kind=="real"){

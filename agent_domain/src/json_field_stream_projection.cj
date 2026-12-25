@@ -51,6 +51,13 @@ class JsonStreamProjectedField {
         if(!stopped && rule.includePrefix){
             if(prefix.size<rule.prefixBytes){prefix.add(byte)}else{stopped=true}}
     }
+    func asciiSpan(data:Array<Byte>,start:Int64,end:Int64):Unit{
+        if(!rule.asciiTrimmedLength && (stopped || !rule.includePrefix)){
+            bytes+=end-start
+            return
+        }
+        for(k in start..end){ascii(data[k])}
+    }
     func value():AgentValue{
         let fields=ArrayList<ValueField>()
         fields.add(ValueField("path",listValue(rule.path.map{part=>textValue(part)})))
@@ -360,7 +367,23 @@ public class JsonFieldStreamProjector {
         if(complete || expectedOffset!=offset || bytes.isEmpty() || bytes.size>65536 || bytes.size>expectedBytes-offset){
             invalid("JSON structural stream skips, overlaps or exceeds its exact extent")}
         charge(bytes.size+128);hash.write(bytes)
-        for(byte in bytes){
+        var i:Int64=0
+        let n=bytes.size
+        while(i<n){
+            if(mode==1 && !key && utf8Remaining==0 && unicodeDigits==0 && lowStep==0 && !stringEscape &&
+                selectedComparisons.isEmpty() && !selected.contains(privateTextIndex)){
+                let start=i
+                while(i<n){
+                    let b=bytes[i]
+                    if(b<0x20 || b>=0x80 || b==b'"' || b==b'\\'){break}
+                    i++
+                }
+                if(i>start){
+                    for(index in selected){fields[index].asciiSpan(bytes,start,i)}
+                    continue
+                }
+            }
+            let byte=bytes[i];i++
             if(mode==1){stringByte(byte)}
             else if(mode==2 || mode==3){
                 if(delimiter(byte)){tokenDone();syntax(byte)}

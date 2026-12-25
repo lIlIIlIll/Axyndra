@@ -100,7 +100,7 @@ func hostPreparePluginPeerRead111(host:HostJavaScriptPluginHost,operations:Opera
             // at least one encoded byte. Pay this conservative complete copy
             // before the DTO's private JSON is decoded. No temporary output
             // escapes its original installed-bank retained observation.
-            let data=configuration.retainObservation(max(1,facts[0].outputBytes),max(1,facts[0].outputBytes),{=>facts[0].output()})
+            let data=configuration.retainObservation(max(1,facts[0].outputBytes*6+64),max(1,facts[0].outputBytes),{=>facts[0].output()})
             if(facts[0].runId.value!=actual.runId.value || facts[0].origin.ownerNamespace!=namespace ||
                 facts[0].origin.packageDigest!=configuration.packageDigest || facts[0].origin.configurationDigest!=configuration.digest ||
                 facts[0].projectionDigest!=httpIntentText(request,"projection_digest") ||

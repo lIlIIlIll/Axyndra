@@ -15,7 +15,8 @@ private func peerResumeSelection111(f:WorkflowChildFixture111,mapped!:Bool=true)
     @Expect(f.product.setPluginEnabled(f.namespace,false).isOk())
     let hub=objectValue([ValueField("name",textValue("hub")),ValueField("profile",textValue("frozen-primitives-v1")),
         ValueField("services",listValue([textValue("peer.send"),textValue("peer.receive")])),
-        ValueField("preparation_provider",textValue("prepare_child"))])
+        ValueField("preparation_provider",textValue("prepare_child")),
+        ValueField("tool_payload_limits",OrdinaryToolPayloadLimits("hub").value())])
     if(mapped){hub.put("invocation_capability",objectValue([ValueField("catalog",textValue("workspace.read")),
         ValueField("services",objectValue([ValueField("peer.send",textValue("peer.message")),
             ValueField("peer.receive",textValue("workspace.read"))]))]))}
@@ -81,7 +82,7 @@ class InstalledWorkflowPeerResumeTests111 {
         try {
             peerResumeSelection111(f)
             let old=peerResumeStart111(f,thread)
-            let originalRuns=f.database.scalarInt("SELECT COUNT(*) FROM runs")
+            let originalRuns=f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE id NOT LIKE 'external-run-%'")
             let body=String.fromUtf8(Array<Byte>(70000,repeat:b'x'))+" 雪"
             f.product.fixtureProbe.getOrThrow().enqueueToolCallReply("resumed-to-main","plugin."+f.namespace+".hub",
                 peerResumeInput111("Main","new incarnation, original Main"))
@@ -94,7 +95,7 @@ class InstalledWorkflowPeerResumeTests111 {
             @Expect(current.parentRunId.value,old.parentRunId.value);@Expect(current.parentToolCallId,old.parentToolCallId)
             @Expect(current.parentSessionId.value,old.parentSessionId.value)
             @Expect(current.runId.value!=old.runId.value)
-            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"),originalRuns+2)
+            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE id NOT LIKE 'external-run-%'"),originalRuns+2)
             @Expect(budget.snapshot().activeTools,0);@Expect(budget.snapshot().toolCalls,3)
             let saved=ProductTaskPersistence(f.database).loadAll()[0]
             @Expect(saved.messages.size,2);@Expect(saved.messageCounter,2)

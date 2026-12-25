@@ -44,7 +44,7 @@ func hostLoadPeerReadFact111(operations:OperationRuntimePort,configuration:HostP
             httpIntentText(binding,"parent_call_id")!=call.callId || httpIntentText(binding,"contribution")!=call.name) {
             return hostPluginResourceError("peer.read_fact_changed","canonical read names another actual original parent") }
         let request=configuration.copyPreparedPlan(read.canonicalArguments)
-        let data=configuration.retainObservation(max(1,fact.outputBytes),max(1,fact.outputBytes),{=>fact.output()})
+        let data=configuration.retainObservation(max(1,fact.outputBytes*6+64),max(1,fact.outputBytes),{=>fact.output()})
         if(!pluginPeerReadResultValid111(data,request) ||
             canonicalAgentValue(data)!=canonicalAgentValue(envelope.field("data").getOrThrow())) {
             return hostPluginResourceError("peer.read_fact_changed","supplied observation differs from the canonical Receipt") }

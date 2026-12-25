@@ -62,7 +62,7 @@ public class HostLatestJournalStreamInputReader {
             let witness=match(hostReadResourceWitness(selected)){
                 case Result.Err(error)=>return Result<(Int64,String)>.Err(error);case Result.Ok(value)=>value}
             let file=HostVerifiedArtifactInput(witness,reference.bytes);input=Some(file)
-            match(file.open(selected)){case Result.Err(error)=>return Result<(Int64,String)>.Err(error);case Result.Ok(_)=>()}
+            match(file.openJournalStream(selected)){case Result.Err(error)=>return Result<(Int64,String)>.Err(error);case Result.Ok(_)=>()}
             let buffer=Array<Byte>(65536,repeat:0);var pass:Int64=0
             while(true){
                 let hash=SHA256();var offset:Int64=0
@@ -122,7 +122,7 @@ public class HostLatestJournalStreamInputReader {
             let witness=match(hostReadResourceWitness(selected)){
                 case Result.Err(error)=>return Result<(Int64,String)>.Err(error);case Result.Ok(value)=>value}
             let file=HostVerifiedArtifactInput(witness,reference.bytes);input=Some(file)
-            match(file.open(selected)){case Result.Err(error)=>return Result<(Int64,String)>.Err(error);case Result.Ok(_)=>()}
+            match(file.openJournalStream(selected)){case Result.Err(error)=>return Result<(Int64,String)>.Err(error);case Result.Ok(_)=>()}
             let buffer=Array<Byte>(65536,repeat:0);var pass:Int64=0
             while(true){
                 let hash=SHA256();var offset:Int64=0

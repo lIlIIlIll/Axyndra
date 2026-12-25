@@ -131,7 +131,7 @@ class HostPrimitiveConfiguration111 {
         hostPrimitiveCapability111(invocationName(localTool,service:service),namespace)
     }
     func observationPayload(localTool: String): ?OrdinaryToolPayloadLimits {
-        if (!permitsService(localTool, "process.observe")) { return None }
+        if (!permitsService(localTool, "process.observe") && !permitsService(localTool, "peer.send")) { return None }
         match (selectedEntry(localTool).field("tool_payload_limits")) {
             case Some(value) => ordinaryToolPayloadLimitsFromValue(value)
             case None => None
@@ -627,8 +627,8 @@ func hostPrimitiveSelections111(document: AgentValue, namespace: String, package
             match (tool.field("tool_payload_limits")) {
                 case Some(raw) =>
                     let profile = ordinaryToolPayloadLimitsFromValue(raw)
-                    if (!selectedServices.contains("process.observe") || profile.isNone() ||
-                        profile.getOrThrow().contribution != localTool) {
+                    if ((!selectedServices.contains("process.observe") && !selectedServices.contains("peer.send")) ||
+                        profile.isNone() || profile.getOrThrow().contribution != localTool) {
                         return hostPluginResourceError("plugin.primitive_selection_invalid",
                             "payload limits require the exact process observation contribution")
                     }

@@ -80,7 +80,7 @@ class InstalledWorkflowAsyncChildTests111 {
             @Expect(jobs[0].result.isNone())
             probe.released.store(true)
             let job=childJob111(f,thread,"completed");@Expect(job.result.isSome())
-            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE state='completed'"),2)
+            @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs WHERE state='completed' AND id NOT LIKE 'external-run-async-result:%'"),2)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='completed'"),3)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'"),0)
             let restored=ProductTaskPersistence(f.database).loadAll()
