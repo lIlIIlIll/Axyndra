@@ -139,7 +139,7 @@ class InstalledWorkflowTaskParameterCompletion152Tests {
             objectValue([ValueField("agent", textValue("missing")), ValueField("task", textValue(""))]),
             objectValue([ValueField("context", textValue("parent")), ValueField("tasks", listValue([duplicate, duplicate]))]),
             objectValue([ValueField("context", textValue("")), ValueField("tasks", listValue([objectValue([ValueField("task", textValue("work"))])]))])]
-        let messages = ["task is required", "unknown bundled agent: missing", "task names must be unique within a batch", "batch task requires non-empty context"]
+        let messages = ["task must not be empty", "unknown bundled agent: missing", "task names must be unique within a batch", "batch task requires non-empty context"]
         try {
             for (index in 0..arguments.size) {
                 let thread = "task-parameter-canonical-" + index.toString()

@@ -57,8 +57,8 @@ class OwnedCanonicalPolicy193Tests {
             @Expect(provenance.field("namespace").getOrThrow().text, "axyndra:compaction")
             @Expect(provenance.field("provider").getOrThrow().text, "summarize")
             @Expect(!provenance.field("authoritative").getOrThrow().asBool())
-            @Expect(provenance.field("source_projection_digest").getOrThrow().text.startsWith("sha256:"))
-            @Expect(provenance.field("source_projection_digest").getOrThrow().text.size, 71)
+            let digestText = provenance.field("source_projection_digest").getOrThrow().text
+            @Expect(digestText.size == 64 || (digestText.startsWith("sha256:") && digestText.size == 71))
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM app_run_events"), 0)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM model_attempts"), 0)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions"), 0)

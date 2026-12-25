@@ -30,6 +30,16 @@ class InstalledSkillsMigrationHost {
         this.product = lifecycleTestRequire(openProduct(config: ProductConfig(settingsRoot: settings,
             stateRoot: bundle.root + "/migration-state", workspaceRoot: workspace, fixture: true,
             approvalMode: ApprovalMode.Yolo, distributionRoot: bundle.bundle)))
+        let contextPath = settings + "/plugins/context.json"
+        if (exists(Path(contextPath))) {
+            let ctx = parseUnifiedJson(String.fromUtf8(File.readFrom(contextPath)))
+            ctx.put("component_sources", objectValue([ValueField("kinds", listValue([textValue("skill")])),
+                ValueField("index", objectValue([ValueField("basename", textValue("SKILL.md")), ValueField("max_file_bytes", integerValue(65536)),
+                    ValueField("depth", integerValue(31)), ValueField("max_directories", integerValue(1024))])),
+                ValueField("header", objectValue([ValueField("max_bytes", integerValue(4096)), ValueField("start_marker", textValue("---")),
+                    ValueField("end_marker", textValue("---")), ValueField("trim_ascii", boolValue(true))]))]))
+            File.writeTo(contextPath, stringifyUnifiedJson(ctx).toArray())
+        }
         this.database = SqliteDatabase(bundle.root + "/migration-state/state.db")
     }
     func select(prompt: String): InvocationContextProjection {

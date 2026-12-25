@@ -4195,6 +4195,8 @@ public class AgentCore <: AgentRunner {
                 return Result.Err(error)
             case None => ()
             }
+            let ledgerTools = control.ledger.snapshot().toolCalls
+            if (ledgerTools > counter.toolCalls) { counter.toolCalls = ledgerTools }
              match (execution.waiting) {
                  case Some(value) => return publishOwnedExecutionApproval(request,context,control,counter,
                      value,sink,batchId)
