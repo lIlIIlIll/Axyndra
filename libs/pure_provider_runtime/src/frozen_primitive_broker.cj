@@ -74,6 +74,39 @@ public class FrozenPrimitiveBroker111 {
         } catch (error: Exception) { failed = true; throw error }
     }
 
+    public func withConsume<T>(intentId: String, body: (JsonNode) -> T): T {
+        if (dataOnlyCompletion152) {
+            failed = true
+            throw PureProviderError("primitive.completion_no_service", "frozen data completion has no callable service")
+        }
+        if (failed || !httpIntentIdentifier(intentId) || claimed.contains(intentId) || claimed.size >= 32) {
+            throw PureProviderError("primitive.intent_reused", "primitive requests are bounded and single-use") }
+        var service = ""
+        for (value in intents.items where providerText(value, "id") == intentId) {
+            service = providerText(value, "service")
+        }
+        if (service == "") {
+            throw PureProviderError("primitive.intent_missing", "the request is absent from the frozen parent") }
+        claimed.add(intentId)
+        try {
+            providerDeadline(window.deadline)
+            let fields = providerEnvelope(window.invocation, "service_request")
+            fields.add(JsonObjectEntry("request_id", jsonString(intentId)))
+            fields.add(JsonObjectEntry("service", jsonString(service)))
+            fields.add(JsonObjectEntry("arguments", jsonObject([
+                JsonObjectEntry("intent_id", jsonString(intentId))])))
+            providerEmit(jsonObject(fields.toArray()))
+            let currentSeq = sequence
+            let expectedService = service
+            sequence++
+            window.withDocumentResponse(currentSeq, intentId, { response =>
+                if (providerText(response, "service") != expectedService) {
+                    throw PureProviderError("primitive.response_service", "the response has another primitive identity") }
+                body(response)
+            })
+        } catch (error: Exception) { failed = true; throw error }
+    }
+
     func requireComplete(): Unit {
         if (failed) {
             throw PureProviderError("primitive.service_failed", "a refused primitive cannot become Tool success") }

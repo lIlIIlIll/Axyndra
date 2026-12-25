@@ -161,6 +161,58 @@ class DocumentProtocolWindow {
             throw PureProviderError("document.receipt_missing", "document response requires a bounded actual Receipt") }
         result
     }
+
+    // Scoped response consumption: holds the incoming wire frame and any logical
+    // payload receiver charged for the full duration of `body`, then releases them
+    // once `body` has finished extracting its bounded result fields.
+    func withDocumentResponse<T>(sequence: Int64, id: String, body: (JsonNode) -> T): T {
+        if (closed || providerText(invocation, "kind") != "tool") {
+            throw PureProviderError("document.window_closed", "this window has no document broker") }
+        let incoming = input.next(deadline: Some(deadline)).getOrThrow()
+        var receiverOpt: ?LogicalJsonReceiver = None
+        try {
+            let first = incoming.value
+            if (!providerSameIdentity(first, invocation)) { throw PureProviderError("document.response_identity", "response has another invocation identity") }
+            if (providerText(first, "type") == "cancel") { throw PureDocumentCancelled() }
+            var value = first
+            if (providerText(first, "type") == "payload_begin") {
+                if (ordinary.isNone()) { throw PureProviderError("document.payload_unsupported", "logical response was not negotiated") }
+                providerLogicalOuter(first)
+                let receiver = LogicalJsonReceiver(providerPayloadBudget, ordinary.getOrThrow().maxMessageBytes,
+                    providerText(invocation, "payload_window"), sequence, "service_response",
+                    { => providerDeadline(deadline) }, physicalFrameBytes: PROVIDER_FRAME_BYTES)
+                receiverOpt = Some(receiver)
+                let _ = receiver.accept("payload_begin", first.field("payload").getOrThrow())
+                while (true) {
+                    let chunk = input.next(deadline: Some(deadline)).getOrThrow()
+                    try {
+                        if (!providerSameIdentity(chunk.value, invocation)) { throw PureProviderError("document.response_identity", "logical response identity changed") }
+                        if (providerText(chunk.value, "type") == "cancel") { throw PureDocumentCancelled() }
+                        providerLogicalOuter(chunk.value)
+                        match (receiver.accept(providerText(chunk.value, "type"), chunk.value.field("payload").getOrThrow())) {
+                            case Some(complete) => value = complete; break
+                            case None => () }
+                    } finally { chunk.close() }
+                }
+            }
+            if (!providerSameIdentity(value, invocation) || providerText(value, "request_id") != id) {
+                throw PureProviderError("document.response_identity", "response request ID differs") }
+            if (ordinary.isSome() && providerText(value, "payload_window") != providerText(invocation, "payload_window")) {
+                throw PureProviderError("document.response_window", "service response belongs to another payload window") }
+            let accepted = value.field("ok") ?? jsonNull()
+            if (providerText(value, "type") == "service_error" || accepted.unifiedKind != UnifiedJsonKind.Boolean || !accepted.boolValue) {
+                throw PureProviderError("document.service_failed", "Host refused the document operation; it was not retried") }
+            if (providerText(value, "type") != "service_response") { throw PureProviderError("document.response_type", "expected a document service response") }
+            let result = value.field("result") ?? jsonNull()
+            let maximum = match (ordinary) { case Some(p) => p.maxServiceResponseBytes; case None => PROVIDER_FRAME_BYTES - 8192 }
+            if (stringifyUnifiedJson(result).size > maximum || providerText(result, "receipt_id") == "") {
+                throw PureProviderError("document.receipt_missing", "document response requires a bounded actual Receipt") }
+            body(result)
+        } finally {
+            match (receiverOpt) { case Some(r) => r.close(); case None => () }
+            incoming.close()
+        }
+    }
     func close(): Unit {
         if (closed) { return }; closed = true
         for (receiver in receivers) { receiver.close() }

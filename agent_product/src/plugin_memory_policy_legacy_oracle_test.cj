@@ -47,7 +47,8 @@ class ProductMemoryPolicySession <: ProductMemoryPolicy {
         Result.Ok(())
     }
     private func query(value: AgentValue, consume: (AgentValue) -> Result<AgentValue>): Result<AgentValue> {
-        match (validateCurrentLocked()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+        match (cancellation.check()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+        match (selection.validateCurrent()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         ordinal += 1
         let response = match (queryProductPluginPolicy(host, selection.namespace, selection.provider, selection.digest,
             value, thread, cancellation, requestId + "-" + ordinal.toString())) {
@@ -56,11 +57,11 @@ class ProductMemoryPolicySession <: ProductMemoryPolicy {
             if (generation.isSome() && response.binding.generation != generation.getOrThrow()) {
                 return productPolicySelectionError("memory.policy_changed") }
             generation = Some(response.binding.generation)
-            match (validateCurrentLocked()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
             let consumed = consume(response.value)
             // Consumption may re-read repository facts or clone bounded JSON.
             // A late revocation/cancel cannot publish that now-stale proposal.
-            match (validateCurrentLocked()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+            match (cancellation.check()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+            match (selection.validateCurrent()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
             consumed
         } catch (_: Exception) { productPolicySelectionError("memory.policy_result_invalid") }
         finally { response.close() }

@@ -35,7 +35,6 @@ class ProductMemoryPagedRanking {
         this.digest = witness
     }
     private func request(action: String, fields: Array<ValueField>): Result<AgentValue> {
-        match (validate()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         pageSequence++
         let page = pageSequence.toString()
         let values = ArrayList<ValueField>([ValueField("schema", textValue("axyndra.memory-policy/v1")), ValueField("action", textValue(action)),
@@ -44,7 +43,6 @@ class ProductMemoryPagedRanking {
         let result = match (query(objectValue(values.toArray()))) { case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
         if (httpIntentText(result, "snapshot_digest") != digest || httpIntentText(result, "page_id") != page) {
             return productPolicySelectionError("memory.page_identity") }
-        match (validate()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         Result.Ok(result)
     }
     private func rows(value: AgentValue, fields: Array<String>): Array<AgentValue> {

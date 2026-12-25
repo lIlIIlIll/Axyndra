@@ -215,17 +215,22 @@ func workflowChildExecute111(name:String,arguments:AgentValue,broker:FrozenPrimi
     let started=agentUtcMillis();let results=ArrayList<AgentValue>();let progress=ArrayList<AgentValue>();let ids=ArrayList<AgentValue>()
     var failed=false
     for(intent in intents.items){
-        let response=broker.consume(workflowText(intent,"id"));let output=response.field("output").getOrThrow()
-        if(httpIntentText(output,"schema")!="axyndra.child-launch-result/v1" ||
-            httpIntentText(output,"run_id")=="" || httpIntentText(output,"thread_id")==""){
-            throw PureProviderError("workflow.child_result_invalid","actual launch acknowledgement is missing")}
+        let intentId=workflowText(intent,"id")
         let waiting=workflowText(intent,"service")=="child.wait"
-        if(!waiting && output.field("background").getOrThrow().asBool()){
-            progress.add(workflowChildProgress111(output));ids.add(output.field("child_id").getOrThrow())
-        }else if(waiting || !batch.batch){
-            let value=workflowChildObservedRow111(output);results.add(value)
-            if(value.field("exitCode").getOrThrow().asNumberText()!="0"){failed=true}
-        }
+        let itemFailed=broker.withConsume(intentId, { response =>
+            let output=response.field("output").getOrThrow()
+            if(httpIntentText(output,"schema")!="axyndra.child-launch-result/v1" ||
+                httpIntentText(output,"run_id")=="" || httpIntentText(output,"thread_id")==""){
+                throw PureProviderError("workflow.child_result_invalid","actual launch acknowledgement is missing")}
+            if(!waiting && output.field("background").getOrThrow().asBool()){
+                progress.add(workflowChildProgress111(output));ids.add(output.field("child_id").getOrThrow())
+                false
+            }else if(waiting || !batch.batch){
+                let value=workflowChildObservedRow111(output);results.add(value)
+                value.field("exitCode").getOrThrow().asNumberText()!="0"
+            }else{false}
+        })
+        if(itemFailed){failed=true}
     }
     let fields=ArrayList<ValueField>([ValueField("results",listValue(results.toArray())),
         ValueField("totalDurationMs",integerValue(if(!batch.batch && !ids.isEmpty()){0}else{max(0,agentUtcMillis()-started)}))])

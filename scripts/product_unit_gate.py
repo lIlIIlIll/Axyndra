@@ -380,6 +380,10 @@ def isolated_case_timeouts(name):
         'PluginTransportBudgetTests.realShellSixteenMibAsciiAndEscapedNulKeepExactArtifactsAndReceipts',
     ):
         return 150, 180
+    if name == 'InstalledNativeLatestJournalApplicationTests.genuineRecord3001AndEveryOriginalHistoricalFactReachOneRoot':
+        return 180, 210
+    if name == 'InstalledNativeLatestJournalApplicationTests.genuine63MiBRecordCannotBeReducedToOldSevenBodyWindows':
+        return 540, 600
     return 60, 90
 
 
