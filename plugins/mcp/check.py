@@ -47,10 +47,10 @@ class Peer:
             self.frames = queue.Queue()
             self.send_lock = threading.Lock()
             self.errors = bytearray()
-            self.reader = threading.Thread(target=self._read, daemon=True)
-            self.reader.start()
             self.error_reader = threading.Thread(target=self._errors, daemon=True)
             self.error_reader.start()
+            self.reader = threading.Thread(target=self._read, daemon=True)
+            self.reader.start()
             self.counter = 0
             self.events = []
             self.allowed = {}
@@ -81,11 +81,14 @@ class Peer:
                     rc = self.plugin.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     rc = None
-            try:
-                self.error_reader.join(timeout=1)
-            except RuntimeError:
-                pass
-            stderr_tail = bytes(self.errors[-2048:]).decode('utf-8', 'replace').strip()
+            error_reader = getattr(self, 'error_reader', None)
+            if error_reader is not None:
+                try:
+                    error_reader.join(timeout=1)
+                except RuntimeError:
+                    pass
+            errors = getattr(self, 'errors', b'')
+            stderr_tail = bytes(errors[-2048:]).decode('utf-8', 'replace').strip()
             detail = f'plugin exited (rc={rc})' + (f': {stderr_tail}' if stderr_tail else '')
             self.frames.put(EOFError(detail))
 

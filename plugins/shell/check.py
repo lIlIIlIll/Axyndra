@@ -85,9 +85,12 @@ class Peer:
             self.frames.put(EOFError('plugin exited'))
 
     def _errors(self):
-        for chunk in iter(lambda: self.plugin.stderr.read(4096), b''):
-            if len(self.errors) < 65536:
-                self.errors.extend(chunk)
+        try:
+            for chunk in iter(lambda: self.plugin.stderr.read(4096), b''):
+                if len(self.errors) < 65536:
+                    self.errors.extend(chunk)
+        except ValueError:
+            pass
 
     def send(self, frame):
         self.plugin.stdin.write((json.dumps(frame, ensure_ascii=False, separators=(',', ':')) + '\n').encode())
