@@ -360,12 +360,11 @@ class PluginDapOwnedHostedTests {
         }finally{f.close()}
     }
 
-    @TestCase
-    func initializeLaunchConfigurationAndRefreshEachWaitForTheirOwnFrozenApproval():Unit{
+    private func runPhaseApprovalTargets(targets: Array<String>): Unit {
         // Five rejection branches and one complete approval branch enter the
         // installed Product, real committed Root, Store and physical adapter.
         // Reading a saved plan here only observes the exact requested effect.
-        for(target in ["spawn","initialize","launch","configurationDone","stackTrace","approve-all"]){
+        for(target in targets){
             let f=OwnedDapProductFixture(approval:ApprovalMode.AlwaysAsk)
             let thread="dap-owned-phase-approval-"+target
             try{
@@ -405,6 +404,16 @@ class PluginDapOwnedHostedTests {
                 f.stop(thread)
             }finally{f.close()}
         }
+    }
+
+    @TestCase
+    func initializeLaunchConfigurationAndRefreshEachWaitForTheirOwnFrozenApproval():Unit{
+        runPhaseApprovalTargets(["spawn","initialize","launch"])
+    }
+
+    @TestCase
+    func initializeLaunchConfigurationAndRefreshEachWaitForTheirOwnFrozenApprovalPart2():Unit{
+        runPhaseApprovalTargets(["configurationDone","stackTrace","approve-all"])
     }
 
     @TestCase
@@ -642,9 +651,8 @@ class PluginDapOwnedHostedTests {
         }
     }
 
-    @TestCase
-    func wrongCorrelationDuplicateAndTruncatedActualFramesCannotPublishKnown():Unit{
-        for(mode in ["wrong-sequence","wrong-command","duplicate","truncated"]){
+    private func runCorruptFrameModes(modes: Array<String>): Unit {
+        for(mode in modes){
             let f=OwnedDapProductFixture();let thread="dap-owned-corrupt-"+mode
             try{
                 @Expect(f.startSucceeded(thread));@Expect(!f.launch(thread,"launch-corrupt").isError)
@@ -662,6 +670,16 @@ class PluginDapOwnedHostedTests {
                 @Expect(f.actual.commandCount("threads"),0);f.stop(thread)
             }finally{f.close()}
         }
+    }
+
+    @TestCase
+    func wrongCorrelationDuplicateAndTruncatedActualFramesCannotPublishKnown():Unit{
+        runCorruptFrameModes(["wrong-sequence","wrong-command"])
+    }
+
+    @TestCase
+    func wrongCorrelationDuplicateAndTruncatedActualFramesCannotPublishKnownPart2():Unit{
+        runCorruptFrameModes(["duplicate","truncated"])
     }
 
     @TestCase

@@ -93,13 +93,12 @@ class PluginDapOwnedScopeCleanupTests {
         }
     }
 
-    @TestCase
-    func callerCopiedRootBindingsNeverBecomeActualDerivedProcessAuthority():Unit{
+    private func runCallerCopiedRootBindingModes(modes: Array<String>): Unit {
         // This specifically proves raw caller values cannot manufacture a
         // Derived Source. Two simultaneous valid Derived foreign parents,
         // epoch/permission substitution after admission remain separate OPEN
         // controls; this case does not pretend to construct those authorities.
-        for(mode in ["same-data","thread","epoch","permission"]){
+        for(mode in modes){
             let f=OwnedDapProductFixture();let thread="dap-owned-caller-binding-"+mode
             try{
                 @Expect(f.startSucceeded(thread));@Expect(!f.launch(thread,"actual-binding-source").isError)
@@ -118,10 +117,20 @@ class PluginDapOwnedScopeCleanupTests {
                     ToolCall("caller-never-derived",HOST_MANAGED_CHANNEL_SPAWN_TOOL,input),
                     budget:ExecutionBudget(maxToolCalls:32,maxConcurrentTools:1))
                 @Expect(managedRejected(outcome));@Expect(f.actual.commandCount("adapter-start"),1)
-                @Expect(f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL),spawns);@Expect(f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL),writes)
+                @Expect(f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL),spawns);                @Expect(f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL),writes)
                 f.stop(thread)
             }finally{f.close()}
         }
+    }
+
+    @TestCase
+    func callerCopiedRootBindingsNeverBecomeActualDerivedProcessAuthority():Unit{
+        runCallerCopiedRootBindingModes(["same-data","thread"])
+    }
+
+    @TestCase
+    func callerCopiedRootBindingsNeverBecomeActualDerivedProcessAuthorityPart2():Unit{
+        runCallerCopiedRootBindingModes(["epoch","permission"])
     }
 
     @TestCase

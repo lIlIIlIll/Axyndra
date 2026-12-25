@@ -270,9 +270,8 @@ class InstalledUserModelHistory174Tests {
             }
         }finally{oracle.close();f.close()}
     }
-    @TestCase
-    func actualPresentUserLedgerMissingDuplicateChangedOrForeignEvidenceNeverFallsBack174(): Unit {
-        for(change in ["header","cell","group","duplicate","changed","thread","turn","run","user"]){
+    private func runCorruptUserLedgerChanges174(changes: Array<String>): Unit {
+        for(change in changes){
             let f=CompactionPolicyFixture(hybrid:false,seedDefaultHistory:false)
             let oracle=reserveNativeControlMetadata(4194304)
             try{
@@ -309,6 +308,26 @@ class InstalledUserModelHistory174Tests {
                 userModelNoReplay174(f.database,before)
             }finally{oracle.close();f.close()}
         }
+    }
+    @TestCase
+    func actualPresentUserLedgerMissingDuplicateChangedOrForeignEvidenceNeverFallsBack174(): Unit {
+        runCorruptUserLedgerChanges174(["header","cell"])
+    }
+    @TestCase
+    func actualPresentUserLedgerMissingDuplicateChangedOrForeignEvidenceNeverFallsBack174Part2(): Unit {
+        runCorruptUserLedgerChanges174(["group","duplicate"])
+    }
+    @TestCase
+    func actualPresentUserLedgerMissingDuplicateChangedOrForeignEvidenceNeverFallsBack174Part3(): Unit {
+        runCorruptUserLedgerChanges174(["changed","thread"])
+    }
+    @TestCase
+    func actualPresentUserLedgerMissingDuplicateChangedOrForeignEvidenceNeverFallsBack174Part4(): Unit {
+        runCorruptUserLedgerChanges174(["turn","run"])
+    }
+    @TestCase
+    func actualPresentUserLedgerMissingDuplicateChangedOrForeignEvidenceNeverFallsBack174Part5(): Unit {
+        runCorruptUserLedgerChanges174(["user"])
     }
     @TestCase
     func actualCheckpointTriggerChangingOnlyOriginalModelTranscriptRollsBackFullCopy174(): Unit {

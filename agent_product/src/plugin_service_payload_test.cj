@@ -99,9 +99,8 @@ class PluginServicePayloadTests {
         } finally { fixture.close() }
     }
 
-    @TestCase
-    func actualApprovalCannotUseMutatedArtifactOrOldConflictingMimeIdentity(): Unit {
-        for (mode in ["valid", "content", "mime"]) {
+    private func runPayloadApprovalMode(mode: String): Unit {
+        if (true) {
             let fixture = payloadProductFixture(approval: ApprovalMode.AlwaysAsk)
             try {
                 let thread = "payload-approval-" + mode
@@ -132,6 +131,21 @@ class PluginServicePayloadTests {
                 }
             } finally { fixture.close() }
         }
+    }
+
+    @TestCase
+    func actualApprovalCannotUseMutatedArtifactOrOldConflictingMimeIdentity(): Unit {
+        runPayloadApprovalMode("valid")
+    }
+
+    @TestCase
+    func actualApprovalCannotUseMutatedArtifactOrOldConflictingMimeIdentityContent(): Unit {
+        runPayloadApprovalMode("content")
+    }
+
+    @TestCase
+    func actualApprovalCannotUseMutatedArtifactOrOldConflictingMimeIdentityMime(): Unit {
+        runPayloadApprovalMode("mime")
     }
 
     @TestCase
