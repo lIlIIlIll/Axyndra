@@ -204,7 +204,7 @@ class InstalledWorkflowPeerResumeTests111 {
             @Expect(saved.messageCounter,0);@Expect(saved.messages.size,0);@Expect(saved.subagents[0].runId.value,old.runId.value)
             f.database.transaction{tx:SqliteTransaction=>
                 let rows=tx.query("SELECT r.outcome FROM operation_receipts r JOIN operations o ON o.id=r.operation_id JOIN operation_effect_records e ON e.operation_id=o.id WHERE e.tool_id='host.child.start' AND instr(o.normalized_plan,?)>0",
-                    [SqlParameter.Text("\"resume\"")])
+                    [SqlParameter.Text("6:resume")])
                 @Expect(rows.size,1);@Expect(rows[0].required(0),"unknown")
             }
         }finally{if(trigger){f.database.execute("DROP TRIGGER deny_peer_resume_111")};f.close()}

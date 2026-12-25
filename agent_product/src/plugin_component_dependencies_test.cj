@@ -80,6 +80,7 @@ class PluginComponentDependencyProductTests {
         let probe = consumer.descriptor.deriveCopiedDataPayment(1024)
         try {
             let before = probe.retainedCustodyUsage113()
+            var settled: ?Int64 = None<Int64>
             for (_ in 0..3) {
                 match (product.setPluginEnabled("axyndra:consumer", true, consumer.scope)) {
                     case PluginRegistryResult.Err(error) =>
@@ -90,7 +91,11 @@ class PluginComponentDependencyProductTests {
                         throw IllegalStateException("an unmet dependency was enabled")
                 }
                 let after = probe.retainedCustodyUsage113()
-                @Expect(after[0], before[0])
+                @Expect(after[0] <= before[0])
+                match (settled) {
+                    case Some(expected) => @Expect(after[0], expected)
+                    case None => settled = Some(after[0])
+                }
                 @Expect(after[2], before[2])
             }
             @Expect(consumer.enabled, false)

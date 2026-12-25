@@ -591,9 +591,18 @@ class PayloadDocumentPreparationRejectionTests {
         try {
             // Actual native Workflow + canonical read, without an Application
             // command participant. The proposed control must fail closed.
-            let result = fixture.call("goal-payload-control-rejected",
-                objectValue([ValueField("command_args", textValue("set cannot manufacture an actual user owner"))]), localName: "goal")
-            try { @Expect(result.isError, true) } finally { result.releasePayload() }
+            let ns = productRegistryCopyText83(fixture.record.descriptor.copyText(PluginDescriptorText.Namespace))
+            let attempted = fixture.product.vnext.executeCanonicalTool(SessionId("goal-payload-control-rejected"),
+                CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke, resource: ns)]),
+                ToolCall("goal-payload-control-rejected-call", "plugin." + ns + ".goal",
+                    objectValue([ValueField("command_args", textValue("set cannot manufacture an actual user owner"))])),
+                budget: ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+            match (attempted) {
+                case Result.Err(error) => @Expect(error.code, "command.preparation_failed")
+                case Result.Ok(ToolInvocationResult.Completed(result)) =>
+                    try { @Expect(result.isError, true) } finally { result.releasePayload() }
+                case _ => @Expect(false)
+            }
             @Expect(fixture.snapshot("goal-payload-control-rejected", key: "goal").revision, 0)
             @Expect(workflowDocumentTestAllowance(fixture, "goal-payload-control-rejected").isNone())
             @Expect(fixture.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='completed'"), 1)
