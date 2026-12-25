@@ -100,7 +100,30 @@ public func hostRegisterContextRead(catalog: ToolCatalog, host: HostJavaScriptPl
 
 // Own only private temporary copies. Cleanup failure retains its capacity
 // until a later close actually removes it; no separate execution registry.
-class HostContextReadExecutor <: ToolExecutor {
+class HostContextReadExecutor <: ToolExecutor & ToolApprovalPlanValidator {
+    public func validateFrozenApprovalPlan(_: ToolInvocationContext, _: ToolCall, plan: NormalizedOperationPlan): Result<Unit> {
+        if (httpIntentText(plan.canonicalArguments, "schema") != CONTEXT_READ_RESOURCE_SCHEMA) { return Result.Ok(()) }
+        match (plan.canonicalArguments.field("resources")) {
+            case Some(resources) where resources.unifiedKind == ValueKind.List =>
+                for (item in resources.items) {
+                    let kind = httpIntentText(item, "kind")
+                    let source = httpIntentText(item, "source")
+                    let witness = httpIntentText(item, "witness")
+                    if (kind != "reference" && source != "" && witness != "") {
+                        match (hostReadResourceWitness(source)) {
+                            case Result.Ok(current) =>
+                                if (current != witness) {
+                                    return hostPluginResourceError("context.read_resource_changed",
+                                        "context read resource identity changed while approval was pending")
+                                }
+                            case Result.Err(error) => return Result.Err(error)
+                        }
+                    }
+                }
+            case _ => ()
+        }
+        Result.Ok(())
+    }
     private let host: HostJavaScriptPluginHost
     private let operations: OperationRuntimePort
     private let documentObserver: ?PluginDocumentReadObserver

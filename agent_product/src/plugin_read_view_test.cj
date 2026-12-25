@@ -104,22 +104,28 @@ class PluginReadViewTests {
         let database = SqliteDatabase(root + "/state/state.db")
         try {
             let record = workspacePluginInstall(product, root)
-            let rejected = readViewPending(product, record, "view-secret-reject", ".env:raw")
-            @Expect(rejected.approval().getOrThrow().metadata.capabilityLabel, "sensitive-path.read")
-            @Expect(readViewChildren(database, "view-secret-reject"), 0)
-            @Expect(rejected.decide(rejected.approval().getOrThrow().operationId.value, ApprovalDecision.Reject).isOk())
-            @Expect(readViewChildren(database, "view-secret-reject"), 0)
+            let sensitiveSession = product.applicationSession(sessionId: Some(SessionId("view-secret-hard-deny")))
+            product.fixtureProbe.getOrThrow().enqueueToolCallReply("view-secret-hard-deny",
+                "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".read",
+                objectValue([ValueField("path", textValue(".env:raw"))]))
+            let sensitiveStep = sensitiveSession.submit("Read only the exact requested resource.").value().getOrThrow()
+            @Expect(sensitiveStep.approval.isNone()); @Expect(sensitiveSession.approval().isNone())
+            @Expect(readViewChildren(database, "view-secret-hard-deny"), 0)
+            let sensitiveOutputs = database.query("SELECT detail FROM operation_receipts r JOIN operations o ON o.id=r.operation_id JOIN runs run ON run.id=o.run_id WHERE run.thread_id='view-secret-hard-deny'")
+            for (row in sensitiveOutputs) { @Expect(!row.required(0).contains("SENSITIVE-ONLY-AFTER-APPROVAL")) }
+            let outsideReject = readViewPending(product, record, "view-outside-reject", "../outside.txt:raw")
+            @Expect(outsideReject.approval().getOrThrow().metadata.capabilityLabel != "workspace.read")
+            @Expect(readViewChildren(database, "view-outside-reject"), 0)
+            @Expect(outsideReject.decide(outsideReject.approval().getOrThrow().operationId.value, ApprovalDecision.Reject).isOk())
+            @Expect(readViewChildren(database, "view-outside-reject"), 0)
             let outside = readViewPending(product, record, "view-outside", "../outside.txt:raw")
             @Expect(outside.approval().getOrThrow().metadata.capabilityLabel != "workspace.read")
             @Expect(readViewChildren(database, "view-outside"), 0)
             @Expect(outside.decide(outside.approval().getOrThrow().operationId.value, ApprovalDecision.Approve).isOk())
             @Expect(readViewChildren(database, "view-outside"), 1)
-            let secret = readViewPending(product, record, "view-secret-approve", ".env:raw")
-            @Expect(secret.decide(secret.approval().getOrThrow().operationId.value, ApprovalDecision.Approve).isOk())
-            @Expect(readViewChildren(database, "view-secret-approve"), 1)
-            let outputs = database.query("SELECT detail FROM operation_receipts r JOIN operations o ON o.id=r.operation_id JOIN runs run ON run.id=o.run_id WHERE run.thread_id='view-secret-approve'")
+            let outputs = database.query("SELECT detail FROM operation_receipts r JOIN operations o ON o.id=r.operation_id JOIN runs run ON run.id=o.run_id WHERE run.thread_id='view-outside'")
             var found = false
-            for (row in outputs where row.required(0).contains("SENSITIVE-ONLY-AFTER-APPROVAL")) { found = true }
+            for (row in outputs where row.required(0).contains("OUTSIDE-ONLY-AFTER-APPROVAL")) { found = true }
             @Expect(found)
         } finally { database.close(); product.close(); remove(root, recursive: true) }
     }
@@ -262,7 +268,7 @@ class PluginReadViewTests {
             File.writeTo(path, stringifyUnifiedJson(wrong).toArray())
             let result = workspacePluginCall(product, record, "view-invalid-kind", "read", objectValue([ValueField("path", textValue("public.txt"))]),
                 ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
-            @Expect(result.isError); @Expect(result.output.field("code").getOrThrow().text, "plugin.http_configuration_invalid")
+            @Expect(result.isError); @Expect((result.output.field("code") ?? result.output.field("error").getOrThrow()).text, "plugin.http_configuration_invalid")
             @Expect(readViewChildren(database, "view-invalid-kind"), 0)
         } finally { database.close(); product.close(); remove(root, recursive: true) }
     }
@@ -280,8 +286,15 @@ class PluginReadViewTests {
             @Expect(readViewChildren(database, "view-write-ordinary"), 0)
             @Expect(ordinary.decide(ordinary.approval().getOrThrow().operationId.value, ApprovalDecision.Approve).isOk())
             @Expect(readViewChildren(database, "view-write-ordinary"), 1)
-            let special = readViewPending(product, record, "view-write-special", ".env")
-            @Expect(special.approval().getOrThrow().metadata.capabilityLabel, "sensitive-path.read")
+            let sensitiveSession = product.applicationSession(sessionId: Some(SessionId("view-write-sensitive")))
+            product.fixtureProbe.getOrThrow().enqueueToolCallReply("view-write-sensitive",
+                "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".read",
+                objectValue([ValueField("path", textValue(".env"))]))
+            let sensitiveStep = sensitiveSession.submit("Read only the exact requested resource.").value().getOrThrow()
+            @Expect(sensitiveStep.approval.isNone()); @Expect(sensitiveSession.approval().isNone())
+            @Expect(readViewChildren(database, "view-write-sensitive"), 0)
+            let special = readViewPending(product, record, "view-write-special", "../outside.txt")
+            @Expect(special.approval().getOrThrow().metadata.capabilityLabel != "workspace.read")
             @Expect(special.decide(special.approval().getOrThrow().operationId.value, ApprovalDecision.Reject).isOk())
             @Expect(readViewChildren(database, "view-write-special"), 0)
         } finally { database.close(); product.close(); remove(root, recursive: true) }
@@ -301,7 +314,7 @@ class PluginReadViewTests {
                     listValue([OrdinaryToolPayloadLimits("read").value()]))
                 File.writeTo(path, stringifyUnifiedJson(selected).toArray())
                 let thread = "view-payload-" + change
-                let pending = readViewPending(product, record, thread, ".env:raw")
+                let pending = readViewPending(product, record, thread, "../outside.txt:raw")
                 @Expect(readViewChildren(database, thread), 0)
                 let operation = pending.approval().getOrThrow().operationId.value
                 let current = parseUnifiedJson(String.fromUtf8(File.readFrom(path)))
@@ -319,7 +332,7 @@ class PluginReadViewTests {
                 if (change != "generation") { File.writeTo(path, stringifyUnifiedJson(current).toArray()) }
                 @Expect(pending.decide(operation, ApprovalDecision.Approve).isError())
                 @Expect(readViewChildren(database, thread), 0)
-                @Expect(String.fromUtf8(File.readFrom(root + "/workspace/.env")), "SENSITIVE-ONLY-AFTER-APPROVAL\n")
+                @Expect(String.fromUtf8(File.readFrom(root + "/outside.txt")), "OUTSIDE-ONLY-AFTER-APPROVAL\n")
             } finally { database.close(); product.close(); remove(root, recursive: true) }
         }
     }

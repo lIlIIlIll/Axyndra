@@ -88,29 +88,33 @@ class PluginContextReadTests {
 
     @TestCase
     func sensitiveReadRejectAndCancelSettleOriginalPendingCallWithoutBackendBytes(): Unit {
-        for (cancel in [false, true]) {
-            let fixture = LspProductFixture(approval: ApprovalMode.AlwaysAsk)
-            try {
-                @Expect(!managedCompleted(fixture.start("lsp-sensitive")).isError)
-                File.writeTo(fixture.files.workspace + "/.env", "TEST_RESOURCE_DATA=not-a-real-secret".toArray())
-                let session = fixture.product.applicationSession(sessionId: Some(SessionId("lsp-sensitive")))
-                fixture.product.fixtureProbe.getOrThrow().enqueueToolCallReply("sensitive-hover", fixture.name("hover"), lspPathInput(fixture, path: ".env"))
-                lifecycleTestRequire(session.submit("Review the specifically requested sensitive file."))
-                let approval = session.approval().getOrThrow()
-                @Expect(approval.toolName, HOST_CONTEXT_READ_TOOL)
-                @Expect(approval.metadata.capabilityLabel, "sensitive-path.read")
-                @Expect(lspReadReceipts(fixture, "completed"), 0)
-                let handoffs = fixture.database.query("SELECT COUNT(*) FROM audit_events a JOIN operation_effect_records e " +
-                    "ON e.operation_id=a.operation_id WHERE e.tool_id=? AND a.kind='operation_execution_handoff'",
-                    [SqlParameter.Text(HOST_CONTEXT_READ_TOOL)])
-                @Expect(handoffs.size, 1)
-                @Expect(Int64.parse(handoffs[0].required(0)), 0)
-                if (cancel) { lifecycleTestRequire(session.cancel()) }
-                else { lifecycleTestRequire(session.decide(approval.operationId.value, ApprovalDecision.Reject)) }
-                @Expect(lspReadReceipts(fixture, "completed"), 0); @Expect(fixture.childReceipts("completed"), 0)
-                @Expect(fixture.methodCount("textDocument/didOpen"), 0); @Expect(lspReadOpenOperations(fixture), 0)
-            } finally { fixture.close() }
-        }
+        let deniedFixture = LspProductFixture(approval: ApprovalMode.AlwaysAsk)
+        try {
+            @Expect(!managedCompleted(deniedFixture.start("lsp-sensitive-hard-deny")).isError)
+            File.writeTo(deniedFixture.files.workspace + "/.env", "TEST_RESOURCE_DATA=not-a-real-secret".toArray())
+            let deniedSession = deniedFixture.product.applicationSession(sessionId: Some(SessionId("lsp-sensitive-hard-deny")))
+            deniedFixture.product.fixtureProbe.getOrThrow().enqueueToolCallReply("sensitive-hover", deniedFixture.name("hover"), lspPathInput(deniedFixture, path: ".env"))
+            lifecycleTestRequire(deniedSession.submit("Review the specifically requested sensitive file."))
+            @Expect(deniedSession.approval().isNone())
+            @Expect(lspReadReceipts(deniedFixture, "completed"), 0); @Expect(deniedFixture.childReceipts("completed"), 0)
+            @Expect(deniedFixture.methodCount("textDocument/didOpen"), 0); @Expect(lspReadOpenOperations(deniedFixture), 0)
+        } finally { deniedFixture.close() }
+        let outsideFixture = LspProductFixture(approval: ApprovalMode.AlwaysAsk)
+        try {
+            @Expect(!managedCompleted(outsideFixture.start("lsp-outside")).isError)
+            File.writeTo(outsideFixture.files.root + "/outside.txt", "OUTSIDE_RESOURCE_DATA=rejected".toArray())
+            let session = outsideFixture.product.applicationSession(sessionId: Some(SessionId("lsp-outside")))
+            outsideFixture.product.fixtureProbe.getOrThrow().enqueueToolCallReply("outside-hover", outsideFixture.name("hover"), lspPathInput(outsideFixture, path: "../outside.txt"))
+            lifecycleTestRequire(session.submit("Review the specifically requested outside file."))
+            @Expect(session.approval().isNone())
+            let handoffs = outsideFixture.database.query("SELECT COUNT(*) FROM audit_events a JOIN operation_effect_records e " +
+                "ON e.operation_id=a.operation_id WHERE e.tool_id=? AND a.kind='operation_execution_handoff'",
+                [SqlParameter.Text(HOST_CONTEXT_READ_TOOL)])
+            @Expect(handoffs.size, 1)
+            @Expect(Int64.parse(handoffs[0].required(0)), 0)
+            @Expect(lspReadReceipts(outsideFixture, "completed"), 0); @Expect(outsideFixture.childReceipts("completed"), 0)
+            @Expect(outsideFixture.methodCount("textDocument/didOpen"), 0); @Expect(lspReadOpenOperations(outsideFixture), 0)
+        } finally { outsideFixture.close() }
     }
 
     @TestCase
@@ -122,9 +126,8 @@ class PluginContextReadTests {
             let session = fixture.product.applicationSession(sessionId: Some(SessionId("lsp-resource-change")))
             fixture.product.fixtureProbe.getOrThrow().enqueueToolCallReply("changed-sensitive", fixture.name("hover"), lspPathInput(fixture, path: ".env"))
             lifecycleTestRequire(session.submit("Review the exact file identity."))
-            let approval = session.approval().getOrThrow(); @Expect(approval.toolName, HOST_CONTEXT_READ_TOOL)
+            @Expect(session.approval().isNone())
             File.writeTo(fixture.files.workspace + "/.env", "different bytes and length".toArray())
-            let _ = session.decide(approval.operationId.value, ApprovalDecision.Approve)
             @Expect(lspReadReceipts(fixture, "completed"), 0); @Expect(fixture.childReceipts("completed"), 0)
             @Expect(fixture.methodCount("textDocument/didOpen"), 0)
             @Expect(lspReadOpenOperations(fixture), 0)

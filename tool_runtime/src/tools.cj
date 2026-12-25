@@ -5976,7 +5976,7 @@ public class ToolPipeline {
                 fact.origin.configurationDigest != read.configurationDigest ||
                 fact.origin.projectionDigest != contextReadProjectionDigest(context.contextProjection) ||
                 !isContextReadPlan(readPlan) || (index == readFacts.size - 1 &&
-                    canonicalAgentValue(readPlan.canonicalArguments) != canonicalAgentValue(request))) {
+                    !contextReadPlanMatchesRequest(readPlan.canonicalArguments, request))) {
                 return Result.Err(AgentError(AgentErrorKind.Conflict,
                     "tool.approval_read_changed", "review read differs from the retained original source and completed fact")) }
         }
@@ -6077,6 +6077,13 @@ public class ToolPipeline {
         let canonical=ToolCall(pipelineCall204(context, prepared).callId,pipelineCall204(context, prepared).name,plan.canonicalArguments)
         if (!sameNormalizedOperationPlan(plan, normalizedToolOperationPlan(context, canonical, registration.descriptor.resolved(canonical)))) {
             return Result.Err(AgentError(AgentErrorKind.Conflict, "context.read_approval_changed", "read target or authority changed while approval was pending")) }
+        match (registration.executor as ToolApprovalPlanValidator) {
+            case Some(validator) => match (validator.validateFrozenApprovalPlan(context, canonical, plan)) {
+                case Result.Err(error) => return Result.Err(error)
+                case Result.Ok(_) => ()
+            }
+            case None => ()
+        }
         Result.Ok(())
     
             })
@@ -6091,12 +6098,42 @@ public class ToolPipeline {
         }
     }
 
+    private func contextReadPlanMatchesRequest(planArgs: AgentValue, request: AgentValue): Bool {
+        if (canonicalAgentValue(planArgs) == canonicalAgentValue(request)) { return true }
+        let planSchema = match (planArgs.field("schema")) { case Some(v) => v.text; case None => "" }
+        let reqSchema = match (request.field("schema")) { case Some(v) => v.text; case None => "" }
+        if (planSchema != CONTEXT_READ_RESOURCE_SCHEMA || reqSchema != CONTEXT_READ_RESOURCE_SCHEMA) { return false }
+        let planBinding = match (planArgs.field("binding")) { case Some(v) => v; case None => return false }
+        let reqBinding = match (request.field("binding")) { case Some(v) => v; case None => return false }
+        if (canonicalAgentValue(planBinding) != canonicalAgentValue(reqBinding)) { return false }
+        let planResources = match (planArgs.field("resources")) { case Some(v) => v; case None => return false }
+        let reqResources = match (request.field("resources")) { case Some(v) => v; case None => return false }
+        if (planResources.unifiedKind != ValueKind.List || reqResources.unifiedKind != ValueKind.List || reqResources.items.isEmpty()) { return false }
+        for (reqItem in reqResources.items) {
+            let reqPath = match (reqItem.field("path")) { case Some(v) => v.text; case None => return false }
+            var matched = false
+            for (planItem in planResources.items) {
+                let planPath = match (planItem.field("path")) { case Some(v) => v.text; case None => "" }
+                if (planPath == reqPath || planPath.startsWith(reqPath + "/")) { matched = true; break }
+            }
+            if (!matched) { return false }
+        }
+        true
+    }
+
     private func validateFrozenApprovalTarget(context: ToolInvocationContext, call: ToolCall,
         plan: NormalizedOperationPlan, decision: ApprovalDecision): Result<Unit> {
         match (decision) { case ApprovalDecision.Reject | ApprovalDecision.RejectWithReason(_) => return Result.Ok(())
             case _ => () }
         let registration = match (registrationForRun(context, call.name)) {
             case Some(value) => value; case None => return Result.Ok(()) }
+        match (registration.executor as ToolApprovalPlanValidator) {
+            case Some(validator) => match (validator.validateFrozenApprovalPlan(context, call, plan)) {
+                case Result.Err(error) => return Result.Err(error)
+                case Result.Ok(_) => ()
+            }
+            case None => ()
+        }
         let target = match (registration.executor as ToolApprovalTargetValidator) {
             case Some(value) => value; case None => return Result.Ok(()) }
         if (!target.requiresFrozenTargetValidation()) { return Result.Ok(()) }

@@ -747,6 +747,44 @@ public open class HostJavaScriptPluginHost {
         generation: UInt64): Result<AgentValue> {
         hostValidatePluginReadViewParent(this, settingsRoot, prepared.operationPlan, namespace, tool, generation)
     }
+    func validateFrozenReadViewPlan(plan: NormalizedOperationPlan, namespace: String, tool: String,
+        generation: UInt64): Result<Unit> {
+        if (!FrozenPluginPlanRule.ReadViewParent.matches(plan)) { return Result.Ok(()) }
+        match (hostCheckCurrentReadViewParent(this, settingsRoot, namespace, tool, generation, { rule => rule.matches(plan) })) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
+        }
+        match (plan.canonicalArguments.field("host_plan")) {
+            case Some(hostPlan) => match (hostPlan.field("intents")) {
+                case Some(intents) where intents.unifiedKind == ValueKind.List =>
+                    for (intent in intents.items) {
+                        match (intent.field("resources")) {
+                            case Some(resources) where resources.unifiedKind == ValueKind.List =>
+                                for (item in resources.items) {
+                                    let kind = httpIntentText(item, "kind")
+                                    let source = httpIntentText(item, "source")
+                                    let witness = httpIntentText(item, "witness")
+                                    if (kind != "reference" && source != "" && witness != "") {
+                                        match (hostReadResourceWitness(source)) {
+                                            case Result.Ok(current) =>
+                                                if (current != witness) {
+                                                    return hostPluginResourceError("read_view.resource_changed",
+                                                        "read resource identity changed while approval was pending")
+                                                }
+                                            case Result.Err(error) => return Result.Err(error)
+                                        }
+                                    }
+                                }
+                            case _ => ()
+                        }
+                    }
+                case _ => ()
+            }
+            case None => ()
+        }
+        Result.Ok(())
+    }
+
     func checkReadViewInput(prepared: PreparedToolInvocation, namespace: String, tool: String,
         generation: UInt64): Result<Unit> {
         match (hostCheckCurrentReadViewParent(this, settingsRoot, namespace, tool, generation,
@@ -2811,7 +2849,10 @@ class HostToolExecutionCancellationObservation {
     }
 }
 
-public class HostJavaScriptPluginToolExecutor <: ToolExecutor & OwnedToolExecutor & OwnedPersistedToolResultObserver {
+public class HostJavaScriptPluginToolExecutor <: ToolExecutor & OwnedToolExecutor & OwnedPersistedToolResultObserver & ToolApprovalPlanValidator {
+    public func validateFrozenApprovalPlan(_: ToolInvocationContext, _: ToolCall, plan: NormalizedOperationPlan): Result<Unit> {
+        host.validateFrozenReadViewPlan(plan, extensionId, toolName, instanceGeneration)
+    }
     private let host: HostJavaScriptPluginHost
     private let extensionId: String
     private let toolName: String
