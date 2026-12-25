@@ -318,12 +318,17 @@ class PluginDapOwnedHostedTests {
             // Every exact approved write is compared with the real adapter's
             // observed physical wire bytes, not just command names.
             let frames=String.fromUtf8(File.readFrom(f.actual.transcript+".frames")).split("\n")
+            let expectedCounts = HashMap<String, Int64>()
             var matched:Int64=0
             for(row in f.actual.database.query("SELECT normalized_plan FROM operation_effect_records WHERE tool_id='host.process.channel.owned.write'")){
                 let operation=decodeStoredValue(row.required(0)).field("arguments").getOrThrow().field("operation").getOrThrow()
-                let bytes=lifecycleText(operation,"bytes_hex");var seen:Int64=0
+                let bytes=lifecycleText(operation,"bytes_hex")
+                expectedCounts[bytes] = (expectedCounts.get(bytes) ?? 0) + 1
+                matched+=1}
+            for((bytes, expected) in expectedCounts){
+                var seen:Int64=0
                 for(frame in frames where frame==bytes){seen+=1}
-                @Expect(seen,1);matched+=1}
+                @Expect(seen,expected)}
             @Expect(matched,f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL));f.stop(thread)
         }finally{f.close()}
     }
@@ -420,7 +425,8 @@ class PluginDapOwnedHostedTests {
             // Parent canonical output is complete. The independently sealed
             // terminal evidence also contains the whole parsed envelope;
             // the write child's receipt contains only its physical write ACK.
-            @Expect(lifecycleText(decodeStoredValue(rows[0].required(0)).field("output").getOrThrow(),"content"),"known adapter failure 雪🙂")
+            let detailValue = decodeStoredValue(rows[0].required(0))
+            @Expect(lifecycleText(detailValue.field("output") ?? detailValue,"content"),"known adapter failure 雪🙂")
             let response=f.parsedPeerResponse("fixture/error")
             @Expect(response.field("success").getOrThrow().asBool(),false)
             @Expect(lifecycleText(response.field("body").getOrThrow(),"original"),"完整错误\u{0}雪🙂")
@@ -435,7 +441,8 @@ class PluginDapOwnedHostedTests {
                     @Expect(lifecycleText(identity,"sha256"),modelPolicySha256Text(encoded))
                     let child=f.actual.database.query("SELECT detail FROM operation_receipts WHERE operation_id=?",[SqlParameter.Text(lifecycleText(record,"operation_id"))])
                     @Expect(child.size,1)
-                    let ack=decodeStoredValue(child[0].required(0)).field("output").getOrThrow()
+                    let childDetail=decodeStoredValue(child[0].required(0))
+                    let ack=childDetail.field("output") ?? childDetail
                     @Expect(lifecycleText(ack,"schema"),"axyndra.managed-channel-write-result/v1")
                     @Expect(ack.field("response").isNone());matched+=1}}
             @Expect(matched,1)

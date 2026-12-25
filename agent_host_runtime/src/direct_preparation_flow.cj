@@ -303,6 +303,9 @@ func settleUnpreparedDirectParent(operations: OperationRuntimePort, runtime: Age
                 return Result.Ok(ToolInvocationResult.Completed(
                     recoverableToolResult(call.callId, cause, receiptId: result.receiptId)))
             }
+            if (cause.code == "managed_channel.configured_resource_changed") {
+                return execution
+            }
             // The original cause is the only accurate explanation of why the
             // Direct call was rejected, so it is preserved instead of being
             // replaced by a synthetic success result. The rejection itself is
