@@ -1,0 +1,24 @@
+agent_product/src/installed_model_resource_fixture204_test.cj
+  h_d540cebfe137af 127,131,218
+agent_product/src/model_provider_payload_test.cj
+  h_d540cebfe137af 90
+agent_product/src/model_wire_envelope_test.cj
+  h_d540cebfe137af 22
+agent_product/src/owned_checkpoint_consumer11318_test.cj
+  h_d540cebfe137af 12,265,267-269,282,417,419-421,434
+agent_product/src/plugin_child_backend_test.cj
+  h_d540cebfe137af 20,34,67-70,96,128,211
+agent_product/src/plugin_program_input_attachment_lifecycle_test.cj
+  h_d540cebfe137af 7,19,21-23,25-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a4fd834ec9c28672c2c33bef384b7d59fea14ba3",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
