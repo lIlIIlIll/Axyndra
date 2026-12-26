@@ -1,0 +1,14 @@
+scripts/product_unit_gate.py
+  h_d540cebfe137af 281-284
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7adbb81f4815ee22a46f5ef4fb9984a4fa74b4c6",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
