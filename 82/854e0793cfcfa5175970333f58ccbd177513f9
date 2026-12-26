@@ -1,0 +1,18 @@
+agent_product/src/plugin_component_dependencies_test.cj
+  h_d540cebfe137af 83,94-98
+agent_product/src/plugin_peer_resume_test.cj
+  h_d540cebfe137af 207
+agent_product/src/plugin_workflow_document_test.cj
+  h_d540cebfe137af 594-605
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "82854e0793cfcfa5175970333f58ccbd177513f9",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
