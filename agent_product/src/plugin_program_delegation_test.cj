@@ -155,9 +155,16 @@ class PluginProgramDelegationTests {
     func actualReadviewProcessOutputFailureCannotPublishProgramSuccess(): Unit {
         let f = ProgramDelegationFixture()
         try {
-            File.writeTo(f.root + "/workspace/first.txt", Array<Byte>(40000, repeat: 65))
-            let budget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1,
+            let strictBudget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1,
                 processLimits: ExecutionResourceLimits(maxOutputBytes: 16384))
+            let strictRefused = f.direct("program-strict-limit", f.input(), strictBudget)
+            @Expect(match (strictRefused) {
+                case Result.Err(error) => error.code == "plugin.resource_limit_unavailable"
+                case _ => false
+            })
+            @Expect(f.children("program-strict-limit"), 0)
+            File.writeTo(f.root + "/workspace/first.txt", Array<Byte>(40000, repeat: 0))
+            let budget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1)
             let result = f.direct("program-output-failure", f.input(), budget)
             @Expect(f.completed(result).isError)
             @Expect(f.children("program-output-failure"), 2)
