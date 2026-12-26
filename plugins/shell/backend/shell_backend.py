@@ -343,10 +343,15 @@ def main():
     parser.add_argument("--readonly", action="store_true")
     parser.add_argument("--oneshot", action="store_true")
     parser.add_argument("--stream-output", action="store_true")
+    parser.add_argument("--output-bytes", type=int, default=None)
     options = parser.parse_args()
+    default_output_bytes = 16777216 if options.stream_output else 24576
+    output_bytes = default_output_bytes if options.output_bytes is None else options.output_bytes
+    if output_bytes < 1 or output_bytes > default_output_bytes:
+        parser.error("--output-bytes must be between 1 and " + str(default_output_bytes))
     executor = ShellExecutor(options.workspace, readonly=options.readonly,
                              persistent=not options.oneshot, bash=options.bash,
-                             output_bytes=16777216 if options.stream_output else 24576)
+                             output_bytes=output_bytes)
     def interrupted(signum, _frame):
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, interrupted)
