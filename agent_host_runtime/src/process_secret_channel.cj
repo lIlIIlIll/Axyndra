@@ -7,6 +7,7 @@ import std.collection.*
 import std.sync.*
 
 class HostProcessFilteredStream {
+    let lock = Mutex()
     let gate: HostTransportOutputGate
     var ready: Array<Byte> = []
     var eof = false
@@ -24,7 +25,6 @@ class HostProcessFilteredStream {
 // release LocalProcessPort's retained native owner.
 public class HostProcessSecretChannel <: ProcessChannel & HostManagedChannelPhysicalProcessObservation & HostManagedChannelNamespaceObservation {
     private let raw: ProcessChannel
-    private let readLock = Mutex()
     private let closed = AtomicBool(false)
     private let failed = AtomicBool(false)
     private let stdout: HostProcessFilteredStream
@@ -61,10 +61,10 @@ public class HostProcessSecretChannel <: ProcessChannel & HostManagedChannelPhys
         if (maxBytes < 1 || maxBytes > 16384 || waitMillis < 0 || waitMillis > 1000) {
             return hostProcessEnvironmentChannelError("process.channel_read_invalid")
         }
-        readLock.lock()
+        let selected = match (stream) { case ProcessChannelStream.Stdout => stdout; case ProcessChannelStream.Stderr => stderr }
+        selected.lock.lock()
         try {
             if (closed.load() || failed.load()) { return hostProcessEnvironmentChannelError("process.channel_closed") }
-            let selected = match (stream) { case ProcessChannelStream.Stdout => stdout; case ProcessChannelStream.Stderr => stderr }
             if (selected.ready.isEmpty() && !selected.eof) {
                 let received = match (raw.read(stream, 8192, waitMillis)) {
                     case Result.Err(_) => return withhold()
@@ -84,7 +84,7 @@ public class HostProcessSecretChannel <: ProcessChannel & HostManagedChannelPhys
             let bytes = selected.ready[..count].clone(); selected.ready = selected.ready[count..].clone()
             Result.Ok(ProcessChannelRead(bytes, selected.eof && selected.ready.isEmpty()))
         } catch (_: Exception) { withhold() }
-        finally { readLock.unlock() }
+        finally { selected.lock.unlock() }
     }
     public func write(bytes: Array<Byte>): Result<Unit> {
         if (closed.load() || failed.load()) { return hostProcessEnvironmentChannelError("process.channel_closed") }
