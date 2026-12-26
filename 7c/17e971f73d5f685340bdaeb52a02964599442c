@@ -1,0 +1,26 @@
+agent_host_runtime/src/canonical_tool_gateway.cj
+  h_d540cebfe137af 401-403,414-419
+agent_host_runtime/src/plugin_context_read.cj
+  h_d540cebfe137af 51
+agent_host_runtime/src/plugin_read_view_parameter_context.cj
+  h_d540cebfe137af 32,53-66
+agent_host_runtime/src/plugin_read_view_parameter_reference.cj
+  h_d540cebfe137af 104-108
+agent_host_runtime/src/plugin_read_view_preparation.cj
+  h_d540cebfe137af 66,85,88,332-335
+agent_product/src/selected_native_readonly_shell_test.cj
+  h_d540cebfe137af 3-369
+agent_product/src/selected_native_tool_frontend.cj
+  h_d540cebfe137af 34,36-39,44-45,96-99,151,176-177,181-182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7c17e971f73d5f685340bdaeb52a02964599442c",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
