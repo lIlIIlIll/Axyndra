@@ -1,0 +1,16 @@
+agent_host_runtime/src/direct_preparation_flow.cj
+  h_d540cebfe137af 306-308
+agent_product/src/plugin_dap_owned_hosted_test.cj
+  h_d540cebfe137af 321,325-329,331,428-429,444-445
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "45d49cd2d29c24aacabb168f608f481d29e0aa3d",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
