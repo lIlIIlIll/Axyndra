@@ -1,0 +1,18 @@
+agent_host_runtime/src/plugin_peer_preparation_snapshot.cj
+  h_d540cebfe137af 34,80-83,86-88
+agent_product/src/task_product.cj
+  h_d540cebfe137af 3278-3282,3817-3824
+plugins/workflow/src/delegation_policy.cj
+  h_d540cebfe137af 439-445
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "424d001b2fcc62375e0dd44c12546e3766616c28",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
