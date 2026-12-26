@@ -1,0 +1,32 @@
+agent_domain/src/json_field_stream_projection.cj
+  h_d540cebfe137af 54-60,370-386
+agent_host_runtime/src/host_latest_journal_stream_input.cj
+  h_d540cebfe137af 65,125
+agent_host_runtime/src/javascript_plugin_host.cj
+  h_d540cebfe137af 1966-1967,3484-3485
+agent_host_runtime/src/plugin_context_read.cj
+  h_d540cebfe137af 89-91
+agent_host_runtime/src/plugin_peer_read_fact.cj
+  h_d540cebfe137af 47
+agent_host_runtime/src/plugin_peer_read_resolver.cj
+  h_d540cebfe137af 103
+agent_host_runtime/src/plugin_primitive_configuration.cj
+  h_d540cebfe137af 134,630-631
+agent_product/src/plugin_child_async_test.cj
+  h_d540cebfe137af 83
+agent_product/src/plugin_peer_resume_test.cj
+  h_d540cebfe137af 18-19,85,98
+agent_store/src/database.cj
+  h_d540cebfe137af 1953,1956-1965,2023,2080
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ba36c57e09095a30f9d4b91a9ea51d10bdf2927b",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
