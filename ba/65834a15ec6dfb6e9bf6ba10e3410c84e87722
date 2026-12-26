@@ -1,0 +1,20 @@
+agent_product/src/completed_user_model_history174_test.cj
+  h_d540cebfe137af 273-274,313-332
+agent_product/src/plugin_dap_owned_hosted_test.cj
+  h_d540cebfe137af 363,367,409-418,654-655,675-684
+agent_product/src/plugin_dap_owned_scope_cleanup_test.cj
+  h_d540cebfe137af 96,101,120,126-135
+agent_product/src/plugin_service_payload_test.cj
+  h_d540cebfe137af 102-103,135-149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ba65834a15ec6dfb6e9bf6ba10e3410c84e87722",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
