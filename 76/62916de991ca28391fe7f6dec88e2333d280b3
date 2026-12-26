@@ -1,0 +1,44 @@
+agent_core/src/tool_batch.cj
+  h_d540cebfe137af 307-318,335-342
+agent_extension_runtime/src/javascript_host.cj
+  h_d540cebfe137af 672,1562
+agent_host_runtime/src/direct_preparation_flow.cj
+  h_d540cebfe137af 186-192
+agent_host_runtime/src/host_managed_channel_owned_session.cj
+  h_d540cebfe137af 99-103
+agent_host_runtime/src/plugin_channel_service.cj
+  h_d540cebfe137af 201
+agent_host_runtime/src/plugin_context_read.cj
+  h_d540cebfe137af 112
+agent_host_runtime/src/plugin_lifecycle_manager.cj
+  h_d540cebfe137af 699,703-704,789,793-794
+agent_host_runtime/src/plugin_lifecycle_owner.cj
+  h_d540cebfe137af 748,756-758,764-765,772,782,788-792,798
+agent_host_runtime/src/process_channel.cj
+  h_d540cebfe137af 282
+agent_product/src/plugin_dap_owned_hosted_test.cj
+  h_d540cebfe137af 499
+agent_product/src/plugin_lsp_service_test.cj
+  h_d540cebfe137af 75,205
+agent_product/src/plugin_service_payload_test.cj
+  h_d540cebfe137af 21-23
+agent_store/src/operation_runtime_store.cj
+  h_d540cebfe137af 439
+libs/process4cj/native/process4cj_native.c
+  h_d540cebfe137af 693
+libs/process4cj/src/guarded_process_input.cj
+  h_d540cebfe137af 14-17,33
+libs/process4cj/src/process.cj
+  h_d540cebfe137af 831,1062-1063,1301,1307
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7662916de991ca28391fe7f6dec88e2333d280b3",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
