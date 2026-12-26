@@ -1,0 +1,20 @@
+agent_core/src/core.cj
+  h_d540cebfe137af 4198-4199
+agent_product/src/owned_canonical_policy193_test.cj
+  h_d540cebfe137af 60-61
+agent_product/src/plugin_child_backend_test.cj
+  h_d540cebfe137af 142
+agent_product/src/skills_migration_test.cj
+  h_d540cebfe137af 33-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "090e3f69082c75f25aac82303b61dea9ea06c04a",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
