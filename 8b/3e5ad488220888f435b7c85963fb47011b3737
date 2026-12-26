@@ -1,0 +1,66 @@
+agent_host_runtime/src/plugin_context_window_data_scope.cj
+  h_d540cebfe137af 44,60
+agent_host_runtime/src/plugin_document_context_configuration.cj
+  h_d540cebfe137af 20,24-27,32-43,46
+agent_host_runtime/src/plugin_document_context_window_configuration.cj
+  h_d540cebfe137af 4,21,25-27,33,37,42
+agent_plugin_registry/src/registry_execution_pin.cj
+  h_d540cebfe137af 256
+agent_plugin_registry/src/registry_writer.cj
+  h_d540cebfe137af 63
+agent_product/src/plugin_document_storage_assembly.cj
+  h_d540cebfe137af 8,12-47,59,68,70-71,78-79
+agent_product/src/plugin_initial_context_journal.cj
+  h_d540cebfe137af 177-181
+agent_product/src/plugin_initial_context_window.cj
+  h_d540cebfe137af 76,125-126,139-143,219
+agent_product/src/plugin_memory_latest_journal_application_test.cj
+  h_d540cebfe137af 72-73
+agent_product/src/plugin_memory_policy_test.cj
+  h_d540cebfe137af 77-82,84-85,88,114,120-121,126-127,130,133-137,329-334,338,370,381-396,437,479-492
+agent_store/src/plugin_document_operation.cj
+  h_d540cebfe137af 20-29
+agent_store/src/plugin_document_payload.cj
+  h_d540cebfe137af 53-85,92-95
+agent_store/src/plugin_document_payload_commit.cj
+  h_d540cebfe137af 55,70-71,75-98
+agent_store/src/plugin_document_payload_intent.cj
+  h_d540cebfe137af 16-30,32,123-154,159-160,173-177,186-189
+agent_store/src/plugin_document_read.cj
+  h_d540cebfe137af 93-99
+agent_store/src/plugin_row_journal_backend.cj
+  h_d540cebfe137af 69-70,83-89,107-111,159,163-184,202,213-230,251,263-267,269-330,332,334-350
+agent_store/src/row_journal_prediction.cj
+  h_d540cebfe137af 81,94,154-155,162
+agent_store/src/row_journal_stream.cj
+  h_d540cebfe137af 125-127,149-151,227,241,331,333,351
+agent_store/src/row_journal_window.cj
+  h_d540cebfe137af 43,133
+libs/process4cj/native/process4cj_native.c
+  h_d540cebfe137af 1709-1710,1712-1717
+libs/process4cj/src/guarded_process_input_test.cj
+  h_d540cebfe137af 126-127
+plugins/memory/cjpm.toml
+  h_d540cebfe137af 7-8
+plugins/memory/src/native_document_payload.cj
+  h_d540cebfe137af 44-46
+plugins/memory/src/native_journal_frame_stream.cj
+  h_d540cebfe137af 194,198
+plugins/memory/src/native_latest_context_data_test.cj
+  h_d540cebfe137af 199-207
+plugins/memory/src/native_latest_journal_frame_stream.cj
+  h_d540cebfe137af 151-153,157
+scripts/memory_native_unit_inventory.json
+  h_d540cebfe137af 154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8b3e5ad488220888f435b7c85963fb47011b3737",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
