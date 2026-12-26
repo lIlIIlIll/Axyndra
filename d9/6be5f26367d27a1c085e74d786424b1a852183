@@ -1,0 +1,14 @@
+plugins/shell/backend/shell_backend.py
+  h_d540cebfe137af 346,348-351,354
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d96be5f26367d27a1c085e74d786424b1a852183",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
