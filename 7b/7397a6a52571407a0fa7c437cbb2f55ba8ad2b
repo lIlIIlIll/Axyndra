@@ -1,0 +1,24 @@
+agent_host_runtime/src/javascript_plugin_host.cj
+  h_d540cebfe137af 750-787,2852-2855
+agent_host_runtime/src/plugin_context_read.cj
+  h_d540cebfe137af 103-126
+agent_product/src/plugin_context_read_test.cj
+  h_d540cebfe137af 91-117,129
+agent_product/src/plugin_read_view_test.cj
+  h_d540cebfe137af 107-120,126,128,271,289-297,317,335
+tool_runtime/src/approval_target_validation.cj
+  h_d540cebfe137af 3-4,11-14
+tool_runtime/src/tools.cj
+  h_d540cebfe137af 5979,6080-6086,6101-6123,6130-6136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7b7397a6a52571407a0fa7c437cbb2f55ba8ad2b",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
