@@ -1,0 +1,24 @@
+.github/workflows/nightly-gate.yml
+  h_d540cebfe137af 5
+.github/workflows/pr-gate.yml
+  h_d540cebfe137af 17-72,74,78,145,160,164-171,173,176,178,180-182,188-191,207,211-223
+scripts/product_unit_gate.py
+  h_d540cebfe137af 4,119-136,149,183-205,226-228,230-232,236-334,678-683,685-686,690-706,719-721,746-751
+scripts/product_unit_gate_test.py
+  h_d540cebfe137af 293,311-350
+scripts/vnext_contract_gate.py
+  h_d540cebfe137af 58-74,81,99,155-165,167-168,192-196,205-223,244-245,249,252
+scripts/vnext_contract_gate_test.py
+  h_d540cebfe137af 39-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6f774755bdf2f810c82ed8417b0dd4258d6cdab2",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
