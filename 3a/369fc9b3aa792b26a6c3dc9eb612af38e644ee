@@ -1,0 +1,18 @@
+agent_host_runtime/src/host_managed_channel_owned_session.cj
+  h_d540cebfe137af 70-78,81-85,107,111-113,117-120,123,148,150,159,163,184-186,207,218,239,251,256
+agent_host_runtime/src/plugin_read_view_service.cj
+  h_d540cebfe137af 251-258
+agent_product/src/plugin_dap_service_test.cj
+  h_d540cebfe137af 98,208-209
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3a369fc9b3aa792b26a6c3dc9eb612af38e644ee",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
