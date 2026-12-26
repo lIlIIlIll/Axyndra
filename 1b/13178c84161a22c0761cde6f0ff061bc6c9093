@@ -1,0 +1,26 @@
+agent_core/src/core.cj
+  h_d540cebfe137af 1823-1832,4396-4401,4500-4504,4527-4529,8110-8170,8187-8244
+agent_host_runtime/src/direct_preparation_flow.cj
+  h_d540cebfe137af 109-115,190-196,264-268
+agent_host_runtime/src/plugin_lifecycle_manager.cj
+  h_d540cebfe137af 1027-1029
+agent_host_runtime/src/tool_executor.cj
+  h_d540cebfe137af 260-277,309-310,312-315,318-319,339-342,463-578
+agent_product/src/plugin_dap_service_test.cj
+  h_d540cebfe137af 140-146
+agent_product/src/selected_native_readonly_shell_test.cj
+  h_d540cebfe137af 110,112-118
+agent_product/src/task_product.cj
+  h_d540cebfe137af 2429-2432
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1b13178c84161a22c0761cde6f0ff061bc6c9093",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
