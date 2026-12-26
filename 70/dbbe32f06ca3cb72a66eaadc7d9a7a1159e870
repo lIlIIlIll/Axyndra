@@ -1,0 +1,14 @@
+support_tests/frontend_regressions/check.py
+  h_d540cebfe137af 268
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "70dbbe32f06ca3cb72a66eaadc7d9a7a1159e870",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
