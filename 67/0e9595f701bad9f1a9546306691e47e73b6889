@@ -1,0 +1,18 @@
+agent_store/src/row_journal_stream.cj
+  h_d540cebfe137af 263-269,286,302,334,338,340,354,358
+agent_store/src/row_journal_window.cj
+  h_d540cebfe137af 99-101,107-112,117,119-120,141,149
+plugins/memory/src/native_window_documents.cj
+  h_d540cebfe137af 67,105,117
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "670e9595f701bad9f1a9546306691e47e73b6889",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
