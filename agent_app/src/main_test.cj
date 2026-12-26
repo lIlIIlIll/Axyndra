@@ -8,8 +8,8 @@ import agent_domain.*
 import agent_product.*
 import agent_tui.*
 import tool_runtime.*
-import model_adapters.*
 import std.collection.*
+import std.env.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -227,300 +227,283 @@ class JsonStreamRedactionTests {
 class ProductTuiBackendPlanReviewTests {
     @TestCase
     func consumedReviewClosesOverOriginalExecutionFailure(): Unit {
-        if (!exists(Path("target"))) {
-            Directory.create("target", recursive: true)
-        }
-        let root = Directory.createTemp("target").toString()
-        try {
-            let workspace = root + "/workspace"
-            Directory.create(workspace, recursive: true)
-            let product = openProduct(
-                config: ProductConfig(
-                    stateRoot: root + "/state",
-                    workspaceRoot: workspace,
-                    fixture: true,
-                    asyncEnabled: false
-                )
-            ).value().getOrThrow()
-            let backend = ProductTuiBackend(product)
+        appPlanReviewTest205({ product, _, backend, failures =>
+            appEnqueuePlanReviewContract205(product)
             let events = ArrayList<TuiAgentEvent>()
-            let sink: TuiAgentEventSink = {event => events.add(event)}
-            let opened = backend.submit("/plan fixture plan write", sink)
-            let openedBody = match (opened.action) {
-                case TuiTurnAction.OpenPlanReview(body) => body
-                case _ => ""
-            }
-            @Assert(openedBody != "")
-            let markerBody = "# Goal\n\nFIXTURE-APPROVED-PLAN-EXECUTION-FAILURE\n\n" +
+            let sink: TuiAgentEventSink = { event => events.add(event) }
+            failures.bind205(sink)
+            let route = appPlanViewRoute205(backend.submit("/plan fixture plan write", sink), stage: "record", observed: events.toArray())
+            let source = "# Goal\n\nFIXTURE-APPROVED-PLAN-EXECUTION-FAILURE\n\n" +
                 "# Verification\n\nPreserve the first execution error."
-            let updated = backend.reviewPlan(
-                planContentHash(openedBody),
-                TuiPlanReviewDecision.UpdatePlan,
-                markerBody,
-                sink
-            )
-            let updatedBody = match (updated.action) {
-                case TuiTurnAction.OpenPlanReview(body) => body
-                case _ => ""
-            }
-            @Assert(updatedBody != "")
-            let refreshed = backend.reviewPlan(
-                planContentHash(openedBody),
-                TuiPlanReviewDecision.ApproveFresh,
-                "",
-                sink
-            )
-            @Expect(match ((refreshed.planReviewDisposition, refreshed.action)) {
-                case (TuiPlanReviewDisposition.Retain, TuiTurnAction.OpenPlanReview(body)) => body == updatedBody
-                case _ => false
-            })
+            let (first, editedPrimary) = appPlanViewMetadata205(backend, route, editBody: Some(source))
+            let firstId = first.field("view_id").getOrThrow().text
+            let save = appPlanViewConfirmation205(backend.pluginViewAction(firstId, "1", "save",
+                [TuiPluginViewField("plan", editedPrimary), TuiPluginViewField("feedback", "")], sink))
+            let saved = backend.confirmPluginView(firstId, "2", save.field("request_digest").getOrThrow().text, true, sink)
+            let updated = appPlanViewMetadata205(backend, appPlanViewRoute205(saved, stage: "save", observed: events.toArray()), expectedSource: Some(source),
+                expectedWorkspace: product.workspace.rootPath())[0]
+            let id = updated.field("view_id").getOrThrow().text
+            @Expect(id != firstId)
+            events.clear()
+            let _ = backend.pluginViewAction(firstId, "1", "approve_fresh",
+                [TuiPluginViewField("plan", editedPrimary), TuiPluginViewField("feedback", "")], sink)
+            @Expect(events.any { event => match (event) {
+                case TuiAgentEvent.Error(value) => value.contains("view.stale_event")
+                case _ => false } })
             @Expect(backend.currentWorkMode(), "plan")
+            let confirmation = appPlanViewConfirmation205(backend.pluginViewAction(id, "1", "approve_fresh",
+                [TuiPluginViewField("plan", editedPrimary), TuiPluginViewField("feedback", "")], sink))
             events.clear()
             let previousSession = backend.currentSession()
-            let failed = backend.reviewPlan(
-                planContentHash(updatedBody),
-                TuiPlanReviewDecision.ApproveFresh,
-                "",
-                sink
-            )
+            let failed = backend.confirmPluginView(id, "2", confirmation.field("request_digest").getOrThrow().text, true, sink)
             var errorCount: Int64 = 0
             var originalError = ""
-            var consumedIndex: Int64 = -1
+            var closedIndex: Int64 = -1
             var errorIndex: Int64 = -1
             for (index in 0..events.size) {
-                let event = events[index]
-                match (event) {
+                match (events[index]) {
                     case TuiAgentEvent.Error(value) =>
-                        errorCount += 1
-                        originalError = value
-                        errorIndex = index
-                    case TuiAgentEvent.PlanReviewConsumed(hash) =>
-                        if (hash == planContentHash(updatedBody)) {
-                            consumedIndex = index
-                        }
+                        errorCount++; originalError = value; errorIndex = index
+                    case TuiAgentEvent.PluginViewClosed(closedId, _) =>
+                        if (closedId == id) { closedIndex = index }
                     case _ => ()
                 }
             }
-            @Expect(match (failed.planReviewDisposition) {
-                case TuiPlanReviewDisposition.Consumed => true
-                case _ => false
-            })
-            @Expect(match (failed.action) {
-                case TuiTurnAction.NoAction => true
-                case _ => false
-            })
-            @Expect(failed.status, "error: fixture approved-plan execution failed")
+            @Expect(match (failed.action) { case TuiTurnAction.NoAction => true; case _ => false })
             @Expect(errorCount, 1)
-            @Expect(consumedIndex >= 0)
-            @Expect(errorIndex > consumedIndex)
+            @Expect(closedIndex >= 0)
+            @Expect(errorIndex > closedIndex)
             @Expect(originalError.contains("fixture.plan_execution_failed"))
-            @Expect(originalError.contains("fixture approved-plan execution failed"))
-            @Expect(!originalError.contains("Plan mode is not active"))
+            @Expect(!originalError.contains("application.plan_mode_inactive"))
             @Expect(backend.currentWorkMode(), "none")
             @Expect(backend.currentSession() != previousSession)
-            let staleReview = backend.reviewPlan(
-                planContentHash(updatedBody),
-                TuiPlanReviewDecision.ApproveFresh,
-                "",
-                sink
-            )
-            @Expect(match (staleReview.planReviewDisposition) {
-                case TuiPlanReviewDisposition.Consumed => true
-                case _ => false
-            })
-            @Expect(match (staleReview.action) {
-                case TuiTurnAction.NoAction => true
-                case _ => false
-            })
-            @Expect(staleReview.status, "plan review failed: Plan mode is not active.")
-        } finally {
-            let _ = removeIfExists(root, recursive: true)
-        }
+            let failedSession = backend.currentSession()
+            events.clear()
+            let _ = backend.confirmPluginView(id, "2", confirmation.field("request_digest").getOrThrow().text, true, sink)
+            @Expect(events.any { event => match (event) {
+                case TuiAgentEvent.Error(value) => value.contains("view.closed")
+                case _ => false } })
+            @Expect(backend.currentSession(), failedSession)
+            @Expect(backend.currentWorkMode(), "none")
+        })
     }
 
     @TestCase
     func consumedKeepFailureDoesNotDrainOrReplaceQueuedInput(): Unit {
-        if (!exists(Path("target"))) {
-            Directory.create("target", recursive: true)
-        }
-        let root = Directory.createTemp("target").toString()
-        try {
-            let workspace = root + "/workspace"
-            Directory.create(workspace, recursive: true)
-            let product = openProduct(
-                config: ProductConfig(
-                    stateRoot: root + "/state",
-                    workspaceRoot: workspace,
-                    fixture: true,
-                    asyncEnabled: false
-                )
-            ).value().getOrThrow()
-            let applicationSession = product.applicationSession()
-            let backend = ProductTuiBackend(product, applicationSession: applicationSession)
-            let sink: TuiAgentEventSink = {_ => ()}
-            let opened = backend.submit("/plan fixture plan write", sink)
-            let openedBody = match (opened.action) {
-                case TuiTurnAction.OpenPlanReview(body) => body
-                case _ => ""
-            }
-            @Assert(openedBody != "")
-            let updated = backend.reviewPlan(
-                planContentHash(openedBody),
-                TuiPlanReviewDecision.UpdatePlan,
-                "# Goal\n\nFIXTURE-APPROVED-PLAN-EXECUTION-FAILURE\n\n" +
-                    "# Verification\n\nDo not replace this error with queued work.",
-                sink
-            )
-            let updatedBody = match (updated.action) {
-                case TuiTurnAction.OpenPlanReview(body) => body
-                case _ => ""
-            }
-            @Assert(updatedBody != "")
-            @Assert(applicationSession.enqueue(
-                "plan-review-test",
-                "follow_up",
-                "queued input must remain pending"
-            ).isOk())
+        appPlanReviewTest205({ product, session, backend, failures =>
+            appEnqueuePlanReviewContract205(product)
+            let setupEvents = ArrayList<TuiAgentEvent>()
+            let sink: TuiAgentEventSink = { event => setupEvents.add(event) }
+            failures.bind205(sink)
+            let route = appPlanViewRoute205(backend.submit("/plan fixture plan write", sink),
+                stage: "record", observed: setupEvents.toArray())
+            let source = "# Goal\n\nFIXTURE-APPROVED-PLAN-EXECUTION-FAILURE\n\n" +
+                "# Verification\n\nDo not replace this error with queued work."
+            let (first, editedPrimary) = appPlanViewMetadata205(backend, route, editBody: Some(source))
+            let firstId = first.field("view_id").getOrThrow().text
+            let save = appPlanViewConfirmation205(backend.pluginViewAction(firstId, "1", "save",
+                [TuiPluginViewField("plan", editedPrimary), TuiPluginViewField("feedback", "")], sink))
+            let saved = backend.confirmPluginView(firstId, "2", save.field("request_digest").getOrThrow().text, true, sink)
+            let updated = appPlanViewMetadata205(backend, appPlanViewRoute205(saved, stage: "save", observed: setupEvents.toArray()), expectedSource: Some(source),
+                expectedWorkspace: product.workspace.rootPath())[0]
+            let id = updated.field("view_id").getOrThrow().text
+            let confirmation = appPlanViewConfirmation205(backend.pluginViewAction(id, "1", "approve_keep",
+                [TuiPluginViewField("plan", editedPrimary), TuiPluginViewField("feedback", "")], sink))
+            @Assert(session.enqueue("plan-review-test", "follow_up", "queued input must remain pending").isOk())
             let previousSession = backend.currentSession()
-
-            let failed = backend.reviewPlan(
-                planContentHash(updatedBody),
-                TuiPlanReviewDecision.ApproveKeep,
-                "",
-                sink
-            )
-
-            @Expect(match ((failed.planReviewDisposition, failed.action)) {
-                case (TuiPlanReviewDisposition.Consumed, TuiTurnAction.NoAction) => true
-                case _ => false
-            })
-            @Expect(failed.status, "error: fixture approved-plan execution failed")
+            let events = ArrayList<TuiAgentEvent>()
+            let failureSink: TuiAgentEventSink = { event => events.add(event) }
+            failures.bind205(failureSink)
+            let failed = backend.confirmPluginView(id, "2", confirmation.field("request_digest").getOrThrow().text, true,
+                failureSink)
+            @Expect(match (failed.action) { case TuiTurnAction.NoAction => true; case _ => false })
+            @Expect(events.any { event => match (event) {
+                case TuiAgentEvent.Error(value) => value.contains("fixture.plan_execution_failed")
+                case _ => false } })
             @Expect(backend.currentSession(), previousSession)
-            @Expect(applicationSession.queuedCount(), 1)
-        } finally {
-            let _ = removeIfExists(root, recursive: true)
-        }
-    }
-
-    @TestCase
-    func inactiveFailureInvalidatesRatherThanRetainsReview(): Unit {
-        @Expect(match (planReviewFailureDisposition(
-            AgentError(
-                AgentErrorKind.Conflict,
-                "application.plan_mode_inactive",
-                "Plan mode is not active."
-            )
-        )) {
-            case TuiPlanReviewDisposition.Consumed => true
-            case _ => false
-        })
-        @Expect(match (planReviewFailureDisposition(
-            AgentError(
-                AgentErrorKind.Conflict,
-                "application.plan_changed",
-                "plan changed"
-            )
-        )) {
-            case TuiPlanReviewDisposition.Retain => true
-            case _ => false
+            @Expect(session.queuedCount(), 1)
         })
     }
 }
 
-@Test
-class ProductTuiBackendMcpStatusTests {
-    @TestCase
-    func mcpStatusReflectsClosedServerAfterBackendConstruction(): Unit {
-        if (!exists(Path("target"))) {
-            Directory.create("target", recursive: true)
-        }
-        let root = Directory.createTemp("target").toString()
+// The real review catalog intentionally contains only installed tools. This
+// explicit model fixture proposes an existing controlled read-only action;
+// approval later exercises the original provider failure before any dispatch.
+func appEnqueuePlanReviewContract205(product: ProductRuntime): Unit {
+    let root = product.workspace.rootPath()
+    let arguments = objectValue([ValueField("executable", textValue("/bin/true")),
+        ValueField("argv", listValue([])), ValueField("cwd", textValue(root)),
+        ValueField("timeout", integerValue(30)), ValueField("readonly_workspace", boolValue(true)),
+        ValueField("network", objectValue([ValueField("mode", textValue("denied"))]))])
+    let contract = PlanContract([root], [PlanExecutionStep(PlanStepId("frontend-verify"), [], true,
+        [PlanAction("frontend-readonly", ["command_probe"], ["denied"], OperationEffectClass.ReadOnly,
+            arguments, 1, exactArguments: true)])])
+    product.fixtureProbe.getOrThrow().enqueueToolCallReply("frontend-review-plan", "plugin.axyndra:workflow.plan_write",
+        objectValue([ValueField("content", textValue("Goal: review failure handling. Constraints: read-only. " +
+            "Approach: controlled offline verification. Acceptance: preserve the original execution failure. Unresolved: none.")),
+            ValueField("contract", planContractValue(contract))]))
+}
+
+func appPlanReviewTest205(run: (ProductRuntime, ApplicationSession, ProductTuiBackend, AppPlanFailureOutput205) -> Unit): Unit {
+    if (!exists(Path("target"))) { Directory.create("target", recursive: true) }
+    let root = Directory.createTemp("target").toString()
+    let paid = LogicalJsonOwnerBudget(maximumCharged: 150994944).acquire(2097152)
+    // This test frontend's actual DATA root outlives the complete producer,
+    // decoded metadata, callbacks and helper. No public Raw export is refunded.
+    try { appPlanReviewWholeHelper205(root, paid, run) }
+    finally { paid.close(); let _ = removeIfExists(root, recursive: true) }
+}
+
+func appPlanReviewWholeHelper205(root: String, paid: LogicalJsonOwnerReservation,
+    run: (ProductRuntime, ApplicationSession, ProductTuiBackend, AppPlanFailureOutput205) -> Unit): Unit {
+    let workspace = root + "/workspace"
+    Directory.create(workspace, recursive: true)
+    let product = openProduct(config: ProductConfig(stateRoot: root + "/state", settingsRoot: root + "/settings",
+        workspaceRoot: workspace, fixture: true, asyncEnabled: false)).value().getOrThrow()
+    try {
+        installAppPlanWorkflowFixture(product)
+        let session = product.applicationSession()
+        let backend = ProductTuiBackend(product, applicationSession: session,
+            ownerAllocation180: Some({ bytes =>
+                let source = paid.deriveRetainedLease(); source.ensureRetainedPeak(bytes); source }))
+        backend.initializeFrontend180()
+        let failures = AppPlanFailureOutput205()
+        backend.observeOwnedFailureDisplay113(failures)
+        var caseReturned = false
         try {
-            let settings = root + "/settings"
-            let workspace = root + "/workspace"
-            Directory.create(settings, recursive: true)
-            Directory.create(workspace, recursive: true)
-            File.writeTo(
-                settings + "/config.yml",
-                "schema_version: 1\ndefault_model: local/product-contract\nasync:\n  enabled: false\n".toArray()
-            )
-            File.writeTo(
-                settings + "/models.yml",
-                ("models:\n" +
-                    "  - id: product-contract\n" +
-                    "    provider: local\n" +
-                    "    context_window: 200000\n" +
-                    "    max_output_tokens: 8192\n" +
-                    "    thinking:\n" +
-                    "      mode: none\n").toArray()
-            )
-            File.writeTo(
-                settings + "/providers.yml",
-                ("providers:\n" +
-                    "  - id: local\n" +
-                    "    provider: custom\n" +
-                    "    protocol: completions\n" +
-                    "    dialect: generic_chat\n" +
-                    "    base_url: http://127.0.0.1:11434\n" +
-                    "    api_key_env: MCP_PRODUCT_UNUSED_PROVIDER_KEY\n").toArray()
-            )
-            let fixtureScript = workspace + "/mcp_fixture.py"
-            File.writeTo(
-                fixtureScript,
-                ("import json\n" +
-                    "import sys\n" +
-                    "\n" +
-                    "for line in sys.stdin:\n" +
-                    "    request = json.loads(line)\n" +
-                    "    request_id = request.get(\"id\")\n" +
-                    "    if request_id is None:\n" +
-                    "        continue\n" +
-                    "    method = request.get(\"method\", \"\")\n" +
-                    "    if method == \"server/discover\":\n" +
-                    "        result = {\"supportedVersions\": [\"2026-07-28\"], \"capabilities\": {\"tools\": {\"listChanged\": False}}, \"ttlMs\": 0, \"cacheScope\": \"private\"}\n" +
-                    "    elif method == \"tools/list\":\n" +
-                    "        result = {\"tools\": [], \"ttlMs\": 0, \"cacheScope\": \"private\"}\n" +
-                    "    else:\n" +
-                    "        result = {}\n" +
-                    "    result[\"resultType\"] = \"complete\"\n" +
-                    "    result[\"_meta\"] = {\"io.modelcontextprotocol/serverInfo\": {\"name\": \"status-fixture\", \"version\": \"1.0.0\"}}\n" +
-                    "    response = {\"jsonrpc\": \"2.0\", \"id\": request_id, \"result\": result}\n" +
-                    "    sys.stdout.write(json.dumps(response, separators=(\",\", \":\")) + \"\\n\")\n" +
-                    "    sys.stdout.flush()\n").toArray()
-            )
-            File.writeTo(
-                settings + "/mcp.yml",
-                ("version: 1\n" +
-                    "servers:\n" +
-                    "  - id: refresh\n" +
-                    "    enabled: true\n" +
-                    "    transport: stdio\n" +
-                    "    command: /usr/bin/python3\n" +
-                    "    args:\n" +
-                    "      - \"-B\"\n" +
-                    "      - \"-u\"\n" +
-                    "      - \"" + fixtureScript + "\"\n" +
-                    "    max_frame_bytes: 65536\n" +
-                    "    request_timeout_ms: 1000\n" +
-                    "    graceful_shutdown_ms: 1000\n").toArray()
-            )
-            let product = openProduct(config: ProductConfig(
-                settingsRoot: settings,
-                stateRoot: root + "/state",
-                workspaceRoot: workspace,
-                approvalMode: ApprovalMode.Yolo,
-                asyncEnabled: false
-            )).value().getOrThrow()
-            try {
-                let backend = ProductTuiBackend(product)
-                @Expect(backend.mcpStatus().text.contains("[ready] refresh"))
-                @Expect(product.closeMcp().isOk())
-                @Expect(backend.mcpStatus().text.contains("[stopped] refresh"))
-            } finally {
-                let _ = product.closeMcp()
-            }
+            appPlanReviewCaseFrame205(product, session, backend, failures, run)
+            caseReturned = true
         } finally {
-            let _ = removeIfExists(root, recursive: true)
+            // An exceptional backend call may still retain its own sink.
+            // Only the normal complete scenario proves those turns finished.
+            if (caseReturned) { failures.returnAfterWholeCase205() }
         }
+    } finally { product.close().value().getOrThrow() }
+}
+
+// The real frontend consumes the independently paid failure display. The
+// original queue acknowledges only after this complete callback returns.
+class AppPlanFailureOutput205 <: OwnedTuiFailureDisplayOutput113 {
+    private var sink: ?TuiAgentEventSink = None<TuiAgentEventSink>
+    private let copies = ArrayList<OwnedTuiFailureDisplay113>()
+    func bind205(sink: TuiAgentEventSink): Unit { this.sink = Some(sink) }
+    public func acceptFailureDisplay113(display: OwnedTuiFailureDisplay113): Result<Unit> {
+        copies.add(display)
+        display.withCopiedFailure113({ code, message, _ =>
+            let bytes = code.size + message.size
+            if (bytes > (134217728 - 65536) / 64) { throw IllegalStateException("frontend failure copy exceeds its original bound") }
+            match (display.ensureCopiedDisplayRetainedPeak(display.projectionInvoice + bytes * 64 + 65536)) {
+                case Result.Err(error) => return Result.Err(error)
+                case Result.Ok(_) => ()
+            }
+            let copied = String.fromUtf8(message.toArray()) + " (" + String.fromUtf8(code.toArray()) + ")"
+            sink.getOrThrow()(TuiAgentEvent.Error(copied))
+            Result<Unit>.Ok(())
+        })
     }
+    private func detachAfterCaseFrame205(): Array<OwnedTuiFailureDisplay113> {
+        // The complete scenario helper has returned: drop its last sink/event
+        // closure before retiring any independently paid event-copy backing.
+        sink = None<TuiAgentEventSink>
+        let returned = copies.toArray(); copies.clear(); returned
+    }
+    func returnAfterWholeCase205(): Unit {
+        let returned = detachAfterCaseFrame205()
+        for (display in returned) { display.closeUnpublishedCopiedFailure113().value().getOrThrow() }
+    }
+}
+func appPlanReviewCaseFrame205(product: ProductRuntime, session: ApplicationSession,
+    backend: ProductTuiBackend, failures: AppPlanFailureOutput205,
+    run: (ProductRuntime, ApplicationSession, ProductTuiBackend, AppPlanFailureOutput205) -> Unit): Unit {
+    run(product, session, backend, failures)
+}
+
+func appPlanViewRoute205(result: TuiTurnResult, stage!: String, observed!: Array<TuiAgentEvent>): String {
+    match (result.action) {
+        case TuiTurnAction.OpenPluginView(route) => route
+        case _ =>
+            var code = "no_direct_error"
+            for (event in observed) {
+                match (event) {
+                    case TuiAgentEvent.Error(value) =>
+                        code = "unclassified_error"
+                        for (known in ["view.source_changed", "view.fields_limit", "plan.review_copy_capacity",
+                            "plan.tool_unavailable", "plan.contract_invalid", "workflow.plan_tool_missing",
+                            "application.owned_failure_pending", "fixture.plan_execution_failed"]) {
+                            if (value.contains("(" + known + ")")) { code = known }
+                        }
+                    case _ => ()
+                }
+            }
+            throw IllegalStateException("actual plan completion did not open its declared View; stage=" +
+                stage + "; code=" + code + "; fixed_error_status=" + (result.status == "error").toString())
+    }
+}
+
+func appPlanViewMetadata205(backend: ProductTuiBackend, route: String, expectedSource!: ?String = None,
+    expectedWorkspace!: String = "", editBody!: ?String = None): (AgentValue, String) {
+    let document = match (backend.loadPluginView(route).action) {
+        case TuiTurnAction.PluginViewLoaded(value) => value
+        case _ => throw IllegalStateException("actual installed View query failed")
+    }
+    try {
+        let copied = document.withPresentation<(String, String)>({ metadata, _, primary =>
+            match (expectedSource) {
+                case Some(source) =>
+                    let open = "\n\n<plan-contract>\n"
+                    let close = "\n</plan-contract>"
+                    @Assert(primary.startsWith(source + "\n\n<plan-review-checks>\n[]\n</plan-review-checks>" + open))
+                    @Assert(primary.endsWith(close))
+                    let offset = primary.indexOf(open).getOrThrow() + open.size
+                    let parsed = parsePlanContract(parseUnifiedJson(primary[offset..primary.size - close.size]))
+                    @Assert(parsed.isOk())
+                    let contract = parsed.value().getOrThrow()
+                    @Assert(contract.targetRoots.size == 1)
+                    @Expect(contract.targetRoots[0], expectedWorkspace)
+                    @Assert(contract.steps.size == 1)
+                    @Expect(contract.steps[0].id.value, "frontend-verify")
+                    @Assert(contract.steps[0].actions.size == 1)
+                    let action = contract.steps[0].actions[0]
+                    @Expect(action.id, "frontend-readonly")
+                    @Assert(action.toolNames.size == 1)
+                    @Expect(action.toolNames[0], "command_probe")
+                    @Expect(action.effectCeiling, OperationEffectClass.ReadOnly)
+                    @Expect(action.maxAttempts, 1)
+                    @Expect(action.exactArguments)
+                    @Expect(action.argumentConstraints.field("executable").getOrThrow().text, "/bin/true")
+                    @Expect(action.argumentConstraints.field("cwd").getOrThrow().text, expectedWorkspace)
+                    @Expect(action.argumentConstraints.field("readonly_workspace").getOrThrow().asBool())
+                    @Expect(action.toolIdentities.field("command_probe").isSome())
+                case None => ()
+            }
+            let edited = match (editBody) {
+                case Some(body) =>
+                    let marker = primary.indexOf("\n\n<plan-review-checks>\n").getOrThrow()
+                    // The actual frontend edits the complete displayed source,
+                    // preserving this View's reviewed contract and check bytes.
+                    body + primary[marker..]
+                case None => ""
+            }
+            (String.fromUtf8(metadata.toArray()), String.fromUtf8(edited.toArray()))
+        })
+        (decodeAgentValue(copied[0], maxBytes: 4096).value().getOrThrow(), copied[1])
+    } finally { document.close() }
+}
+
+func appPlanViewConfirmation205(result: TuiTurnResult): AgentValue {
+    let encoded = match (result.action) {
+        case TuiTurnAction.ConfirmPluginView(value) => String.fromUtf8(value.toArray())
+        case _ => throw IllegalStateException("actual declared action did not request Host confirmation")
+    }
+    decodeAgentValue(encoded, maxBytes: 4096).value().getOrThrow()
+}
+
+
+// Explicit test-only installation of the same actual operator-selected native
+// contribution. This helper creates no Source, grant, ModelDecision or Receipt.
+func installAppPlanWorkflowFixture(product: ProductRuntime): Unit {
+    let record=match(product.importLocalPlugin(getVariable("AXYNDRA_WORKFLOW_PLUGIN_PACKAGE").getOrThrow())){
+        case PluginRegistryResult.Ok(value)=>value;case PluginRegistryResult.Err(error)=>throw IllegalStateException(error.code)}
+    try { appInstallPlanWorkflowScoped205(product, record) }
+    finally { record.close() }
 }

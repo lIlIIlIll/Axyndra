@@ -1,34 +1,121 @@
 #!/usr/bin/env python3
-"""Real-process contract for the agent_app Unix-domain process broker."""
+"""Real Workflow tools CLI contract for the canonical Unix-domain process broker."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import hashlib
 import shutil
 import signal
 import socket
 import stat
 import subprocess
 import sys
+import select
 import tempfile
 import time
+import threading
+from collections import Counter
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from support_tests.process_broker_blackbox.restart import approved_restart, local_restart_provider
+from scripts.package_distribution import package_digest
+
 
 class BrokerScope:
-    def __init__(self, candidate: Path, label: str) -> None:
+    temp_parent = Path.home() / ".cache/agent-tmp"
+    workflow_package: Path
+
+    def __init__(self, candidate: Path, label: str, *, install_workflow: bool = True) -> None:
         self.candidate = candidate
-        self.root = Path(tempfile.mkdtemp(prefix=f"pb-{label}-", dir="/tmp"))
+        self.temp_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(prefix="", dir=self.temp_parent))
         self.workspace = self.root / "w"
-        self.state = self.root / "s"
+        # Context reads cannot target the operator's private settings tree.
+        self.home = self.root / "h"
+        self.state = self.home / "sessions"
         self.workspace.mkdir()
-        self.state.mkdir()
+        self.state.mkdir(parents=True)
+        self.evidence = self.root / "evidence"
+        self.evidence.mkdir()
+        keep = {"PATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL", "HOME", "TMPDIR", "TMP", "TEMP",
+                "XDG_RUNTIME_DIR", "CANGJIE_HOME", "CANGJIE_ROOT", "CANGJIE_PATH",
+                "CANGJIE_SDK_ROOT", "CANGJIE_STDX_PATH", "AXYNDRA_SDK_ROOT", "AXYNDRA_STDX_ROOT",
+                "AXYNDRA_NATIVE_ROOT", "AXYNDRA_NETWORK_BRIDGE", "AXYNDRA_CLANG_RUNTIME_PATH",
+                "SSL_CERT_FILE", "SSL_CERT_DIR"}
+        self.environment = {key: value for key, value in os.environ.items() if key in keep}
+        self.environment["AXYNDRA_HOME"] = str(self.home)
         self.daemons: set[str] = set()
         self.identities: dict[int, str] = {}
+        self.calls: list[dict[str, Any]] = []
+        self.counter = 0
+        self.lock = threading.Lock()
+        paths = self.paths()
+        require(len(os.fsencode(paths["socketPath"])) <= 100, "fixture path exceeds the product's portable Unix socket bound")
+        if install_workflow:
+            self.install_workflow(label)
+
+    def public_command(self, label: str, arguments: list[str], timeout: float = 15.0):
+        with self.lock:
+            self.counter += 1
+            prefix = self.evidence / (f"{self.counter:04d}-" + label)
+        try:
+            completed = subprocess.run([str(self.candidate), "--cwd", str(self.workspace), *arguments],
+                                       env=self.environment, text=True, capture_output=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as failure:
+            for suffix, value in [(".stdout", failure.stdout), (".stderr", failure.stderr)]:
+                raw = value if isinstance(value, bytes) else (value or "").encode("utf-8")
+                prefix.with_suffix(suffix).write_bytes(raw)
+            prefix.with_suffix(".json").write_text(json.dumps({"arguments": arguments, "timeout": timeout,
+                "exit_code": None, "timed_out": True}, indent=2) + "\n", encoding="utf-8")
+            raise
+        prefix.with_suffix(".stdout").write_text(completed.stdout, encoding="utf-8")
+        prefix.with_suffix(".stderr").write_text(completed.stderr, encoding="utf-8")
+        prefix.with_suffix(".json").write_text(json.dumps({"arguments": arguments, "timeout": timeout,
+            "exit_code": completed.returncode}, indent=2) + "\n", encoding="utf-8")
+        return completed
+
+    def install_workflow(self, label: str) -> None:
+        def installed():
+            listed = self.public_command("installed-" + label, ["plugin", "list", "--json"])
+            require(listed.returncode == 0, "real Workflow list failed: " + listed.stderr)
+            return [value for value in json.loads(listed.stdout) if value["namespace"] == "axyndra:workflow"]
+
+        records = installed()
+        if not records:
+            imported = self.public_command("import-" + label, ["plugin", "import", str(self.workflow_package), "--scope", "user"])
+            require(imported.returncode == 0, "real Workflow import failed: " + imported.stdout + imported.stderr)
+            records = installed()
+            require(len(records) == 1 and records[0]["enabled"] is False, "explicit import must not enable Workflow")
+        require(len(records) == 1, "real import did not create one exact Workflow record")
+        record = records[0]
+        require(record["source_kind"] == "local" and record["scope"] == "user" and
+                record["content_digest"] == package_digest(self.workflow_package) and
+                Path(record["locator"]).resolve() == self.workflow_package, "Workflow import identity differs from actual package")
+        selected = {"version": 1, "plugins": [{"namespace": record["namespace"],
+            "package_digest": record["content_digest"], "tools": [
+                {"name": "hub_process", "profile": "frozen-primitives-v1", "services": ["process.service"],
+                 "preparation_provider": "prepare_child", "invocation_capability": "process.spawn"},
+                {"name": "hub_process_read", "profile": "frozen-primitives-v1", "services": ["process.observe"],
+                 "preparation_provider": "prepare_child", "invocation_capability": "workspace.read",
+                 "tool_payload_limits": {"schema": "axyndra.ordinary-tool-payload/v1", "contribution": "hub_process_read",
+                     "max_input_bytes": 2097152, "max_result_bytes": 1114112,
+                     "max_service_response_bytes": 1114112, "max_message_bytes": 2162688}}]}]}
+        (self.home / "plugins/primitives.json").write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
+        enabled = self.public_command("enable-" + label, ["plugin", "enable", record["namespace"], "--scope", "user"])
+        require(enabled.returncode == 0, "real Workflow enable failed: " + enabled.stdout + enabled.stderr)
+        listed = self.public_command("enabled-" + label, ["plugin", "list", "--json"])
+        require(listed.returncode == 0 and [value for value in json.loads(listed.stdout)
+            if value["namespace"] == record["namespace"]] == [dict(record, enabled=True)], "Workflow enabled identity changed")
+        (self.evidence / "workflow-record.json").write_text(json.dumps(dict(record, enabled=True), indent=2) + "\n")
 
     def command(self) -> list[str]:
         return [
@@ -43,6 +130,7 @@ class BrokerScope:
     def invoke_raw(self, *arguments: str, timeout: float = 15.0) -> tuple[int, dict[str, Any], str]:
         completed = subprocess.run(
             [*self.command(), *arguments],
+            env=self.environment,
             text=True,
             capture_output=True,
             timeout=timeout,
@@ -88,19 +176,20 @@ class BrokerScope:
         call_id: str,
         timeout: float = 15.0,
     ) -> dict[str, Any]:
-        source = json.dumps(
-            {
-                "op": op,
-                "owner": owner,
-                "callId": call_id,
-                "arguments": arguments,
-            },
-            separators=(",", ":"),
-        )
-        code, value, stderr = self.invoke_raw("--request", source, timeout=timeout)
-        require(code == 0 and value.get("ok") is True, f"{op} failed: {value}; stderr={stderr!r}")
-        output = value.get("output")
-        require(isinstance(output, dict), f"{op} returned no object output: {value}")
+        # Historical owner/call labels identify fixture clients only. The real
+        # tools CLI creates and seals its own Session, Direct Root and ToolCall.
+        family = "hub_process" if op in {"start", "stop", "restart", "send"} else "hub_process_read"
+        tool = "plugin.axyndra:workflow." + family
+        source = dict(arguments, op=op)
+        if op == "restart" and "network" not in source:
+            source["network"] = {"mode": "denied"}
+        completed = self.public_command(call_id, ["--approval-mode", "trusted", "tools", "invoke", tool,
+            json.dumps(source, separators=(",", ":"))], timeout)
+        require(completed.returncode == 0, f"{op} failed: {completed.stdout}; stderr={completed.stderr!r}")
+        output = json.loads(completed.stdout)
+        require(isinstance(output, dict), f"{op} returned no actual object output: {output}")
+        with self.lock:
+            self.calls.append({"tool": tool, "arguments": source, "client_label": owner, "fixture_call_label": call_id})
         return output
 
     def remember_identity(self, value: dict[str, Any]) -> None:
@@ -109,7 +198,7 @@ class BrokerScope:
         if isinstance(pid, int) and pid > 0 and isinstance(identity, str) and identity:
             self.identities[pid] = identity
 
-    def best_effort_cleanup(self) -> None:
+    def best_effort_cleanup(self, preserve: bool = False) -> None:
         for name in tuple(self.daemons):
             try:
                 self.request(
@@ -127,7 +216,10 @@ class BrokerScope:
             pass
         for pid, identity in tuple(self.identities.items()):
             terminate_owned_process(pid, identity)
-        shutil.rmtree(self.root, ignore_errors=True)
+        if not preserve:
+            shutil.rmtree(self.root, ignore_errors=True)
+        else:
+            print(f"Preserved failure evidence: {self.root}", file=sys.stderr)
 
 
 def require(condition: bool, message: str) -> None:
@@ -237,19 +329,19 @@ def run_lifecycle_and_recovery(scope: BrokerScope) -> None:
         call_id="wait-B",
     )
     require(waited.get("timedOut") is False and waited.get("matched") == "ECHO:hello", f"send/wait failed: {waited}")
-    restarted = scope.request(
-        "restart",
-        {"name": name, "network": {"mode": "denied"}},
-        owner="client-B",
-        call_id="restart-B",
-    )
-    restarted_daemon = restarted.get("daemon")
-    require(
-        isinstance(restarted_daemon, dict)
-        and restarted_daemon.get("state") == "ready"
-        and restarted_daemon.get("restartCount") == 0,
-        f"manual restart changed semantics: {restarted}",
-    )
+    # Each tools invocation creates its own Thread. A different client may
+    # observe this process but cannot use restart to stop the original.
+    denied = scope.public_command("restart-B", [
+        "--approval-mode", "trusted", "tools", "invoke", "plugin.axyndra:workflow.hub_process",
+        json.dumps({"op": "restart", "name": name, "network": {"mode": "denied"}}),
+    ])
+    require(denied.returncode == 1 and "error[hub.process_restart_not_admitted]" in denied.stdout,
+            f"unexpected cross-Thread restart response: {denied}")
+    current = daemon_named(scope.request("ps", {}, owner="client-B", call_id="ps-after-denial"), name)
+    require(current["state"] == "ready" and current["restartCount"] == 0 and
+            current["pid"] == daemon["pid"] and current["startIdentity"] == daemon["startIdentity"] and
+            linux_start_identity(current["pid"]) == current["startIdentity"],
+            f"denied restart changed the original process: {current}")
     stopped = scope.request(
         "stop",
         {"name": name, "timeout": 3},
@@ -316,6 +408,9 @@ def run_lifecycle_and_recovery(scope: BrokerScope) -> None:
 
 def run_bounded_log(scope: BrokerScope) -> None:
     name = "bounded-log"
+    # A pipe read can cross 1,100,000 before the last write arrives.
+    # Wait for all 1,100 lines and the four-byte sentinel.
+    end_cursor = 1024 * 1100 + len(b"TAIL")
     started = scope.request(
         "start",
         {
@@ -343,13 +438,17 @@ def run_bounded_log(scope: BrokerScope) -> None:
             call_id="log-read",
             timeout=10.0,
         )
-        if logged.get("reset") is True and logged.get("cursor", 0) >= 1100000:
+        if logged.get("cursor", 0) >= end_cursor:
             break
         time.sleep(0.05)
     require(
-        logged.get("reset") is True and logged.get("cursor", 0) >= 1100000,
+        logged.get("reset") is True and logged.get("cursor") == end_cursor and logged.get("text") == "TAIL",
         f"1 MiB cursor reset contract failed: {logged}",
     )
+    repeated = scope.request("logs", {"name": name, "cursor": 0, "lines": 1},
+                             owner="log-B", call_id="log-reread", timeout=10.0)
+    require(repeated.get("reset") is True and repeated.get("cursor") == end_cursor and repeated.get("text") == "TAIL",
+            f"second full log observation failed: {repeated}")
     scope.request("stop", {"name": name, "timeout": 2}, owner="log-B", call_id="log-stop")
     scope.daemons.discard(name)
 
@@ -412,7 +511,7 @@ def run_auth_and_permissions(scope: BrokerScope) -> None:
 
 
 def run_stale_socket(candidate: Path, scopes: list[BrokerScope]) -> None:
-    scope = BrokerScope(candidate, "stale")
+    scope = BrokerScope(candidate, "stale", install_workflow=False)
     scopes.append(scope)
     paths = scope.paths()
     runtime_root = Path(paths["runtimeRoot"])
@@ -440,11 +539,12 @@ def run_stale_socket(candidate: Path, scopes: list[BrokerScope]) -> None:
 
 
 def run_concurrent_start(candidate: Path, scopes: list[BrokerScope]) -> None:
-    scope = BrokerScope(candidate, "race")
+    scope = BrokerScope(candidate, "race", install_workflow=False)
     scopes.append(scope)
     processes = [
         subprocess.Popen(
             [*scope.command(), "--probe"],
+            env=scope.environment,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -462,8 +562,28 @@ def run_concurrent_start(candidate: Path, scopes: list[BrokerScope]) -> None:
         scope.remember_identity(identity)
 
 
+@contextmanager
+def live_owner(scope: BrokerScope):
+    # Two standalone probes may legitimately span idle shutdown. A real
+    # attached frontend keeps the elected owner live between observations.
+    with subprocess.Popen([str(scope.candidate), "--cwd", str(scope.workspace), "--mode", "rpc"],
+                          cwd=scope.workspace, env=scope.environment, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as rpc:
+        try:
+            require(bool(select.select([rpc.stdout], [], [], 10)[0]), "RPC owner did not become ready")
+            line = rpc.stdout.readline()
+            require(bool(line) and json.loads(line).get("type") == "ready", f"RPC owner failed: {line}")
+            yield
+            rpc.stdin.close()
+            require(rpc.wait(timeout=10) == 0, "RPC owner did not close normally")
+        finally:
+            if rpc.poll() is None:
+                rpc.kill()
+                rpc.wait(timeout=5)
+
+
 def run_stale_lease(candidate: Path, scopes: list[BrokerScope]) -> None:
-    scope = BrokerScope(candidate, "lease")
+    scope = BrokerScope(candidate, "lease", install_workflow=False)
     scopes.append(scope)
     paths = scope.paths()
     runtime_root = Path(paths["runtimeRoot"])
@@ -480,15 +600,16 @@ def run_stale_lease(candidate: Path, scopes: list[BrokerScope]) -> None:
     }
     (lease_path / "owner.json").write_text(json.dumps(owner, separators=(",", ":")), encoding="utf-8")
     started = time.monotonic()
-    first = scope.probe()
-    elapsed = time.monotonic() - started
-    second = scope.probe()
+    with live_owner(scope):
+        first = scope.probe()
+        elapsed = time.monotonic() - started
+        second = scope.probe()
     require(elapsed < 10.0, f"stale leader lease recovery exceeded its bounded deadline: {elapsed:.3f}s")
     require(first.get("pid") == second.get("pid"), f"stale lease recovery launched multiple brokers: {first}, {second}")
 
 
 def run_unverified_endpoint(candidate: Path, scopes: list[BrokerScope]) -> None:
-    scope = BrokerScope(candidate, "unverified")
+    scope = BrokerScope(candidate, "unverified", install_workflow=False)
     scopes.append(scope)
     paths = scope.paths()
     runtime_root = Path(paths["runtimeRoot"])
@@ -509,8 +630,13 @@ def run_unverified_endpoint(candidate: Path, scopes: list[BrokerScope]) -> None:
 
 
 def run_overload_single_owner(candidate: Path, scopes: list[BrokerScope]) -> None:
-    scope = BrokerScope(candidate, "overload")
+    scope = BrokerScope(candidate, "overload", install_workflow=False)
     scopes.append(scope)
+    with live_owner(scope):
+        check_overload_single_owner(scope)
+
+
+def check_overload_single_owner(scope: BrokerScope) -> None:
     before = scope.probe()
     paths = scope.paths()
     socket_path = Path(paths["socketPath"])
@@ -544,6 +670,7 @@ def run_overload_single_owner(candidate: Path, scopes: list[BrokerScope]) -> Non
         time.sleep(0.25)
         probe = subprocess.Popen(
             [*scope.command(), "--probe"],
+            env=scope.environment,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -663,7 +790,6 @@ def run_persistence_failure(scope: BrokerScope) -> None:
 def run_corrupt_record_isolation(candidate: Path, scopes: list[BrokerScope]) -> None:
     scope = BrokerScope(candidate, "corrupt-record")
     scopes.append(scope)
-    identity = scope.probe()
     paths = scope.paths()
     records = Path(paths["runtimeRoot"]) / "daemons"
     bad = records / "00-corrupt.json"
@@ -682,6 +808,8 @@ def run_corrupt_record_isolation(candidate: Path, scopes: list[BrokerScope]) -> 
         call_id="corrupt-record-start",
     )
     scope.daemons.add(name)
+    identity = scope.probe()
+    require(linux_start_identity(identity["pid"]) == identity["startIdentity"], "record owner changed before crash")
     os.kill(identity["pid"], signal.SIGKILL)
     require(
         wait_identity_gone(identity["pid"], identity["startIdentity"]),
@@ -706,7 +834,9 @@ def run_corrupt_record_isolation(candidate: Path, scopes: list[BrokerScope]) -> 
 
 
 def run_unsafe_token_symlink(candidate: Path, scopes: list[BrokerScope]) -> None:
-    scope = BrokerScope(candidate, "symlink")
+    # Workflow management opens an authenticated frontend and starts its broker.
+    # This --probe case needs the first token read in a fresh runtime directory.
+    scope = BrokerScope(candidate, "symlink", install_workflow=False)
     scopes.append(scope)
     paths = scope.paths()
     runtime_root = Path(paths["runtimeRoot"])
@@ -725,69 +855,67 @@ def run_unsafe_token_symlink(candidate: Path, scopes: list[BrokerScope]) -> None
     require(stat.S_IMODE(victim.stat().st_mode) == 0o644, "token validation chmod followed the unsafe symlink")
 
 
+def run_manual_restart(scope: BrokerScope, name: str) -> None:
+    with local_restart_provider(scope, name) as restart:
+        run_manual_restart_case(scope, name, restart)
+
+
+def run_manual_restart_case(scope: BrokerScope, name: str, restart: dict) -> None:
+    long = name == "long-operation"
+    script = ("sleep 11; printf 'LONG_READY\\n'; sleep 60" if long else
+              "if test -f manual-generation-count; then sleep 0.7; printf 'READY_NEW\\n'; "
+              "else touch manual-generation-count; printf 'READY_OLD\\n'; fi; sleep 30")
+    scope.daemons.add(name)
+    started = time.monotonic()
+    result = scope.request("start", dict(name=name, application="/bin/sh", args=["-c", script],
+        persist=True, pty=False, ready=dict(log="LONG_READY" if long else "READY_", timeout=15 if long else 3)),
+        owner="original", call_id="start-" + name, timeout=30)
+    original = result["daemon"]
+    require(original["state"] == "ready" and not result["readyTimedOut"], f"not ready: {result}")
+    scope.remember_identity(original)
+    if long:
+        require(time.monotonic() - started >= 10, "broker cut long readiness short")
+        started = time.monotonic()
+        scope.request("wait", dict(name=name, pattern="NEVER_MATCH", timeout=11),
+                      owner="observer", call_id="long-wait", timeout=30)
+        require(time.monotonic() - started >= 10, "broker cut long wait short")
+        logs = scope.request("logs", dict(name=name), owner="observer", call_id="long-logs", timeout=30)
+        started = time.monotonic()
+        scope.request("logs", dict(name=name, cursor=logs["cursor"], follow=True, timeout=11),
+                      owner="observer", call_id="long-follow", timeout=30)
+        require(time.monotonic() - started >= 10, "broker cut long follow short")
+    else:
+        for index in range(5):
+            seen = daemon_named(scope.request("ps", {}, owner="observer", call_id=f"read-{index}"), name)
+            require(seen["state"] == "ready" and seen["pid"] == original["pid"] and
+                    seen["startIdentity"] == original["startIdentity"] == linux_start_identity(seen["pid"]),
+                    f"observer lost the original process: {seen}")
+    started = time.monotonic()
+    replacement = approved_restart(scope, original, restart)["daemon"]
+    scope.remember_identity(replacement)
+    require(replacement["state"] == "ready" and time.monotonic() - started >= (10 if long else .6) and
+            replacement["readyAt"] - replacement["startedAt"] >= (10000 if long else 600),
+            f"restart did not wait for fresh readiness: {replacement}")
+    require(replacement["readyMatch"] == ("LONG_READY" if long else "READY_") and
+            linux_start_identity(original["pid"]) != original["startIdentity"] and
+            linux_start_identity(replacement["pid"]) == replacement["startIdentity"],
+            f"restart did not replace the original incarnation: {replacement}")
+    if not long:
+        logs = scope.request("logs", dict(name=name), owner="observer", call_id="new-logs", timeout=30)["text"]
+        require("READY_OLD" in logs and "READY_NEW" in logs, "generation filtering discarded historical logs")
+    scope.request("stop", dict(name=name), owner="cleanup", call_id="stop-" + name, timeout=30)
+    scope.daemons.discard(name)
+
+
 def run_deadlines_and_generations(scope: BrokerScope) -> None:
     def request(op, name, **extra):
         if op == "start":
             extra = {"persist": True, "pty": False, **extra}
-        if op == "restart":
-            extra = {"network": {"mode": "denied"}, **extra}
         return scope.request(op, {"name": name, **extra}, owner="deadline-contract",
                              call_id=f"{op}-{name}", timeout=30)
 
-    name = "long-operation"
-    scope.daemons.add(name)
-    started = time.monotonic()
-    result = request("start", name, application="/bin/sh",
-                     args=["-c", "sleep 11; printf 'LONG_READY\\n'; sleep 60"],
-                     ready={"log": "LONG_READY", "timeout": 15})
-    require(result["daemon"]["state"] == "ready" and time.monotonic() - started >= 10,
-            f"broker did not honor long readiness: {result}")
-    started = time.monotonic()
-    result = request("wait", name, pattern="NEVER_MATCH", timeout=11)
-    require(time.monotonic() - started >= 10, f"broker cut long wait short: {result}")
-    logs = request("logs", name)
-    started = time.monotonic()
-    result = request("logs", name, cursor=logs["cursor"], follow=True, timeout=11)
-    require(time.monotonic() - started >= 10, f"broker cut long follow short: {result}")
-    # restart inherits the stored ready timeout; the request has no ready field.
-    started = time.monotonic()
-    result = request("restart", name)
-    require(result["daemon"]["state"] == "ready" and time.monotonic() - started >= 10,
-            f"broker cut stored restart readiness short: {result}")
-    request("stop", name)
-
-    name = "manual-generation"
-    scope.daemons.add(name)
-    script = ("if test -f manual-generation-count; then sleep 0.7; printf 'READY_NEW\\n'; "
-              "else touch manual-generation-count; printf 'READY_OLD\\n'; fi; sleep 30")
-    request("start", name, application="/bin/sh", args=["-c", script], ready={"log": "READY_", "timeout": 3})
-    started = time.monotonic()
-    result = request("restart", name)
-    require(result["daemon"]["state"] == "ready" and time.monotonic() - started >= .6,
-            f"manual readiness used old generation: {result}")
-    logs = request("logs", name)["text"]
-    require("READY_OLD" in logs and "READY_NEW" in logs, "generation filtering discarded historical logs")
-    request("stop", name)
-
-    name = "stale-ready-waiter"
-    scope.daemons.add(name)
-    script = ("if test -f stale-ready-count; then sleep 0.7; printf 'READY_NEW\\n'; "
-              "else touch stale-ready-count; printf 'BOOT_OLD\\n'; sleep 5; printf 'READY_OLD\\n'; fi; sleep 30")
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        old = pool.submit(request, "start", name, application="/bin/sh", args=["-c", script],
-                          ready={"log": "READY_", "timeout": 8})
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            if (scope.workspace / "stale-ready-count").exists() and "BOOT_OLD" in request("logs", name)["text"]:
-                break
-            time.sleep(.02)
-        restarted = request("restart", name)
-        previous = old.result(timeout=3)
-    require(previous["readyTimedOut"] is True and restarted["daemon"]["state"] == "ready" and
-            "READY_NEW" in request("logs", name)["text"],
-            f"old readiness waiter adopted another generation: {previous}, {restarted}")
-    request("stop", name)
-
+    # The overlapping waiter runs in InstalledWorkflowActualProcess180Tests:
+    # a fresh CLI Thread cannot authorize a concurrent manual restart.
     name = "automatic-generation"
     scope.daemons.add(name)
     script = ("if test -f automatic-generation-count; then sleep 0.7; printf 'READY_NEW\\n'; sleep 30; "
@@ -802,49 +930,43 @@ def run_deadlines_and_generations(scope: BrokerScope) -> None:
         time.sleep(.03)
     require(daemon["restartCount"] == 1 and daemon["state"] == "ready" and
             "READY_NEW" in request("logs", name)["text"], f"auto readiness not rebound: {daemon}")
-    request("stop", name)
-
-    name = "stop-backoff"
-    scope.daemons.add(name)
-    request("start", name, application="/bin/sh", args=["-c", "echo old >> backoff-launches; exit 1"], restart="on-failure")
-    deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
-        daemon = request("describe", name)["daemon"]
-        if daemon["state"] == "restarting":
-            break
-        time.sleep(.01)
-    require(daemon["state"] == "restarting", f"did not enter backoff: {daemon}")
-    stopped = request("stop", name)
-    require(stopped["daemon"]["state"] == "exited", f"stop during backoff was not terminal: {stopped}")
-    result = request("start", name, application="/bin/sh", args=["-c", "printf 'NEW_READY\\n'; sleep 30"],
-                     ready={"log": "NEW_READY", "timeout": 3})
-    new_id = result["daemon"]["id"]
-    time.sleep(2.2)
-    current = request("describe", name)["daemon"]
-    require(current["id"] == new_id and current["state"] == "ready" and
-            (scope.workspace / "backoff-launches").read_text().splitlines() == ["old"],
-            f"old backoff task replaced new process: {current}")
+    # Verify the actual persistent replacement, not just the CLI projection.
     record = json.loads((Path(scope.paths()["runtimeRoot"]) / "daemons" / f"{name}.json").read_text())
-    require(record["id"] == new_id and record["state"] == "ready", "old task overwrote the replacement persistent record")
+    require(record["id"] == daemon["id"] and record["state"] == "ready" and record["pid"] == daemon["pid"],
+            "automatic replacement did not persist the live incarnation")
     request("stop", name)
-    print("PASS R1-R4 long broker operations, generation readiness and stop during backoff")
+    scope.daemons.discard(name)
+    # Same-name replacement during backoff is covered by the public Product
+    # case stoppingDuringBackoffCannotReplaceNewProcess, without a CLI race.
+    print("PASS automatic broker restart and persistent readiness")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--candidate", required=True, type=Path)
+    parser.add_argument("--workflow-package", type=Path, default=os.environ.get("AXYNDRA_WORKFLOW_PLUGIN_PACKAGE"))
+    parser.add_argument("--temp-parent", type=Path, default=BrokerScope.temp_parent)
     arguments = parser.parse_args()
     candidate = arguments.candidate.resolve()
     require(candidate.is_file() and os.access(candidate, os.X_OK), f"agent_app candidate is not executable: {candidate}")
+    require(arguments.workflow_package is not None, "actual Workflow package is required; run scripts/prepare_workflow_plugin.py")
+    BrokerScope.workflow_package = arguments.workflow_package.resolve(strict=True)
+    BrokerScope.temp_parent = arguments.temp_parent.resolve()
+    complete = False
     scopes: list[BrokerScope] = []
     try:
         main_scope = BrokerScope(candidate, "main")
         scopes.append(main_scope)
         run_lifecycle_and_recovery(main_scope)
+        for name in ("manual-generation", "long-operation"):
+            isolated = BrokerScope(candidate, name)
+            scopes.append(isolated)
+            run_manual_restart(isolated, name)
         run_deadlines_and_generations(main_scope)
         run_bounded_log(main_scope)
         run_persistent_pty(main_scope)
-        run_auth_and_permissions(main_scope)
+        with live_owner(main_scope):
+            run_auth_and_permissions(main_scope)
         run_persistence_ordering(main_scope)
         run_persistence_failure(main_scope)
         run_stale_socket(candidate, scopes)
@@ -854,11 +976,12 @@ def main() -> int:
         run_overload_single_owner(candidate, scopes)
         run_corrupt_record_isolation(candidate, scopes)
         run_unsafe_token_symlink(candidate, scopes)
+        complete = True
         print("process broker blackbox passed")
         return 0
     finally:
         for scope in reversed(scopes):
-            scope.best_effort_cleanup()
+            scope.best_effort_cleanup(preserve=not complete)
 
 
 if __name__ == "__main__":

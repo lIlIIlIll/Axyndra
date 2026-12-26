@@ -2,6 +2,8 @@
 import json
 import os
 import sys
+import time
+from pathlib import Path
 
 
 sequence = 100
@@ -61,11 +63,11 @@ def main():
                     "args": [
                         "/bin/sh",
                         "-c",
-                        "if [ -z \"${DIRECT_RUNTIME_PARENT_SECRET+x}\" ]; then "
-                        "printf 'debuggee_ambient_secret_absent=true\\n'; else "
-                        "printf 'debuggee_ambient_secret_absent=false\\n'; fi; "
-                        "touch dap-debuggee-proof; "
-                        "touch /etc/axyndra-dap-debuggee-proof 2>/dev/null || true",
+                        "touch /etc/axyndra-dap-debuggee-proof 2>/dev/null || true; "
+                        "if [ -z \"${DIRECT_RUNTIME_PARENT_SECRET+x}\" ]; then absent=true; else absent=false; fi; "
+                        "printf '%s %s %s\\n' \"$$\" \"$absent\" \"$DAP_LITERAL\" > dap-proof.tmp; "
+                        "mv dap-proof.tmp dap-debuggee-proof; "
+                        "while [ ! -e dap-reverse-received ]; do sleep 0.02; done",
                     ],
                     "cwd": request.get("arguments", {}).get("cwd", os.getcwd()),
                     "env": {"DAP_LITERAL": "allowed"},
@@ -74,12 +76,27 @@ def main():
             reverse = receive()
             if not reverse or not reverse.get("success"):
                 raise RuntimeError("runInTerminal failed")
+            # The Host must observe the live shell before it can return its
+            # namespace PID. A short-lived script could exit before that check.
+            try:
+                pid = reverse["body"]["processId"]
+                proof = Path("dap-debuggee-proof")
+                deadline = time.monotonic() + 2
+                while not proof.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                actual, absent, literal = proof.read_text().split()
+                if int(actual) != pid or literal != "allowed" or Path("/etc/axyndra-dap-debuggee-proof").exists():
+                    raise RuntimeError("debuggee identity, environment or filesystem mismatch")
+                os.kill(pid, 0)
+            finally:
+                Path("dap-reverse-received").touch()
             send({"type": "event", "event": "initialized", "body": {}})
             response(request)
             send({
                 "type": "event",
                 "event": "output",
-                "body": {"output": f"adapter_ambient_secret_absent={str(secret_absent).lower()}\n"},
+                "body": {"output": f"adapter_ambient_secret_absent={str(secret_absent).lower()}\n"
+                                   f"debuggee_ambient_secret_absent={absent}\n"},
             })
         elif command == "configurationDone":
             response(request)

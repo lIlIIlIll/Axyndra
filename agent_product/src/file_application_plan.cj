@@ -1,17 +1,24 @@
 package agent_product
 
+import agent_host_runtime
+
+import agent_host_runtime.*
+
 import yjson.*
 import yjson_support.*
 import agent_domain.*
-import model_adapters.*
+import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-let PRODUCT_FILE_APPLICATION_PROPOSAL_SCHEMA = "axyndra.file-change-proposal/v1"
+let PRODUCT_FILE_APPLICATION_PROPOSAL_SCHEMA = agent_host_runtime.HOST_FILE_APPLICATION_PROPOSAL_SCHEMA
 let PRODUCT_FILE_APPLICATION_PLAN_SCHEMA = "axyndra.file-application-plan/v1"
+let PRODUCT_PLUGIN_FILE_APPLICATION_PLAN_SCHEMA = "axyndra.file-application-plan/v2"
+let PRODUCT_FILE_APPLICATION_IMPLEMENTATION = "product-file-plan-application-v2"
+let PRODUCT_FILE_RECOVERY_IMPLEMENTATION = "product-file-plan-recovery-v2"
 let PRODUCT_FILE_PATCH_SCHEMA = "axyndra.file-patch/v1"
-let PRODUCT_FILE_APPLICATION_MAX_OPERATIONS: Int64 = 32
+let PRODUCT_FILE_APPLICATION_MAX_OPERATIONS: Int64 = agent_host_runtime.HOST_FILE_APPLICATION_MAX_OPERATIONS
 let PRODUCT_FILE_APPLICATION_MAX_BYTES: Int64 = 1048576
 let PRODUCT_FILE_APPLICATION_MAX_PATH_BYTES: Int64 = 4096
 let PRODUCT_FILE_APPLICATION_PREVIEW_BYTES: Int64 = 8192
@@ -106,104 +113,11 @@ class ProductFileApplicationPreviewBuilder {
     public func truncated(): Bool { didTruncate }
 }
 
-class ProductPlanGeneratingRunProgramExecutor <: ToolExecutor {
-    private let delegate: ProductRunProgramExecutor
-    private let workspace: LocalWorkspace
-    private let artifacts: ProductArtifactStore
-
-    init(
-        delegate: ProductRunProgramExecutor,
-        workspace: LocalWorkspace,
-        artifacts: ProductArtifactStore
-    ) {
-        this.delegate = delegate
-        this.workspace = workspace
-        this.artifacts = artifacts
-    }
-
-    public func execute(
-        context: ToolInvocationContext,
-        prepared: PreparedToolInvocation
-    ): Result<ToolResult> {
-        let executed = match (delegate.execute(context, prepared)) {
-            case Result.Ok(value) => value
-            case Result.Err(error) => return Result.Err(error)
-        }
-        if (executed.isError) { return Result.Ok(executed) }
-        match (materializeProductApplicationPlan(
-            executed.output, prepared, workspace, artifacts
-        )) {
-            case Result.Ok(None) => Result.Ok(executed)
-            case Result.Ok(Some(programValue)) => Result.Ok(
-                productToolResultWithProgramValue(executed, programValue)
-            )
-            case Result.Err(error) => Result.Ok(
-                productApplicationPlanFailure(executed, error)
-            )
-        }
-    }
-
-    public func cancel(runId: RunId): Result<Unit> {
-        delegate.cancel(runId)
-    }
-}
-
-func materializeProductApplicationPlan(
-    toolOutput: AgentValue,
-    prepared: PreparedToolInvocation,
-    workspace: LocalWorkspace,
-    artifacts: ProductArtifactStore
-): Result<?AgentValue> {
-    let value = match (toolOutput.field("value")) {
-        case Some(item) => item
-        case None => return applicationPlanError<?AgentValue>(
-            AgentErrorKind.Protocol,
-            "application_plan.program_result_missing",
-            "completed Program result omitted its value"
-        )
-    }
-    if (value.unifiedKind != ValueKind.Object) { return Result.Ok(None) }
-    var proposalCount: Int64 = 0
-    for (field in value.fields where field.name == "application_plan") {
-        proposalCount += 1
-    }
-    if (proposalCount == 0) { return Result.Ok(None) }
-    if (proposalCount != 1) {
-        return applicationPlanError<?AgentValue>(
-            AgentErrorKind.InvalidInput,
-            "application_plan.structure_invalid",
-            "Program result must contain exactly one application_plan proposal"
-        )
-    }
-    let proposal = match (value.field("application_plan")) {
-        case Some(item) => item
-        case None => return applicationPlanError<?AgentValue>(
-            AgentErrorKind.InvalidInput,
-            "application_plan.structure_invalid",
-            "Program application_plan proposal is invalid"
-        )
-    }
-    let summary = match (generateProductApplicationPlan(
-        proposal, toolOutput, prepared, workspace, artifacts
-    )) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let sanitizedFields = ArrayList<ValueField>()
-    for (field in value.fields) {
-        if (field.name == "application_plan") {
-            sanitizedFields.add(ValueField("application_plan", summary))
-        } else {
-            sanitizedFields.add(field)
-        }
-    }
-    Result.Ok(Some(objectValue(sanitizedFields.toArray())))
-}
-
-func generateProductApplicationPlan(
+// The origin is produced by a trusted host executor from its admitted
+// Operation. Neither Program results nor plugin IPC may supply this value.
+func generateProductApplicationPlanFromOrigin(
     proposal: AgentValue,
-    toolOutput: AgentValue,
-    prepared: PreparedToolInvocation,
+    source: AgentValue,
     workspace: LocalWorkspace,
     artifacts: ProductArtifactStore
 ): Result<AgentValue> {
@@ -252,15 +166,10 @@ func generateProductApplicationPlan(
             "application_plan must contain between one and 32 operations"
         )
     }
-    let source = match (productApplicationPlanSource(toolOutput, prepared, workspace)) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
+    for(operation in operationsValue.items where operation.field("expected_sha256").isSome()){
+        if(operationsValue.items.size!=1){return applicationPlanError<AgentValue>(AgentErrorKind.InvalidInput,
+            "application_plan.limit_exceeded","Digest precondition is restricted to a single file proposal")}
     }
-    match (validateProductApplicationSourceClaim(proposal, source)) {
-        case Result.Ok(_) => ()
-        case Result.Err(error) => return Result.Err(error)
-    }
-
     let operations = ArrayList<ProductFileApplicationOperation>()
     var totalContentBytes: Int64 = 0
     for (index in 0..operationsValue.items.size) {
@@ -371,105 +280,6 @@ func persistProductApplicationPlan(
     Result.Ok(objectValue(summaryFields.toArray()))
 }
 
-func productApplicationPlanSource(
-    toolOutput: AgentValue,
-    prepared: PreparedToolInvocation,
-    workspace: LocalWorkspace
-): Result<AgentValue> {
-    let sourceValue = match (prepared.operationPlan.canonicalArguments.field("source")) {
-        case Some(item) => item
-        case None => return applicationPlanError<AgentValue>(
-            AgentErrorKind.Conflict,
-            "application_plan.source_mismatch",
-            "application plan source is not bound to the prepared Program"
-        )
-    }
-    if (sourceValue.unifiedKind != ValueKind.Text) {
-        return applicationPlanError<AgentValue>(
-            AgentErrorKind.Conflict,
-            "application_plan.source_mismatch",
-            "application plan source is not bound to the prepared Program"
-        )
-    }
-    let digest = artifactSha256(sourceValue.text.toArray())
-    let reference = PRODUCT_ARTIFACT_PREFIX + digest
-    let resultReference = match (applicationPlanRequiredText(toolOutput, "program_artifact")) {
-        case Result.Ok(item) => item
-        case Result.Err(_) => return applicationPlanError<AgentValue>(
-            AgentErrorKind.Conflict,
-            "application_plan.source_mismatch",
-            "Program result source identity is missing"
-        )
-    }
-    let resultDigest = match (applicationPlanRequiredText(toolOutput, "program_sha256")) {
-        case Result.Ok(item) => item
-        case Result.Err(_) => return applicationPlanError<AgentValue>(
-            AgentErrorKind.Conflict,
-            "application_plan.source_mismatch",
-            "Program result source identity is missing"
-        )
-    }
-    if (resultReference != reference || resultDigest != digest) {
-        return applicationPlanError<AgentValue>(
-            AgentErrorKind.Conflict,
-            "application_plan.source_mismatch",
-            "Program result source identity does not match the prepared Program"
-        )
-    }
-    Result.Ok(objectValue([
-        ValueField("root_operation_id", textValue(prepared.operationId.value)),
-        ValueField("program_id", textValue(reference)),
-        ValueField("program_digest", textValue(digest)),
-        ValueField(
-            "workspace_id",
-            textValue("workspace:sha256:" + artifactSha256(workspace.rootPath().toArray()))
-        )
-    ]))
-}
-
-func validateProductApplicationSourceClaim(
-    proposal: AgentValue,
-    expectedSource: AgentValue
-): Result<Unit> {
-    let sourceClaim = match (proposal.field("source")) {
-        case Some(item) => item
-        case None => return Result.Ok(())
-    }
-    if (!applicationPlanObjectShape(
-        sourceClaim,
-        ["root_operation_id", "program_id", "program_digest", "workspace_id"],
-        []
-    )) {
-        return applicationPlanError<Unit>(
-            AgentErrorKind.InvalidInput,
-            "application_plan.source_invalid",
-            "application_plan source claim has an invalid structure"
-        )
-    }
-    for (name in ["root_operation_id", "program_id", "program_digest", "workspace_id"]) {
-        let claimed = match (applicationPlanOptionalText(sourceClaim, name)) {
-            case Result.Ok(item) => item
-            case Result.Err(error) => return Result.Err(error)
-        }
-        match (claimed) {
-            case Some(value) =>
-                let expected = match (expectedSource.field(name)) {
-                    case Some(item) => item.text
-                    case None => ""
-                }
-                if (value != expected) {
-                    return applicationPlanError<Unit>(
-                        AgentErrorKind.Conflict,
-                        "application_plan.source_mismatch",
-                        "application_plan source claim does not match this Program execution"
-                    )
-                }
-            case None => ()
-        }
-    }
-    Result.Ok(())
-}
-
 func parseProductApplicationOperation(
     value: AgentValue,
     ordinal: Int64,
@@ -487,8 +297,11 @@ func parseProductApplicationOperation(
         case Result.Ok(item) => item
         case Result.Err(error) => return Result.Err(error)
     }
+    let digestPrecondition=kind=="replace" && value.field("expected_sha256").isSome()
     let allowedFields = if (kind == "create") {
         ["kind", "path", "content"]
+    } else if (kind == "replace" && digestPrecondition) {
+        ["kind", "path", "expected_sha256", "expected_bytes", "content"]
     } else if (kind == "replace") {
         ["kind", "path", "expected_content", "content"]
     } else {
@@ -536,7 +349,7 @@ func parseProductApplicationOperation(
             "application_plan replacement content exceeds the one MiB limit"
         )
     }
-    let expectedContent = if (kind == "replace") {
+    var expectedContent = if (kind == "replace" && !digestPrecondition) {
         match (applicationPlanRequiredText(value, "expected_content")) {
             case Result.Ok(item) => item
             case Result.Err(error) => return Result.Err(error)
@@ -551,7 +364,18 @@ func parseProductApplicationOperation(
             "replacement precondition must be UTF-8 text without NUL bytes"
         )
     }
-    let expectedBytes = expectedContent.toArray()
+    var expectedBytes = expectedContent.toArray()
+    var expectedDigest="";var expectedByteCount:Int64=0
+    if(digestPrecondition){
+        let digest=value.field("expected_sha256").getOrThrow();let size=value.field("expected_bytes").getOrThrow()
+        if(digest.unifiedKind!=ValueKind.Text || !httpIntentDigest(digest.text) || size.unifiedKind!=ValueKind.Number){
+            return applicationPlanError<ProductFileApplicationOperation>(AgentErrorKind.InvalidInput,
+                "application_plan.precondition_invalid","Digest precondition requires its exact SHA256 and byte count")}
+        expectedDigest=digest.text;expectedByteCount=try{Int64.parse(size.asNumberText())}catch(_:Exception){-1}
+        if(expectedByteCount<0 || expectedByteCount>65536 || contentBytes.size>32768){
+            return applicationPlanError<ProductFileApplicationOperation>(AgentErrorKind.InvalidInput,
+                "application_plan.limit_exceeded","Digest precondition exceeds its single-file transport bounds")}
+    }
     if (expectedBytes.size > PRODUCT_FILE_APPLICATION_MAX_BYTES) {
         return applicationPlanError<ProductFileApplicationOperation>(
             AgentErrorKind.InvalidInput,
@@ -657,6 +481,14 @@ func parseProductApplicationOperation(
             )
         }
         let currentBytes = current.toArray()
+        if(digestPrecondition){
+            if(currentBytes.size!=expectedByteCount || artifactSha256(currentBytes)!=expectedDigest){
+                return applicationPlanError<ProductFileApplicationOperation>(AgentErrorKind.Conflict,
+                    "application_plan.precondition_conflict","Replace target differs from the exact frozen read-view digest")}
+            // Restore the original full-text durable representation. Review,
+            // restart, apply and rollback still use their original exact CAS.
+            expectedContent=current;expectedBytes=currentBytes
+        }
         if (current != expectedContent || currentBytes.size != target.beforeBytes ||
             currentBytes.size != expectedBytes.size) {
             return applicationPlanError<ProductFileApplicationOperation>(
@@ -720,14 +552,16 @@ func productFileApplicationPlanValue(
             ]))
         ]))
     }
+    let persistedSource = ArrayList<ValueField>()
+    for (field in source.fields where field.name != "workspace_id") {
+        persistedSource.add(field)
+    }
     objectValue([
-        ValueField("schema", textValue(PRODUCT_FILE_APPLICATION_PLAN_SCHEMA)),
+        ValueField("schema", textValue(if (source.field("kind").isSome()) {
+            PRODUCT_PLUGIN_FILE_APPLICATION_PLAN_SCHEMA
+        } else { PRODUCT_FILE_APPLICATION_PLAN_SCHEMA })),
         ValueField("workspace_id", source.field("workspace_id").getOrThrow()),
-        ValueField("source", objectValue([
-            ValueField("root_operation_id", source.field("root_operation_id").getOrThrow()),
-            ValueField("program_id", source.field("program_id").getOrThrow()),
-            ValueField("program_digest", source.field("program_digest").getOrThrow())
-        ])),
+        ValueField("source", objectValue(persistedSource.toArray())),
         ValueField("patch_artifact", objectValue([
             ValueField("ref", textValue(patchArtifact.reference)),
             ValueField("sha256", textValue(patchArtifact.sha256)),
@@ -857,16 +691,7 @@ func applicationPlanObjectShape(
     allowed: Array<String>,
     required: Array<String>
 ): Bool {
-    if (value.unifiedKind != ValueKind.Object) { return false }
-    let seen = ArrayList<String>()
-    for (field in value.fields) {
-        if (!allowed.contains(field.name) || seen.contains(field.name)) { return false }
-        seen.add(field.name)
-    }
-    for (name in required) {
-        if (!seen.contains(name)) { return false }
-    }
-    true
+    agent_host_runtime.hostApplicationPlanObjectShape(value, allowed, required)
 }
 
 func applicationPlanRequiredText(value: AgentValue, name: String): Result<String> {
@@ -891,7 +716,7 @@ func applicationPlanRequiredText(value: AgentValue, name: String): Result<String
 func applicationPlanOptionalText(value: AgentValue, name: String): Result<?String> {
     let field = match (value.field(name)) {
         case Some(item) => item
-        case None => return Result.Ok(None)
+        case None => return Result.Ok(Option<String>.None)
     }
     if (field.unifiedKind != ValueKind.Text) {
         return applicationPlanError<?String>(
@@ -908,14 +733,15 @@ func applicationPlanError<T>(
     code: String,
     message: String
 ): Result<T> {
-    Result.Err(AgentError(kind, code, message))
+    agent_host_runtime.hostApplicationPlanError<T>(kind, code, message)
 }
 
 func canonicalizeProductFileApplicationPlan(
     context: ToolInvocationContext,
     call: ToolCall,
     workspace: LocalWorkspace,
-    artifacts: ProductArtifactStore
+    artifacts: ProductArtifactStore,
+    operationRuntime!: ?OperationRuntimePort = None
 ): Result<AgentValue> {
     let _ = context
     let rawArgumentShape = applicationPlanObjectShape(
@@ -942,6 +768,10 @@ func canonicalizeProductFileApplicationPlan(
     )) {
         case Result.Ok(value) => value
         case Result.Err(error) => return Result.Err(error)
+    }
+    match (validatePluginApplicationPlanEvidence(stored, operationRuntime)) {
+        case Result.Err(error) => return Result.Err(error)
+        case Result.Ok(_) => ()
     }
     let operations = ArrayList<ProductFileApplicationOperation>()
     var totalContentBytes: Int64 = 0
@@ -1030,6 +860,30 @@ func loadProductStoredFileApplicationPlan(
         case Result.Ok(value) => value
         case Result.Err(error) => return Result.Err(error)
     }
+    loadProductStoredFileApplicationPlan(planRef, planDigest, workspace, artifacts)
+}
+
+private func artifactHandleText(call: ToolResolverInput, name: String): Result<String> {
+    match (call.kind([ToolResolverStep.Field(name)])) {
+        case None => applicationPlanError<String>(AgentErrorKind.InvalidInput,
+            "application_plan.structure_invalid", "application_plan is missing a required text field")
+        case Some(kind) => if (kind == JsonKind.String) { Result.Ok(call.stringField(name)) }
+            else { applicationPlanError<String>(AgentErrorKind.InvalidInput,
+                "application_plan.structure_invalid", "application_plan field must be text") }
+    }
+}
+
+private func loadProductStoredFileApplicationPlan(call: ToolResolverInput, workspace: LocalWorkspace,
+    artifacts: ProductArtifactStore): Result<ProductStoredFileApplicationPlan> {
+    let reference = match (artifactHandleText(call, "plan_ref")) {
+        case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
+    let digest = match (artifactHandleText(call, "plan_digest")) {
+        case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
+    loadProductStoredFileApplicationPlan(reference, digest, workspace, artifacts)
+}
+
+private func loadProductStoredFileApplicationPlan(planRef: String, planDigest: String,
+    workspace: LocalWorkspace, artifacts: ProductArtifactStore): Result<ProductStoredFileApplicationPlan> {
     let planText = match (readProductApplicationArtifact(
         artifacts, planRef, planDigest, -1, "plan"
     )) {
@@ -1061,7 +915,8 @@ func loadProductStoredFileApplicationPlan(
         case Result.Ok(value) => value
         case Result.Err(error) => return Result.Err(error)
     }
-    if (schema != PRODUCT_FILE_APPLICATION_PLAN_SCHEMA ||
+    if ((schema != PRODUCT_FILE_APPLICATION_PLAN_SCHEMA &&
+            schema != PRODUCT_PLUGIN_FILE_APPLICATION_PLAN_SCHEMA) ||
         planRef != PRODUCT_ARTIFACT_PREFIX + planDigest) {
         return applicationPlanError<ProductStoredFileApplicationPlan>(
             AgentErrorKind.Conflict,
@@ -1088,34 +943,9 @@ func loadProductStoredFileApplicationPlan(
             "the application plan source is missing"
         )
     }
-    if (!applicationPlanObjectShape(
-        source,
-        ["root_operation_id", "program_id", "program_digest"],
-        ["root_operation_id", "program_id", "program_digest"]
-    )) {
-        return applicationPlanError<ProductStoredFileApplicationPlan>(
-            AgentErrorKind.Conflict, "application_plan.source_invalid",
-            "the application plan source has an invalid structure"
-        )
-    }
-    let rootOperationId = match (applicationPlanRequiredText(source, "root_operation_id")) {
-        case Result.Ok(value) => value
+    match (validateStoredApplicationPlanSource(source, schema)) {
+        case Result.Ok(_) => ()
         case Result.Err(error) => return Result.Err(error)
-    }
-    let programRef = match (applicationPlanRequiredText(source, "program_id")) {
-        case Result.Ok(value) => value
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let programDigest = match (applicationPlanRequiredText(source, "program_digest")) {
-        case Result.Ok(value) => value
-        case Result.Err(error) => return Result.Err(error)
-    }
-    if (rootOperationId == "" || programDigest == "" ||
-        programRef != PRODUCT_ARTIFACT_PREFIX + programDigest) {
-        return applicationPlanError<ProductStoredFileApplicationPlan>(
-            AgentErrorKind.Conflict, "application_plan.source_invalid",
-            "the application plan source identity is incomplete or inconsistent"
-        )
     }
     let patchArtifact = match (plan.field("patch_artifact")) {
         case Some(value) => value
@@ -1247,7 +1077,8 @@ func canonicalizeProductFileRecoveryPlan(
     context: ToolInvocationContext,
     call: ToolCall,
     workspace: LocalWorkspace,
-    artifacts: ProductArtifactStore
+    artifacts: ProductArtifactStore,
+    operationRuntime!: ?OperationRuntimePort = None
 ): Result<AgentValue> {
     let _ = context
     let rawFields = ["plan_ref", "plan_digest"]
@@ -1271,6 +1102,10 @@ func canonicalizeProductFileRecoveryPlan(
     )) {
         case Result.Ok(value) => value
         case Result.Err(error) => return Result.Err(error)
+    }
+    match (validatePluginApplicationPlanEvidence(stored, operationRuntime)) {
+        case Result.Err(error) => return Result.Err(error)
+        case Result.Ok(_) => ()
     }
     let fields = ArrayList<ValueField>()
     for (field in stored.plan.fields) { fields.add(field) }
@@ -1683,27 +1518,21 @@ func applicationPlanRequiredBool(value: AgentValue, name: String): Result<Bool> 
     Result.Ok(field.asBool())
 }
 
-func productFilePlanOperationPaths(arguments: AgentValue): Array<String> {
-    let operations = match (arguments.field("operations")) {
-        case Some(value) => value
-        case None => return []
-    }
-    if (operations.unifiedKind != ValueKind.List) { return [] }
+func productFilePlanOperationPaths(input: ToolResolverInput): Array<String> {
     let paths = ArrayList<String>()
-    for (operation in operations.items) {
-        match (applicationPlanRequiredText(operation, "path")) {
-            case Result.Ok(path) => paths.add(path)
-            case Result.Err(_) => ()
-        }
+    let operations = [ToolResolverStep.Field("operations")]
+    for (index in 0..input.listSizeOrZero(operations)) {
+        let path = [ToolResolverStep.Field("operations"), ToolResolverStep.Index(index), ToolResolverStep.Field("path")]
+        if (input.hasKind(path, JsonKind.String)) { paths.add(input.copyText(ToolResolverText.Scalar(path))) }
     }
     paths.toArray()
 }
 
 func productFileApplicationPrimaryCapability(
-    call: ToolCall,
+    call: ToolResolverInput,
     workspace: LocalWorkspace
 ): Capability {
-    let paths = productFilePlanOperationPaths(call.arguments)
+    let paths = productFilePlanOperationPaths(call)
     if (paths.isEmpty()) {
         Capability(CapabilityKind.WorkspaceWrite, resource: workspace.rootPath())
     } else {
@@ -1712,21 +1541,21 @@ func productFileApplicationPrimaryCapability(
 }
 
 func productFileApplicationAdditionalCapabilities(
-    call: ToolCall,
+    call: ToolResolverInput,
     workspace: LocalWorkspace
 ): Array<Capability> {
     let capabilities = ArrayList<Capability>()
-    let paths = productFilePlanOperationPaths(call.arguments)
+    let paths = productFilePlanOperationPaths(call)
     for (index in 1..paths.size) {
         capabilities.add(workspace.writeCapability(paths[index]))
     }
     capabilities.toArray()
 }
 func productFileRecoveryPrimaryCapability(
-    call: ToolCall,
+    call: ToolResolverInput,
     workspace: LocalWorkspace
 ): Capability {
-    let paths = productFilePlanOperationPaths(call.arguments)
+    let paths = productFilePlanOperationPaths(call)
     if (paths.isEmpty()) {
         Capability(CapabilityKind.WorkspaceRead, resource: workspace.rootPath())
     } else {
@@ -1735,11 +1564,11 @@ func productFileRecoveryPrimaryCapability(
 }
 
 func productFileRecoveryAdditionalCapabilities(
-    call: ToolCall,
+    call: ToolResolverInput,
     workspace: LocalWorkspace
 ): Array<Capability> {
     let capabilities = ArrayList<Capability>()
-    let paths = productFilePlanOperationPaths(call.arguments)
+    let paths = productFilePlanOperationPaths(call)
     for (index in 1..paths.size) {
         capabilities.add(workspace.readCapability(paths[index]))
     }
@@ -1747,33 +1576,30 @@ func productFileRecoveryAdditionalCapabilities(
 }
 
 func productFilePlanApprovalMetadata(
-    arguments: AgentValue,
+    input: ToolResolverInput,
     workspaceRoot: String
 ): ToolApprovalMetadata {
     var level = ApprovalRiskLevel.Low
     let flags = ArrayList<String>()
     let reasons = ArrayList<String>()
-    let targets = match (arguments.field("approval_targets")) {
-        case Some(value) => value
-        case None => nullValue()
-    }
-    if (targets.unifiedKind != ValueKind.List || targets.items.isEmpty()) {
+    let size = input.listSizeOrZero([ToolResolverStep.Field("approval_targets")])
+    if (size == 0) {
         level = ApprovalRiskLevel.Critical
         flags.add("invalid_plan_summary")
         reasons.add("Application plan approval metadata is incomplete")
     } else {
-        for (target in targets.items) {
-            let targetRisk = match (applicationPlanRequiredText(target, "risk")) {
-                case Result.Ok(value) => productApplicationRiskLevel(value)
-                case Result.Err(_) => ApprovalRiskLevel.Critical
-            }
+        for (index in 0..size) {
+            let riskPath = [ToolResolverStep.Field("approval_targets"), ToolResolverStep.Index(index), ToolResolverStep.Field("risk")]
+            let targetRisk = if (input.hasKind(riskPath, JsonKind.String)) {
+                productApplicationRiskLevel(input.copyText(ToolResolverText.Scalar(riskPath)))
+            } else { ApprovalRiskLevel.Critical }
             if (productApplicationRiskRank(targetRisk) > productApplicationRiskRank(level)) {
                 level = targetRisk
             }
-            for (flag in productApplicationTextItems(target.field("flags"))) {
+            for (flag in productApplicationTextItems(input, index, "flags")) {
                 if (!flags.contains(flag)) { flags.add(flag) }
             }
-            for (reason in productApplicationTextItems(target.field("reasons"))) {
+            for (reason in productApplicationTextItems(input, index, "reasons")) {
                 if (!reasons.contains(reason)) { reasons.add(reason) }
             }
         }
@@ -1790,15 +1616,13 @@ func productFilePlanApprovalMetadata(
     )
 }
 
-func productApplicationTextItems(value: ?AgentValue): Array<String> {
-    let list = match (value) {
-        case Some(item) => item
-        case None => return []
-    }
-    if (list.unifiedKind != ValueKind.List) { return [] }
+func productApplicationTextItems(input: ToolResolverInput, target: Int64, field: String): Array<String> {
+    let path = [ToolResolverStep.Field("approval_targets"), ToolResolverStep.Index(target), ToolResolverStep.Field(field)]
     let values = ArrayList<String>()
-    for (item in list.items where item.unifiedKind == ValueKind.Text) {
-        values.add(item.text)
+    for (index in 0..input.listSizeOrZero(path)) {
+        let item = [ToolResolverStep.Field("approval_targets"), ToolResolverStep.Index(target),
+            ToolResolverStep.Field(field), ToolResolverStep.Index(index)]
+        if (input.hasKind(item, JsonKind.String)) { values.add(input.copyText(ToolResolverText.Scalar(item))) }
     }
     values.toArray()
 }
@@ -1822,42 +1646,54 @@ func productApplicationRiskRank(value: ApprovalRiskLevel): Int64 {
     }
 }
 
-class ProductFilePlanApplicationExecutor <: ToolExecutor {
+class ProductFilePlanApplicationExecutor <: ToolExecutor & ToolApprovalTargetValidator {
     private let workspace: LocalWorkspace
     private let artifacts: ProductArtifactStore
+    private let operationRuntime: ?OperationRuntimePort
 
-    init(workspace: LocalWorkspace, artifacts: ProductArtifactStore) {
+    init(workspace: LocalWorkspace, artifacts: ProductArtifactStore, operationRuntime!: ?OperationRuntimePort = None) {
         this.workspace = workspace
         this.artifacts = artifacts
+        this.operationRuntime = operationRuntime
     }
+
+    public func requiresFrozenTargetValidation(): Bool { true }
 
     public func execute(
         context: ToolInvocationContext,
         prepared: PreparedToolInvocation
     ): Result<ToolResult> {
-        let arguments = prepared.operationPlan.canonicalArguments
-        let planRef = match (applicationPlanRequiredText(arguments, "plan_ref")) {
+        withFilePlanCanonicalInput(prepared, { input, consumer => executeApplyFrame(context, prepared, input, consumer) })
+    }
+    private func executeApplyFrame(context: ToolInvocationContext, prepared: PreparedToolInvocation,
+        call: ToolResolverInput, consumer: ?PreparedMetadataConsumer204): Result<ToolResult> {
+        let stored = match (loadProductStoredFileApplicationPlan(call, workspace, artifacts)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
-        let planDigest = match (applicationPlanRequiredText(arguments, "plan_digest")) {
-            case Result.Ok(value) => value
+        match (validatePluginApplicationPlanEvidence(stored, operationRuntime)) {
             case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
         }
-        let planOperations = match (arguments.field("operations")) {
-            case Some(value) => if (value.unifiedKind == ValueKind.List) { value } else {
-                return applicationPlanError<ToolResult>(
-                    AgentErrorKind.Conflict, "application_plan.operation_list_invalid",
-                    "the prepared application operation list is missing"
-                )
-            }
-            case None => return applicationPlanError<ToolResult>(
-                AgentErrorKind.Conflict, "application_plan.operation_list_invalid",
-                "the prepared application operation list is missing"
-            )
+        let planRef = stored.planRef; let planDigest = stored.planDigest
+        let planOperations = stored.planOperations
+        if (!call.hasKind([ToolResolverStep.Field("operations")], JsonKind.Array)) {
+            return applicationPlanError<ToolResult>(AgentErrorKind.Conflict,
+                "application_plan.operation_list_invalid", "the prepared application operation list is missing")
+        }
+        // Execute only the immutable operations that are equal to the frozen input.
+        // Reopen and hash the patch after the Store check just as before.
+        let rule = FrozenPluginPlanRule.FileApplicationContentsMatch(planOperations, stored.plan.field("patch_artifact").getOrThrow())
+        let matches = match (consumer) {
+            case Some(reader) => reader.matchesFrozenPlan(rule)
+            case None => prepared.matchesFrozenPlan(rule)
+        }
+        if (!matches) {
+            return applicationPlanError<ToolResult>(AgentErrorKind.Conflict, "application_plan.canonical_arguments_changed",
+                "the canonical application arguments no longer match the immutable plan")
         }
         let patchOperations = match (loadProductApplicationPatchOperations(
-            arguments, planOperations.items.size, artifacts
+            stored.plan, planOperations.items.size, artifacts
         )) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
@@ -1872,7 +1708,7 @@ class ProductFilePlanApplicationExecutor <: ToolExecutor {
                     results, planOperations, 0, "not_started"
                 )
                 return Result.Ok(ToolResult(
-                    prepared.call.callId,
+                    call.copyText(ToolResolverText.CallId),
                     productApplicationExecutionOutput(
                         "cancellation", planRef, planDigest, results.toArray()
                     ),
@@ -1895,7 +1731,7 @@ class ProductFilePlanApplicationExecutor <: ToolExecutor {
                         results, planOperations, index + 1, "not_started"
                     )
                     return Result.Ok(ToolResult(
-                        prepared.call.callId,
+                        call.copyText(ToolResolverText.CallId),
                         productApplicationExecutionOutput(
                             "conflict", planRef, planDigest, results.toArray()
                         ),
@@ -1913,7 +1749,7 @@ class ProductFilePlanApplicationExecutor <: ToolExecutor {
                     results, planOperations, index, "not_started"
                 )
                 return Result.Ok(ToolResult(
-                    prepared.call.callId,
+                    call.copyText(ToolResolverText.CallId),
                     productApplicationExecutionOutput(
                         "cancellation", planRef, planDigest, results.toArray()
                     ),
@@ -1933,7 +1769,7 @@ class ProductFilePlanApplicationExecutor <: ToolExecutor {
                         results, planOperations, index + 1, "not_started"
                     )
                     return Result.Ok(ToolResult(
-                        prepared.call.callId,
+                        call.copyText(ToolResolverText.CallId),
                         productApplicationExecutionOutput(
                             "conflict", planRef, planDigest, results.toArray()
                         ),
@@ -1980,7 +1816,7 @@ class ProductFilePlanApplicationExecutor <: ToolExecutor {
                         return Result.Err(productApplicationUnknownOutcome(error, output))
                     }
                     return Result.Ok(ToolResult(
-                        prepared.call.callId, output, isError: true
+                        call.copyText(ToolResolverText.CallId), output, isError: true
                     ))
             }
             let confirmed = match (productApplicationCurrentContent(
@@ -2021,7 +1857,7 @@ class ProductFilePlanApplicationExecutor <: ToolExecutor {
             ]))
         }
         Result.Ok(ToolResult(
-            prepared.call.callId,
+            call.copyText(ToolResolverText.CallId),
             productApplicationExecutionOutput(
                 "complete", planRef, planDigest, results.toArray()
             )
@@ -2031,21 +1867,29 @@ class ProductFilePlanApplicationExecutor <: ToolExecutor {
 class ProductFilePlanRecoveryExecutor <: ToolExecutor {
     private let workspace: LocalWorkspace
     private let artifacts: ProductArtifactStore
+    private let operationRuntime: ?OperationRuntimePort
 
-    init(workspace: LocalWorkspace, artifacts: ProductArtifactStore) {
+    init(workspace: LocalWorkspace, artifacts: ProductArtifactStore, operationRuntime!: ?OperationRuntimePort = None) {
         this.workspace = workspace
         this.artifacts = artifacts
+        this.operationRuntime = operationRuntime
     }
 
     public func execute(
         context: ToolInvocationContext,
         prepared: PreparedToolInvocation
     ): Result<ToolResult> {
-        let stored = match (loadProductStoredFileApplicationPlan(
-            prepared.operationPlan.canonicalArguments, workspace, artifacts
-        )) {
+        withFilePlanCanonicalInput(prepared, { input, _ => executeRecoveryFrame(context, prepared, input) })
+    }
+    private func executeRecoveryFrame(context: ToolInvocationContext,
+        prepared: PreparedToolInvocation, call: ToolResolverInput): Result<ToolResult> {
+        let stored = match (loadProductStoredFileApplicationPlan(call, workspace, artifacts)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
+        }
+        match (validatePluginApplicationPlanEvidence(stored, operationRuntime)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
         }
         let results = ArrayList<AgentValue>()
         let pending = ArrayList<ProductFileApplicationOperation>()
@@ -2058,9 +1902,9 @@ class ProductFilePlanRecoveryExecutor <: ToolExecutor {
                     results, stored.planOperations, index
                 )
                 return Result.Ok(ToolResult(
-                    prepared.call.callId,
+                    call.copyText(ToolResolverText.CallId),
                     productApplicationRecoveryOutput(
-                        "cancellation", stored, results.toArray(), None
+                        "cancellation", stored, results.toArray(), Option<AgentValue>.None
                     ),
                     isError: true
                 ))
@@ -2095,7 +1939,7 @@ class ProductFilePlanRecoveryExecutor <: ToolExecutor {
                         value.contentBytes
                     ))
                     results.add(productApplicationRecoveryItem(
-                        immutable, "not_started", None
+                        immutable, "not_started", Option<AgentError>.None
                     ))
                 case Result.Err(error) =>
                     match (productApplicationCurrentContent(
@@ -2104,7 +1948,7 @@ class ProductFilePlanRecoveryExecutor <: ToolExecutor {
                         case Result.Ok(current) =>
                             if (current == immutable.content) {
                                 results.add(productApplicationRecoveryItem(
-                                    immutable, "applied", None
+                                    immutable, "applied", Option<AgentError>.None
                                 ))
                             } else {
                                 conflicts += 1
@@ -2129,18 +1973,18 @@ class ProductFilePlanRecoveryExecutor <: ToolExecutor {
         }
         if (unknowns > 0) {
             return Result.Ok(ToolResult(
-                prepared.call.callId,
+                call.copyText(ToolResolverText.CallId),
                 productApplicationRecoveryOutput(
-                    "unknown", stored, results.toArray(), None
+                    "unknown", stored, results.toArray(), Option<AgentValue>.None
                 ),
                 isError: true
             ))
         }
         if (conflicts > 0) {
             return Result.Ok(ToolResult(
-                prepared.call.callId,
+                call.copyText(ToolResolverText.CallId),
                 productApplicationRecoveryOutput(
-                    "conflict", stored, results.toArray(), None
+                    "conflict", stored, results.toArray(), Option<AgentValue>.None
                 ),
                 isError: true
             ))
@@ -2149,12 +1993,8 @@ class ProductFilePlanRecoveryExecutor <: ToolExecutor {
             None
         } else {
             let originalSource = stored.plan.field("source").getOrThrow()
-            let source = objectValue([
-                ValueField("root_operation_id", textValue(prepared.operationId.value)),
-                ValueField("program_id", originalSource.field("program_id").getOrThrow()),
-                ValueField("program_digest", originalSource.field("program_digest").getOrThrow()),
-                ValueField("workspace_id", stored.plan.field("workspace_id").getOrThrow())
-            ])
+            let source = productApplicationRecoverySource(originalSource,
+                stored.plan.field("workspace_id").getOrThrow(), prepared.operationId, context.runId)
             match (persistProductApplicationPlan(
                 source, pending.toArray(), artifacts
             )) {
@@ -2163,7 +2003,7 @@ class ProductFilePlanRecoveryExecutor <: ToolExecutor {
             }
         }
         Result.Ok(ToolResult(
-            prepared.call.callId,
+            call.copyText(ToolResolverText.CallId),
             productApplicationRecoveryOutput(
                 if (pending.isEmpty()) { "reconciled_complete" } else { "continuation_ready" },
                 stored,
@@ -2448,62 +2288,3 @@ func productApplicationUnknownOutcome(
     )
 }
 
-func productToolResultWithProgramValue(
-    original: ToolResult,
-    programValue: AgentValue
-): ToolResult {
-    let fields = ArrayList<ValueField>()
-    for (field in original.output.fields) {
-        if (field.name == "value") {
-            fields.add(ValueField("value", programValue))
-        } else {
-            fields.add(field)
-        }
-    }
-    ToolResult(
-        original.callId,
-        objectValue(fields.toArray()),
-        isError: original.isError,
-        receiptId: original.receiptId
-    )
-}
-
-func productApplicationPlanFailure(
-    original: ToolResult,
-    error: AgentError
-): ToolResult {
-    let fields = ArrayList<ValueField>()
-    var hasStatus = false
-    var hasValue = false
-    var hasCode = false
-    var hasMessage = false
-    if (original.output.unifiedKind == ValueKind.Object) {
-        for (field in original.output.fields) {
-            match (field.name) {
-                case "status" =>
-                    fields.add(ValueField("status", textValue("failed")))
-                    hasStatus = true
-                case "value" =>
-                    fields.add(ValueField("value", nullValue()))
-                    hasValue = true
-                case "error_code" =>
-                    fields.add(ValueField("error_code", textValue(error.code)))
-                    hasCode = true
-                case "error_message" =>
-                    fields.add(ValueField("error_message", textValue(error.message)))
-                    hasMessage = true
-                case _ => fields.add(field)
-            }
-        }
-    }
-    if (!hasStatus) { fields.add(ValueField("status", textValue("failed"))) }
-    if (!hasValue) { fields.add(ValueField("value", nullValue())) }
-    if (!hasCode) { fields.add(ValueField("error_code", textValue(error.code))) }
-    if (!hasMessage) { fields.add(ValueField("error_message", textValue(error.message))) }
-    ToolResult(
-        original.callId,
-        objectValue(fields.toArray()),
-        isError: true,
-        receiptId: original.receiptId
-    )
-}

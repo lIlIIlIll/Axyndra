@@ -315,6 +315,8 @@ def stage(destination: Path) -> None:
             native_root.mkdir()
             shutil.copy2(source_root / "native" / "process4cj_native.c", native_root / "process4cj_native.c")
             shutil.copy2(source_root / "native" / "sandbox_net_bridge.c", native_root / "sandbox_net_bridge.c")
+            for header in sorted((source_root / "native").glob("*.h")):
+                shutil.copy2(header, native_root / header.name)
             compiler_value = native_tool("AXYNDRA_NATIVE_CC", "clang")
             archiver_value = native_tool("AXYNDRA_NATIVE_AR", "llvm-ar")
             compiler = Path(compiler_value) if compiler_value else Path()
@@ -583,10 +585,14 @@ import yjson_support.*
 import axyndra_agent_testkit.*
 
 main(): Int64 {
-    let harness = ExtensionContractHarness(ConsumerExtension())
+    let harness = NativePluginContractHarness(ConsumerNativePlugin())
     let input = jsonObject([JsonObjectEntry("text", jsonString("package"))])
     let prepared = requireSdkOk(harness.prepare("consumer_echo", input, callId: "package-run"))
-    assertCapabilityRequested(prepared.definition, "workspace.read")
+    assertCapabilityNotRequested(prepared.definition, "workspace.read")
+    let output = requireSdkOk(harness.invoke(prepared))
+    if (output.field("text").getOrThrow().text != "package") {
+        throw IllegalStateException("native consumer lost full result")
+    }
     println("axyndra_agent_testkit external consumer passed")
     0
 }

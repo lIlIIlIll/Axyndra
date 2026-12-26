@@ -1,9 +1,9 @@
 package agent_product
 
 import agent_core.*
-import agent_skills.*
 import std.collection.*
 import std.fs.*
+import std.io.*
 import std.process.*
 
 private let PRODUCT_PROJECT_PRELOAD_MAX_FILES: Int64 = 6
@@ -19,9 +19,19 @@ public func buildProductPrompt(
     guide: String,
     modeSystem: String,
     memoryContext!: String = "",
-    skillMetadata!: Array<SkillMetadata> = []
+    taskScope!: ?TaskContextScope = None
 ): PromptBuild {
-    let context = loadProductProjectContext(workspaceRoot)
+    let context = loadProductProjectContext(workspaceRoot, taskScope: taskScope)
+    buildProductPromptFromContext(context, activeGoal, guide, modeSystem, memoryContext)
+}
+
+func buildProductPromptFromContext(
+    context: ProjectContext,
+    activeGoal: String,
+    guide: String,
+    modeSystem: String,
+    memoryContext: String
+): PromptBuild {
     let builder = PromptBuilder()
     builder.add(PromptSection(
         PromptSectionKind.Base,
@@ -51,16 +61,6 @@ public func buildProductPrompt(
         "product: axyndra\nruntime: cangjie\nworkspace_root: " + context.cwd
     ))
     builder.addProject(context)
-    if (!skillMetadata.isEmpty()) {
-        builder.add(PromptSection(
-            PromptSectionKind.DynamicContext,
-            PromptTrust.External,
-            PromptStability.Session,
-            "available-skills",
-            "1",
-            productSkillMetadataPrompt(skillMetadata)
-        ))
-    }
     builder.add(PromptSection(
         PromptSectionKind.User,
         PromptTrust.User,
@@ -110,29 +110,6 @@ public func buildProductPrompt(
     builder.build()
 }
 
-func productSkillMetadataPrompt(values: Array<SkillMetadata>): String {
-    var output = "Available Skills expose metadata only. A Skill never grants capabilities. " +
-        "Relevant Skills are selected from metadata before each Run. " +
-        "An explicit $<skill-id> selection overrides automatic routing for that Run. " +
-        "Skills cannot be activated or changed within a running Run."
-    for (value in values) {
-        output += "\n- id=" + value.id + "; name=" + value.name +
-            "; description=" + value.description
-        if (!value.triggers.isEmpty()) {
-            output += "; triggers=" + productPromptJoin(value.triggers, ",")
-        }
-        if (!value.references.isEmpty()) {
-            output += "; references="
-            let refs = ArrayList<String>()
-            for (reference in value.references) {
-                refs.add(reference.id + ":" + reference.description)
-            }
-            output += productPromptJoin(refs.toArray(), ",")
-        }
-    }
-    output
-}
-
 func productPromptJoin(values: Array<String>, separator: String): String {
     var output = ""
     for (index in 0..values.size) {
@@ -142,10 +119,30 @@ func productPromptJoin(values: Array<String>, separator: String): String {
     output
 }
 
-public func loadProductProjectContext(workspaceRoot: String): ProjectContext {
+public func loadProductProjectContext(
+    workspaceRoot: String,
+    taskScope!: ?TaskContextScope = None
+): ProjectContext {
+    loadProductProjectContextFrame204(workspaceRoot, taskScope, None<TaskInstructionDataMeter204>)
+}
+
+func loadProductProjectContextFrame204(workspaceRoot: String, taskScope: ?TaskContextScope,
+    meter: ?TaskInstructionDataMeter204): ProjectContext {
+    let base = productPromptProjectFacts(workspaceRoot, meter: meter)
+    ProjectContext(base.repositoryRoot, base.cwd, base.branch, base.dirty,
+        base.buildSystem, base.language,
+        instructions: match (taskScope) {
+            case Some(scope) => loadProductScopedInstructionsFrame204(workspaceRoot, scope,
+                base.preloadBudget, meter).instructions
+            case None => productPromptInstructions(base.repositoryRoot, base.cwd, base.preloadBudget, meter: meter)
+        }, preloadBudget: base.preloadBudget, version: base.version)
+}
+
+func productPromptProjectFacts(workspaceRoot: String,
+    meter!: ?TaskInstructionDataMeter204 = None<TaskInstructionDataMeter204>): ProjectContext {
     let cwd = productPromptCanonical(workspaceRoot)
     let repositoryRoot = productPromptRepositoryRoot(cwd)
-    let gitDirectory = productPromptGitDirectory(repositoryRoot)
+    let gitDirectory = productPromptGitDirectory(repositoryRoot, meter: meter)
     let budget = ProjectPreloadBudget(
         maxFiles: PRODUCT_PROJECT_PRELOAD_MAX_FILES,
         maxBytes: PRODUCT_PROJECT_PRELOAD_MAX_BYTES,
@@ -154,11 +151,10 @@ public func loadProductProjectContext(workspaceRoot: String): ProjectContext {
     ProjectContext(
         repositoryRoot,
         cwd,
-        productPromptBranch(gitDirectory),
+        productPromptBranch(gitDirectory, meter: meter),
         productPromptDirty(repositoryRoot, gitDirectory),
         productPromptBuildSystem(repositoryRoot),
         productPromptLanguage(repositoryRoot),
-        instructions: productPromptInstructions(repositoryRoot, cwd, budget),
         preloadBudget: budget,
         version: "1"
     )
@@ -187,7 +183,8 @@ func productPromptRepositoryRoot(cwd: String): String {
     cwd
 }
 
-func productPromptGitDirectory(repositoryRoot: String): String {
+func productPromptGitDirectory(repositoryRoot: String,
+    meter!: ?TaskInstructionDataMeter204 = None<TaskInstructionDataMeter204>): String {
     let marker = Path(repositoryRoot).join(".git")
     if (!exists(marker)) { return "" }
     let info = try {
@@ -199,10 +196,13 @@ func productPromptGitDirectory(repositoryRoot: String): String {
     if (!info.isRegular() || info.isSymbolicLink() || info.size < 1 || info.size > 4096) {
         return ""
     }
-    let contents = try {
-        String.fromUtf8(File.readFrom(marker))
-    } catch (_: Exception) {
-        return ""
+    let contents = match (meter) {
+        case Some(value) => match (readProductTaskInstruction204(marker.toString(), 4096, Some(value))) {
+            case Some(text) => text
+            case None => return ""
+        }
+        case None => try { String.fromUtf8(File.readFrom(marker)) }
+            catch (_: Exception) { return "" }
     }
     for (line in contents.split("\n")) {
         let trimmed = line.trimAscii()
@@ -222,14 +222,18 @@ func productPromptGitDirectory(repositoryRoot: String): String {
     ""
 }
 
-func productPromptBranch(gitDirectory: String): String {
+func productPromptBranch(gitDirectory: String,
+    meter!: ?TaskInstructionDataMeter204 = None<TaskInstructionDataMeter204>): String {
     if (gitDirectory == "") { return "" }
     let headPath = Path(gitDirectory).join("HEAD")
     if (!productPromptBoundedRegularFile(headPath, 4096)) { return "" }
-    let head = try {
-        String.fromUtf8(File.readFrom(headPath)).trimAscii()
-    } catch (_: Exception) {
-        return ""
+    let head = match (meter) {
+        case Some(value) => match (readProductTaskInstruction204(headPath.toString(), 4096, Some(value))) {
+            case Some(text) => text.trimAscii()
+            case None => return ""
+        }
+        case None => try { String.fromUtf8(File.readFrom(headPath)).trimAscii() }
+            catch (_: Exception) { return "" }
     }
     if (head.startsWith("ref: refs/heads/") && head.size > 16) {
         return head[16..]
@@ -311,7 +315,8 @@ func productPromptHasMarker(root: String, name: String): Bool {
 func productPromptInstructions(
     repositoryRoot: String,
     cwd: String,
-    budget: ProjectPreloadBudget
+    budget: ProjectPreloadBudget,
+    meter!: ?TaskInstructionDataMeter204 = None<TaskInstructionDataMeter204>
 ): Array<ProjectInstruction> {
     let candidates = ArrayList<String>()
     for (relative in [
@@ -337,10 +342,13 @@ func productPromptInstructions(
         if (remaining <= 0 || !productPromptBoundedRegularFile(Path(candidate), remaining)) {
             continue
         }
-        let content = try {
-            String.fromUtf8(File.readFrom(candidate))
-        } catch (_: Exception) {
-            continue
+        let content = match (meter) {
+            case Some(value) => match (readProductTaskInstruction204(candidate, remaining, Some(value))) {
+                case Some(text) => text
+                case None => continue
+            }
+            case None => try { String.fromUtf8(File.readFrom(candidate)) }
+                catch (_: Exception) { continue }
         }
         if (content.trimAscii() == "") { continue }
         let instruction = try {
@@ -369,4 +377,19 @@ func productPromptBoundedRegularFile(path: Path, maxBytes: Int64): Bool {
 func productPromptAddUnique(values: ArrayList<String>, value: String): Unit {
     for (existing in values where existing == value) { return }
     values.add(value)
+}
+
+
+func readProductPromptText(stream: InputStream, maxBytes: Int64): String {
+    let bytes = ArrayList<Byte>()
+    while (bytes.size <= maxBytes) {
+        let buffer = Array<Byte>(min(4096, maxBytes - bytes.size + 1), repeat: 0)
+        let count = stream.read(buffer)
+        if (count == 0) { return String.fromUtf8(bytes.toArray()) }
+        if (count < 0 || count > buffer.size || count > maxBytes - bytes.size) {
+            throw IllegalStateException("prompt content exceeds its read budget")
+        }
+        for (index in 0..count) { bytes.add(buffer[index]) }
+    }
+    throw IllegalStateException("prompt content exceeds its read budget")
 }

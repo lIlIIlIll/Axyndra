@@ -7,29 +7,114 @@ import json
 import os
 import select
 import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = Path(os.environ.get("AXYNDRA_BINARY", ROOT / "target/release/bin/agent_app"))
+sys.path.insert(0, str(ROOT / "support_tests"))
+from provider_operator import install_package
+from shell_operator import BASH_TOOL, SHELL_START, configure_shell
 
 
-def invoke(*arguments: str) -> subprocess.CompletedProcess[str]:
+def configure_workspace(home: Path, workspace: Path) -> None:
+    """This fixture operator explicitly grants the selected readonly tools."""
+    selected = os.environ.get("AXYNDRA_WORKSPACE_PLUGIN_PACKAGE")
+    package = Path(selected) if selected else BINARY.parent.parent / "share/axyndra/plugins/workspace"
+    record = install_package(BINARY, home, workspace, package, "axyndra:workspace")
+    names = ["read", "grep", "glob"]
+    plugin = dict(namespace=record["namespace"], package_digest=record["content_digest"],
+                  configuration={}, requests=[], credentials=[],
+                  tool_read_grants=[dict(kind="tool", name=name, effect="read_only",
+                                         services=["process.readview"]) for name in names])
+    path = home / "plugins/services.json"
+    document = json.loads(path.read_text()) if path.exists() else dict(version=1, plugins=[])
+    assert document["version"] == 1 and isinstance(document["plugins"], list)
+    document["plugins"] = [item for item in document["plugins"] if item["namespace"] != record["namespace"]] + [plugin]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    (home / "plugins/workspace-tools.json").write_text(json.dumps(dict(
+        schema="axyndra.workspace-tools/v1", namespace=record["namespace"],
+        package_digest=record["content_digest"])), encoding="utf-8")
+
+
+def invoke(*arguments: str, workspace: Path = ROOT) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory(
         prefix="axyndra-entry-mode-"
     ) as directory:
         environment = os.environ.copy()
         environment["AXYNDRA_HOME"] = directory
+        if arguments and arguments[0] in {"read", "grep"}:
+            configure_workspace(Path(directory), workspace)
         return subprocess.run(
             [str(BINARY), "--fixture", *arguments],
-            cwd=ROOT,
+            cwd=workspace,
             text=True,
             capture_output=True,
             env=environment,
             timeout=10,
             check=False,
         )
+
+
+def check_shell() -> None:
+    with tempfile.TemporaryDirectory(prefix="shell-") as directory:
+        workspace, home = configure_shell(BINARY, Path(directory))
+        env = dict(os.environ, AXYNDRA_HOME=str(home))
+        with subprocess.Popen(
+            [str(BINARY), "--fixture", "--approval-mode", "manual", "shell", "--timeout", "10000"],
+            cwd=workspace, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, bufsize=1,
+        ) as shell:
+            deadline = time.monotonic() + 10
+
+            def exchange(line: str) -> str:
+                shell.stdin.write(line + "\n")
+                shell.stdin.flush()
+                assert select.select([shell.stdout], [], [], max(0, deadline - time.monotonic()))[0], line
+                reply = shell.stdout.readline()
+                assert reply, f"Shell closed before answering {line}"
+                return reply.rstrip("\n")
+
+            try:
+                assert "Service started in this live session" in exchange("." + SHELL_START)
+                output = []
+                reviewed = set()
+                for command in ("export AXYNDRA_SHELL_CONTRACT=kept",
+                                "printf '%s\\n' \"$AXYNDRA_SHELL_CONTRACT\"", "cd /tmp", "pwd"):
+                    approval = exchange(command)
+                    fields = approval.split()
+                    assert len(fields) == 3 and fields[0] == "shell.approval_required:" and fields[2] == BASH_TOOL, approval
+                    assert fields[1] not in reviewed
+                    reviewed.add(fields[1])
+                    result = json.loads(exchange(".approve " + fields[1]))
+                    assert result["exitCode"] == 0 and not result["timedOut"] and not result["truncated"], result
+                    output.extend(result["stdout"].splitlines())
+                stopped = exchange(".plugins service stop axyndra:shell stdio")
+                assert "Service stopped; cleanup acknowledged: axyndra:shell / stdio" in stopped, stopped
+                # The CLI and the session owner are distinct processes. Pin
+                # the live owner before exit so teardown cannot race its writes.
+                [identity_file] = (home / "sessions/fixture/r").glob("pb-*/identity.json")
+                identity = json.loads(identity_file.read_bytes())
+                from process_broker_blackbox.check import linux_start_identity
+                owner = os.pidfd_open(identity["pid"])
+                try:
+                    assert linux_start_identity(identity["pid"]) == identity["startIdentity"]
+                    shell.stdin.write(".exit\n")
+                    shell.stdin.flush()
+                    shell.stdin.close()
+                    assert shell.wait(timeout=max(0, deadline - time.monotonic())) == 0, shell.stderr.read()
+                    assert select.select([owner], [], [], max(0, deadline - time.monotonic()))[0], \
+                        "Shell owner did not retire"
+                finally:
+                    os.close(owner)
+                assert output == ["kept", "/tmp"], output
+            finally:
+                if shell.poll() is None:
+                    shell.kill()
+                    shell.wait()
 
 
 def main() -> None:
@@ -83,30 +168,50 @@ def main() -> None:
     ]
     assert "fixture response" not in models.stdout
 
-    read = invoke("read", "README.md:1")
-    assert read.returncode == 0, read.stdout + read.stderr
-    assert "# Axyndra" in read.stdout
-    assert "fixture response" not in read.stdout
+    # Keep source/build artifacts out of this bounded test workspace. The
+    # production resource ceiling still applies to every actual read view.
+    with tempfile.TemporaryDirectory(prefix="axyndra-entry-workspace-") as directory:
+        search_workspace = Path(directory)
+        (search_workspace / "README.md").write_bytes((ROOT / "README.md").read_bytes())
 
-    grep = invoke(
-        "grep",
-        "A",
-        "README.md",
-        "--limit",
-        "2",
-        "--context",
-        "0",
-    )
-    assert grep.returncode == 0, grep.stdout + grep.stderr
-    assert "Total matches:" in grep.stdout
-    assert "Files with matches: 1" in grep.stdout
-    assert "Limit reached: true" in grep.stdout
-    assert "README.md:1:# Axyndra" in grep.stdout
-    assert "fixture response" not in grep.stdout
+        def read_invoke(*arguments: str, workspace: Path = search_workspace):
+            return invoke(*arguments, workspace=workspace)
 
-    escaped_grep = invoke("grep", "needle", "../")
-    assert escaped_grep.returncode == 1
-    assert "workspace.path_escape" in escaped_grep.stdout
+        read = read_invoke("read", "README.md:1")
+        assert read.returncode == 0, read.stdout + read.stderr
+        assert "# Axyndra" in read.stdout
+        assert "fixture response" not in read.stdout
+
+        # Issue #48 section 0.6 permits replacing old interface tests with the
+        # corresponding new contract. Native grep documents case/count/skip and
+        # a fixed 1,000-line page, rather than the former limit/context interface.
+        grep = read_invoke("grep", "^# Axyndra$", "README.md", "--case")
+        assert grep.returncode == 0, grep.stdout + grep.stderr
+        assert grep.stdout.splitlines() == ["README.md:1:# Axyndra"]
+        assert "fixture response" not in grep.stdout
+
+        counted = read_invoke("grep", "^# Axyndra$", "README.md", "--case", "--count")
+        assert counted.returncode == 0, counted.stdout + counted.stderr
+        assert json.loads(counted.stdout) == dict(
+            files=[dict(path="README.md", count=1)], total=1, truncated=False)
+
+        with tempfile.TemporaryDirectory(prefix="axyndra-search-page-") as directory:
+            workspace = Path(directory)
+            (workspace / "bounded.txt").write_text("needle\n" * 1100, encoding="utf-8")
+            page = read_invoke("grep", "needle", "bounded.txt", "--case", workspace=workspace)
+            assert page.returncode == 0, page.stdout + page.stderr
+            assert len(page.stdout.splitlines()) == 1000
+            assert page.stdout.splitlines()[0] == "bounded.txt:1:needle"
+            assert page.stdout.splitlines()[-1] == "bounded.txt:1000:needle"
+            tail = read_invoke("grep", "needle", "bounded.txt", "--case", "--skip", "1000", workspace=workspace)
+            assert tail.returncode == 0, tail.stdout + tail.stderr
+            assert len(tail.stdout.splitlines()) == 100
+            assert tail.stdout.splitlines()[0] == "bounded.txt:1001:needle"
+            assert tail.stdout.splitlines()[-1] == "bounded.txt:1100:needle"
+
+        escaped_grep = read_invoke("grep", "needle", "../")
+        assert escaped_grep.returncode == 1
+        assert "workspace.path_escape" in escaped_grep.stdout
 
     explicit_launch = invoke("launch", "--print", "hello")
     assert explicit_launch.returncode == 0
@@ -152,28 +257,17 @@ def main() -> None:
         assert "list, clear" in invalid_worktree.stdout
         assert "fixture response" not in invalid_worktree.stdout
 
-    search_help = invoke("search", "--help")
-    assert search_help.returncode == 0
-    assert "--provider" in search_help.stdout
-    assert "--recency" in search_help.stdout
-    assert "--limit" in search_help.stdout
-    assert "--compact" in search_help.stdout
-
-    missing_search_query = invoke("search")
-    assert missing_search_query.returncode == 1
-    assert "Query is required" in missing_search_query.stderr
-    assert "fixture response" not in missing_search_query.stdout
-
-    invalid_search_provider = invoke(
-        "search",
-        "--provider",
-        "definitely-invalid",
-        "query",
-    )
-    assert invalid_search_provider.returncode == 1
-    assert "Expected --provider" in invalid_search_provider.stderr
-    assert "definitely-invalid" in invalid_search_provider.stderr
-    assert "fixture response" not in invalid_search_provider.stdout
+    # Both old aliases are reserved: they must point to the generic plugin
+    # route, not start a model or parse the old provider flags. The installed
+    # Web CLI contract exercises the schema, invalid inputs and actual HTTP.
+    for alias in ("search", "q"):
+        for arguments in (("--help",), (), ("--provider", "definitely-invalid", "query")):
+            moved = invoke(alias, *arguments)
+            message = moved.stdout + moved.stderr
+            assert moved.returncode == 2 and "cli.command_moved" in message, message
+            assert "tools inspect plugin.axyndra:web-search.web_search" in message
+            assert "tools invoke plugin.axyndra:web-search.web_search" in message
+            assert "fixture response" not in message
 
     gc_help = invoke("gc", "--help")
     assert gc_help.returncode == 0
@@ -454,23 +548,7 @@ def main() -> None:
     assert "bash {" not in gallery.stdout
     assert "Compiling cube" in gallery.stdout
 
-    shell = subprocess.run(
-        [str(BINARY), "--fixture", "shell"],
-        cwd=ROOT,
-        input=(
-            "export AXYNDRA_SHELL_CONTRACT=kept\n"
-            "printf '%s\\n' \"$AXYNDRA_SHELL_CONTRACT\"\n"
-            "cd /tmp\n"
-            "pwd\n"
-            ".exit\n"
-        ),
-        text=True,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-    assert shell.returncode == 0, shell.stdout + shell.stderr
-    assert shell.stdout.splitlines() == ["kept", "/tmp"]
+    check_shell()
 
     for shell in ("bash", "zsh", "fish"):
         completed = invoke("completions", shell)

@@ -1,5 +1,8 @@
 package agent_store
 
+import yjson.*
+import yjson_support.*
+
 import agent_domain.*
 import agent_runtime.*
 import std.collection.*
@@ -42,8 +45,20 @@ public class SqliteThreadSeedStore {
                     ]
                 )
                 let empty = encodeStoredValue(objectValue([]))
+                let users = HashMap<String, ThreadItem>()
+                let finished = HashMap<String, Int64>()
+                for (item in snapshot.items) {
+                    let id = item.turnId.value
+                    finished[id] = max(finished.get(id) ?? 0, item.createdAtMillis)
+                    if (item.kind == ItemKind.UserMessage || isContinuationHistoryDescription(item)) {
+                        users[item.id.value] = item
+                    }
+                }
                 for (turn in snapshot.turns) {
-                    let user = seedUserItem(snapshot.items, turn)
+                    let user = match (users.get(turn.userItemId.value)) {
+                        case Some(item) where item.turnId.value == turn.id.value => item
+                        case _ => throw IllegalArgumentException("completed seed Turn is missing its user Item")
+                    }
                     let runId = user.provenance.runId.getOrThrow()
                     transaction.execute(
                         "INSERT INTO turns " +
@@ -70,11 +85,12 @@ public class SqliteThreadSeedStore {
                             SqlParameter.Text(empty),
                             SqlParameter.Text(empty),
                             SqlParameter.Int64Value(user.createdAtMillis),
-                            SqlParameter.Int64Value(seedTurnFinishedAt(snapshot.items, turn))
+                            SqlParameter.Int64Value(finished[turn.id.value])
                         ]
                     )
                 }
                 for (item in snapshot.items) {
+                    if (isContinuationInitiatorDescription(item)) { throw IllegalStateException("seed cannot copy a live continuation origin") }
                     transaction.execute(
                         "INSERT INTO items " +
                             "(id,thread_id,turn_id,ordinal,kind,payload,provenance,created_at_millis) " +
@@ -90,6 +106,7 @@ public class SqliteThreadSeedStore {
                             SqlParameter.Int64Value(item.createdAtMillis)
                         ]
                     )
+                    if (isContinuationHistoryDescription(item)) { insertContinuationHistoryCopy(transaction, item) }
                 }
             }
             Result.Ok(())
@@ -345,9 +362,12 @@ public func completedThreadCloneSnapshot(
             targetTurn,
             item.ordinal,
             content,
-            ItemProvenance(
-                "fork", runId: Some(runId), operationId: operationId
-            ),
+            if (isContinuationInitiatorDescription(item) || isContinuationHistoryDescription(item)) {
+                ItemProvenance("continuation_history", runId: Some(runId), continuationHistory: Some(ContinuationHistorySource(
+                    item.threadId.value, item.turnId.value, item.provenance.runId.getOrThrow().value, item.id.value,
+                    if (isContinuationInitiatorDescription(item)) { item.provenance.continuationOrigin.getOrThrow().requestDigest }
+                    else { item.provenance.continuationHistory.getOrThrow().requestDigest })))
+            } else { ItemProvenance("fork", runId: Some(runId), operationId: operationId) },
             createdAtMillis: item.createdAtMillis
         ))
     }
@@ -379,7 +399,8 @@ func seedSourceTurnOrdinal(
 
 func seedSourceUserOrdinal(items: Array<ThreadItem>, turn: TurnRecord): Int64 {
     for (item in items where item.id.value == turn.userItemId.value &&
-        item.turnId.value == turn.id.value && item.kind == ItemKind.UserMessage) {
+        item.turnId.value == turn.id.value && (item.kind == ItemKind.UserMessage ||
+            isContinuationInitiatorDescription(item) || isContinuationHistoryDescription(item))) {
         return item.ordinal
     }
     throw IllegalArgumentException("seed source Turn is missing its user Item")
@@ -491,22 +512,6 @@ func validateCompletedSeedProtocol(snapshot: AgentThreadSnapshot): Unit {
     if (!pending.isEmpty()) {
         throw IllegalArgumentException("seed Thread ends with incomplete ToolCall")
     }
-}
-
-func seedUserItem(items: Array<ThreadItem>, turn: TurnRecord): ThreadItem {
-    for (item in items where item.id.value == turn.userItemId.value &&
-        item.turnId.value == turn.id.value && item.kind == ItemKind.UserMessage) {
-        return item
-    }
-    throw IllegalArgumentException("completed seed Turn is missing its user Item")
-}
-
-func seedTurnFinishedAt(items: Array<ThreadItem>, turn: TurnRecord): Int64 {
-    var value: Int64 = 0
-    for (item in items where item.turnId.value == turn.id.value) {
-        value = max(value, item.createdAtMillis)
-    }
-    value
 }
 
 func seedItemKind(kind: ItemKind): String {

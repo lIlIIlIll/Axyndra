@@ -1,5 +1,7 @@
 package agent_domain
 
+import std.collection.*
+
 import yjson.*
 import yjson_support.*
 import std.deriving.*
@@ -134,7 +136,9 @@ public enum OperationResolution {
 
 public class NormalizedOperationPlan {
     public let toolName: String
+    public let policyVersion: String
     public let canonicalArguments: AgentValue
+    public let approvedWriteRoots: Array<String>
     public let resolvedPaths: Array<String>
     public let resolvedHosts: Array<String>
     public let networkPolicy: NetworkPolicy
@@ -148,6 +152,26 @@ public class NormalizedOperationPlan {
     public let bindingDigest: String
     public let replayDisposition: ReplayDisposition
     public let implementation: ToolImplementationIdentity
+    private let readFacts: Array<ContextReadFactLink>
+    public prop contextReadFacts: Array<ContextReadFactLink> { get() { readFacts.clone() } }
+    // A DATA count lets the payer fund the original clone BEFORE allocation.
+    public func contextReadFactCount180(): Int64 { readFacts.size }
+    // Closed numeric observation of every variable String occurrence in the
+    // fact wire graph. Immutable constructor bounds also bound this sum; no
+    // fact, Origin, String, Array clone or authority leaves this helper.
+    public func contextReadFactTextBytes180(): Int64 {
+        var bytes: Int64 = 0
+        for (fact in readFacts) {
+            bytes += fact.operationId.value.size + fact.runId.value.size + fact.sourceItemId.value.size +
+                fact.resultItemId.value.size + fact.receiptId.size + fact.outputDigest.size
+            let origin = fact.origin
+            bytes += origin.ownerNamespace.size + origin.packageDigest.size + origin.configurationDigest.size +
+                origin.projectionDigest.size * 2 + origin.readPlanDigest.size + origin.requestId.size +
+                origin.parentCallItemId.size + origin.parentKind.size + origin.parentOperationId.size +
+                origin.parentDecisionId.size + origin.parentScopedCallId.size
+        }
+        bytes
+    }
 
     public init(
         toolName: String,
@@ -168,8 +192,12 @@ public class NormalizedOperationPlan {
         implementationFingerprint!: String = "",
         schemaDigest!: String = "",
         effectiveArgumentsDigest!: String = "",
-        replayContractVersion!: UInt32 = 1u32
+        replayContractVersion!: UInt32 = 1u32,
+        contextReadFacts!: Array<ContextReadFactLink> = [],
+        policyVersion!: String = "tool-policy-v1",
+        approvedWriteRoots!: Array<String> = []
     ) {
+        if (policyVersion.trimAscii() == "") { throw IllegalArgumentException("operation policy version is required") }
         if (toolName.trimAscii() == "" || bindingDigest.trimAscii() == "" ||
             canonicalArguments.unifiedKind != ValueKind.Object ||
             (requiredCapabilities.isEmpty() &&
@@ -183,6 +211,9 @@ public class NormalizedOperationPlan {
                 "idempotency-key retry requires a stable idempotency key"
             )
         }
+        this.readFacts = validatedContextReadFactLinks(contextReadFacts)
+        this.approvedWriteRoots = approvedWriteRoots
+        this.policyVersion = policyVersion
         this.toolName = toolName.trimAscii()
         this.canonicalArguments = canonicalArguments
         this.resolvedPaths = resolvedPaths
@@ -388,7 +419,8 @@ public func resolveOperationAttempt(
                     fields: [
                         ErrorField("operation_id", operationId.value),
                         ErrorField("cause", error.code)
-                    ]
+                    ],
+                    observation: error.observation
                 )
             } else {
                 error
@@ -453,14 +485,20 @@ func operationFailureOutcome(
     if (error.kind == AgentErrorKind.RecoveryRequired) {
         return OperationOutcome.Unknown
     }
-    // Address/mode denials are authorization results, never transport
-    // failures. They are produced only after the frozen policy has been
-    // checked and must not trigger a model retry or a permission escalation.
+    // Rejected also covers the legacy gateway preflight outcome. Its
+    // independent failure_class preserves infrastructure vs authorization
+    // semantics; neither can trigger a permission escalation.
     if (error.code == "network.address_denied" ||
         error.code == "network.mode_denied" ||
         error.code == "network.policy_invalid" ||
         error.code == "network.gateway_unavailable") {
         return OperationOutcome.Rejected
+    }
+    if (error.code == "network.gateway_start_failed" || error.code == "probe.launch_failed" ||
+        error.code == "probe.private_storage_unavailable") {
+        // These concrete adapters certify failure before the target command
+        // starts. Record failure without inventing an unknown side effect.
+        return OperationOutcome.Failed
     }
     if (stage == OperationAttemptStage.Executing && effect != OperationEffectClass.ReadOnly) {
         return OperationOutcome.Unknown
@@ -473,12 +511,35 @@ func operationFailureOutcome(
     }
 }
 
-func operationErrorValue(error: AgentError): AgentValue {
-    objectValue([
-        ValueField("code", textValue(error.code)),
-        ValueField("message", textValue(error.message)),
-        ValueField("retryable", boolValue(error.retryable))
-    ])
+public func operationFailureClass(error: AgentError): String {
+    // A diagnostic hint can never turn a policy refusal or cancellation
+    // into a recoverable infrastructure failure.
+    if (error.kind == AgentErrorKind.PermissionDenied) { return "policy_denied" }
+    if (error.kind == AgentErrorKind.Cancelled) { return "cancelled" }
+    match (error.field("failure_class")) {
+        case Some(value) => if (value == "infrastructure_unavailable" ||
+            value == "dependency_unavailable" || value == "policy_denied") { return value }
+        case None => ()
+    }
+    match (error.kind) {
+        case AgentErrorKind.PermissionDenied => "policy_denied"
+        case AgentErrorKind.Cancelled => "cancelled"
+        case AgentErrorKind.Timeout => "timeout"
+        case _ => "tool_failed"
+    }
+}
+
+public func operationErrorValue(error: AgentError): AgentValue {
+    let fields = ArrayList<ValueField>()
+    // Use the same complete error shape as persisted diagnostic events.
+    // Numeric command status is a ToolResult field, never inferred here.
+    fields.add(all: eventErrorValue(error).fields)
+    fields.add(ValueField("failure_class", textValue(operationFailureClass(error))))
+    match (error.observation) {
+        case Some(value) => fields.add(ValueField("observation", value.toValue()))
+        case None => ()
+    }
+    objectValue(fields.toArray())
 }
 
 func operationEffectName(effect: OperationEffectClass): String {

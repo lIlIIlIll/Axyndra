@@ -7,6 +7,7 @@ tool_runtime_contract
 agent_core_contract
 thread_runtime_contract
 thread_runtime_integration_contract
+public_client_request_custody_contract
 product_thread_runtime_contract
 thread_scale_vnext_contract
 app_protocol_vnext_contract
@@ -33,7 +34,6 @@ memory_contract
 prompt_memory_v3_contract
 product_prompt_contract
 github_contract
-web_search_contract
 worktree_contract
 gc_contract
 stats_contract
@@ -44,9 +44,6 @@ acp_lifecycle_contract
 sandbox_contract
 direct_runtime_sandbox_contract
 mcp_contract
-mcp_extension_contract
-mcp_product_contract
-product_mcp_server_contract
 product_continuation_contract
 checkpoint_compaction_contract
 sdk_contract

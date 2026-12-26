@@ -6,7 +6,6 @@ import yjson.*
 
 import agent_domain.*
 import agent_product.*
-import model_adapters.*
 import std.collection.*
 import std.sync.*
 import tool_runtime.*
@@ -45,14 +44,8 @@ class RpcHostToolBridge {
             case Result.Err(error) => return Result.Err(error)
         }
         for (candidate in parsed) {
-            for (tool in session.tools()) {
-                if (tool.name == candidate.name &&
-                    !containsDefinition(definitions, candidate.name)) {
-                    return hostToolError(
-                        "host tool conflicts with an active tool: " +
-                            candidate.name
-                    )
-                }
+            if (!containsDefinition(definitions, candidate.name) && session.hasPublishedTool(candidate.name)) {
+                return hostToolError("host tool conflicts with an active tool: " + candidate.name)
             }
         }
         for (definition in definitions) {
@@ -92,27 +85,38 @@ class RpcHostToolBridge {
         prepared: PreparedToolInvocation,
         definition: RpcHostToolDefinition
     ): Result<ToolResult> {
-        let call = ToolCall(
-            prepared.call.callId,
-            prepared.call.name,
-            prepared.operationPlan.canonicalArguments
-        )
+        // Copy the frozen identity and arguments under an independent payment.
+        // Neither the display ToolCall nor the normalized plan leaves the
+        // prepared invocation; the payment closes once the frame is emitted.
+        let paid = reserveProductControlMetadata113(4096)
         let requestId = nextId()
-        let item = PendingHostToolCall(
-            requestId,
-            context.runId,
-            call.callId,
-            definition.name
-        )
-        lock.lock()
-        try { pending.add(item) } finally { lock.unlock() }
-        output(encodeAgentValue(objectValue([
-            ValueField("type", textValue("host_tool_call")),
-            ValueField("id", textValue(requestId)),
-            ValueField("toolCallId", textValue(call.callId)),
-            ValueField("toolName", textValue(definition.name)),
-            ValueField("arguments", call.arguments)
-        ])))
+        var callIdText = ""
+        try {
+            callIdText = prepared.withCallInput({ input => input.copyText(ToolResolverText.CallId) })
+            let observedCallId = callIdText
+            let invalid = prepared.withCanonicalArgumentsText(paid, { argumentsText =>
+                let arguments = try { parseUnifiedJson(argumentsText, maxBytes: 4194304) }
+                    catch (_: Exception) { return true }
+                lock.lock()
+                try { pending.add(PendingHostToolCall(requestId, context.runId, observedCallId, definition.name)) }
+                finally { lock.unlock() }
+                output(encodeAgentValue(objectValue([
+                    ValueField("type", textValue("host_tool_call")),
+                    ValueField("id", textValue(requestId)),
+                    ValueField("toolCallId", textValue(observedCallId)),
+                    ValueField("toolName", textValue(definition.name)),
+                    ValueField("arguments", arguments)
+                ])))
+                false
+            })
+            if (invalid) {
+                return Result.Err(AgentError(
+                    AgentErrorKind.Protocol,
+                    "rpc.host_tool_arguments_invalid",
+                    "host tool arguments are not a bounded canonical document"
+                ))
+            }
+        } finally { paid.close() }
         for (_ in 0..12000) {
             match (completion(requestId)) {
                 case Some(done) =>
@@ -124,7 +128,7 @@ class RpcHostToolBridge {
                         ))
                     }
                     return Result.Ok(ToolResult(
-                        call.callId,
+                        callIdText,
                         done.result,
                         isError: done.isError
                     ))

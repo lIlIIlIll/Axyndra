@@ -14,6 +14,7 @@ import tool_runtime.*
 import std.fs.*
 
 main(): Int64 {
+    match (childPlanWorkerMode204()) { case Some(mode) => return childPlanWorkerMain204(mode); case None => () }
     if (!exists(Path("target"))) { Directory.create("target", recursive: true) }
     let root = Directory.createTemp("target").toString()
     try {
@@ -198,12 +199,12 @@ main(): Int64 {
                 " WHERE run_id='product-restart-run'"
         )
         database.close()
-        product.closeMcp().value().getOrThrow()
+        product.close().value().getOrThrow()
 
         let rebuilt = openProduct(config: config).value().getOrThrow()
         let continuation = rebuilt.pendingContinuation(sessionId)
             .value().getOrThrow().getOrThrow()
-        let restored = rebuilt.continuationRequest(continuation, None)
+        let restored = rebuilt.continuationRequest(continuation, None).value().getOrThrow()
         expect(
             restored.runId.value == runId.value &&
                 restored.sessionId.value == sessionId.value &&
@@ -220,8 +221,55 @@ main(): Int64 {
                 restored.toolContext.workspaceRoot == root + "/workspace",
             "product restart restores image, structured output, cache, parallel calls, and fresh ToolContext"
         )
-        rebuilt.closeMcp().value().getOrThrow()
+        let oldSchema = continuation.contextSnapshotPayload.field("schema").getOrThrow().text
+        continuation.contextSnapshotPayload.put("schema", textValue("axyndra.run-context/unsupported"))
+        let invalid = rebuilt.continuationRequest(continuation, None)
+        expect(invalid.isError() && invalid.error().getOrThrow().code == "context.snapshot_unsupported_or_invalid",
+            "public Product continuation decoder returns a typed unsupported context error")
+        let corrupted = SqliteDatabase(root + "/state/state.db")
+        let stored = SqliteRunRepository(corrupted)
+        let originalPending = corrupted.query(
+            "SELECT payload,digest FROM run_continuations WHERE run_id='product-restart-run'")[0]
+        match (stored.saveContinuation(continuation)) {
+            case Result.Err(error) => expect(error.kind == AgentErrorKind.Conflict && error.code == "persistence.conflict",
+                "public continuation writer rejects trusted context drift with typed Conflict: " + error.describe())
+            case Result.Ok(_) => throw IllegalStateException("public writer accepted changed pending context")
+        }
+        expect(corrupted.query("SELECT payload FROM run_continuations WHERE run_id='product-restart-run'")[0].required(0) ==
+            originalPending.required(0), "rejected pending context mutation preserves exact canonical bytes")
+        // This existing recovery fixture deliberately corrupts the stored
+        // projection. It cannot use the public writer to bypass its immutable
+        // request binding. Keep the durable envelope checksums valid so the
+        // intended unsupported context decoder is the boundary under test.
+        let invalidDurable = decodeDurableRunContinuation(originalPending.required(0))
+        let invalidSnapshot = optionalRunRequestSnapshotFromDurableContinuation(invalidDurable).getOrThrow()
+        invalidSnapshot.field("skill_stack").getOrThrow().put("schema", textValue("axyndra.run-context/unsupported"))
+        let invalidProjection = withRunRequestSnapshotProjection(invalidDurable, invalidSnapshot)
+        corrupted.execute("UPDATE run_continuations SET payload=" + sqliteText(encodeDurableRunContinuation(invalidProjection)) +
+            ",digest=" + sqliteText(invalidProjection.digest) + " WHERE run_id='product-restart-run'")
+        let preserved = corrupted.query("SELECT payload FROM run_continuations WHERE run_id='product-restart-run'")[0].required(0)
+        let approvalCount = corrupted.scalarInt("SELECT COUNT(*) FROM approvals")
+        let application = rebuilt.applicationSession(sessionId: Some(sessionId))
+        let refused = application.submit("must not replace unsupported continuation")
+        expect(refused.isError() && refused.error().getOrThrow().code == "context.snapshot_unsupported_or_invalid" &&
+            rebuilt.fixtureProbe.getOrThrow().lastRequest.isNone(),
+            "Application construction survives invalid stored context and refuses startup without provider IO")
+        expect(application.resumeStartup().isError() &&
+            corrupted.scalarInt("SELECT COUNT(*) FROM approvals") == approvalCount &&
+            corrupted.query("SELECT payload FROM run_continuations WHERE run_id='product-restart-run'")[0].required(0) == preserved,
+            "repeated startup preserves pending approval and exact historical bytes")
+        continuation.contextSnapshotPayload.put("schema", textValue(oldSchema))
+        corrupted.execute("UPDATE run_continuations SET payload=" + sqliteText(originalPending.required(0)) +
+            ",digest=" + sqliteText(originalPending.required(1)) + " WHERE run_id='product-restart-run'")
+        match (stored.saveContinuation(continuation)) {
+            case Result.Err(error) => throw IllegalStateException("restored original pending request is not idempotent: " + error.describe())
+            case Result.Ok(_) => ()
+        }
+        corrupted.close()
+        rebuilt.close().value().getOrThrow()
         startupRecoveryNeverFallsBackToStartContract(root)
+        planChildInheritanceContract(root)
+        planUnadmittedControlContract(root)
         println("product continuation contract passed")
         0
     } finally {
@@ -239,7 +287,7 @@ func startupRecoveryNeverFallsBackToStartContract(root: String): Unit {
         asyncEnabled: false
     )
     let initialized = openProduct(config: config).value().getOrThrow()
-    initialized.closeMcp().value().getOrThrow()
+    initialized.close().value().getOrThrow()
 
     let runId = RunId("startup-recovery-run")
     let sessionId = SessionId("startup-recovery-session")
@@ -317,7 +365,7 @@ func startupRecoveryNeverFallsBackToStartContract(root: String): Unit {
         case Result.Ok(_) => false
     } && recovered.fixtureProbe.getOrThrow().lastRequest.isNone(),
         "failed startup recovery remains fail-closed without a later start fallback")
-    recovered.closeMcp().value().getOrThrow()
+    recovered.close().value().getOrThrow()
 }
 
 func expect(condition: Bool, message: String): Unit {

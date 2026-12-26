@@ -7,6 +7,9 @@ import yjson.*
 import agent_runtime.*
 import agent_domain.*
 import agent_product.*
+import workspace_legacy_oracle.*
+import shell_native_contract.*
+import eval_native_contract.{NativeEvalContractBinding, nativeEvalStartChecked}
 import agent_store.*
 import agent_testkit.*
 import persistence_runtime.*
@@ -136,7 +139,7 @@ func runStoreContract(root: String): Unit {
     )
 
     let workspace = LocalWorkspace(workspaceRoot)
-    let exported = store.export(
+    let exported = exportProductArtifact(store, 
         paged.reference,
         workspace,
         "exports/page.txt"
@@ -144,7 +147,7 @@ func runStoreContract(root: String): Unit {
     expect(
         fieldText(exported, "artifact_ref") == paged.reference &&
         String.fromUtf8(File.readFrom(workspaceRoot + "/exports/page.txt")) == pageSource &&
-        store.export(paged.reference, workspace, root + "/outside.txt").error().getOrThrow().code ==
+        exportProductArtifact(store, paged.reference, workspace, root + "/outside.txt").error().getOrThrow().code ==
             "artifact.export_outside_workspace",
         "explicit export is atomic inside the workspace and rejects escape targets"
     )
@@ -175,15 +178,23 @@ func runStoreContract(root: String): Unit {
 
 func runToolContract(root: String): Unit {
     let workspaceRoot = root + "/workspace"
-    let state = root + "/state"
     Directory.create(workspaceRoot, recursive: true)
     Directory.create(workspaceRoot + "/exports", recursive: true)
+    let scope = NativeShellContractScope(workspaceRoot, approvalMode: ApprovalMode.Yolo)
+    try {
+        let binding = scope.binding()
+        let database = SqliteDatabase(binding.product.stateRoot + "/state.db")
+        try { runArtifactTools(root, workspaceRoot, database, binding) } finally { database.close() }
+    } finally { scope.close() }
+}
+
+private func runArtifactTools(root: String, workspaceRoot: String, database: SqliteDatabase,
+    binding: NativeShellContractBinding): Unit {
     let workspace = LocalWorkspace(workspaceRoot)
-    let database = SqliteDatabase(state + "/state.db")
-    let store = ProductArtifactStore(state, database: Some(database))
+    let store = ProductArtifactStore(binding.product.stateRoot, database: Some(database))
     let processes = LocalProcessPort(workspace, sandboxEnabled: true)
     let catalog = ToolCatalog()
-    installLocalTools(
+    installLegacyLocalTools(
         catalog,
         workspace,
         processes,
@@ -199,10 +210,10 @@ func runToolContract(root: String): Unit {
             allowWorkspaceWrites: true
         )
     )
-    let context = toolContext("bash-run", "artifact-session")
-    let bashCall = ToolCall(
-        "bash-large",
-        "bash",
+    // A stricter authenticated request must survive selection of the independent read.
+    let session = SessionId("artifact-session")
+    binding.start(session)
+    let first = binding.product.invokeShellTool(session,
         objectValue(
             [
                 ValueField(
@@ -215,27 +226,27 @@ func runToolContract(root: String): Unit {
                 ),
                 ValueField("timeout", integerValue(30))
             ]
-        )
-    )
-    let pending = pendingResult(executePipelineCall(pipeline, context, bashCall), "oversized bash requests approval")
-    let first = completedResult(
-        pipeline.decide(context, pending.operationId, ApprovalDecision.Approve),
-        "approved oversized bash completes"
-    )
+        ), operatorOptions180: Some(ProductOperatorOptions180(approvalMode: ApprovalMode.AlwaysAsk))
+    ).value().getOrThrow()
+    let pending = first.approval().getOrThrow()
+    let count = Path(workspaceRoot).join("bash-count.txt")
+    expect(!exists(count), "oversized Bash must not execute before its own approval")
+    first.decide(pending.operationId.value, ApprovalDecision.Approve).value().getOrThrow()
+    let envelope = first.observedOutput().value().getOrThrow()
+    let output = envelope.field("result").getOrThrow()
     expect(
-        !first.isError && fieldBool(first.output, "truncated") &&
-        fieldInteger(first.output, "stdout_bytes") > ONE_MIB &&
-        fieldInteger(first.output, "stderr_bytes") > ONE_MIB &&
-        first.output.field("artifacts").getOrThrow().items.size == 2 &&
-        first.output.field("artifact_error").getOrThrow().unifiedKind == ValueKind.Null &&
-        fieldText(first.output, "stdout").startsWith("OUT-BEGIN\n") &&
-        fieldText(first.output, "stdout").endsWith("OUT-END") &&
-        fieldText(first.output, "stderr").startsWith("ERR-BEGIN\n") &&
-        fieldText(first.output, "stderr").endsWith("ERR-END"),
+        first.failure().isNone() && first.receiptId() != "" && fieldText(envelope, "status") == "complete" &&
+        fieldBool(output, "truncated") &&
+        fieldInteger(output, "stdoutBytes") > ONE_MIB && fieldInteger(output, "stderrBytes") > ONE_MIB &&
+        output.field("artifacts").getOrThrow().items.size == 2 &&
+        output.field("artifact_error").getOrThrow().unifiedKind == ValueKind.Null &&
+        fieldText(output, "stdout").startsWith("OUT-BEGIN\n") && fieldText(output, "stdout").endsWith("OUT-END") &&
+        fieldText(output, "stderr").startsWith("ERR-BEGIN\n") && fieldText(output, "stderr").endsWith("ERR-END") &&
+        String.fromUtf8(File.readFrom(count)) == "x",
         "Bash preserves compatible previews plus complete dual-stream artifact metadata"
     )
-    let stdoutRef = artifactRef(first.output, "stdout")
-    let stderrRef = artifactRef(first.output, "stderr")
+    let stdoutRef = artifactRef(output, "stdout")
+    let stderrRef = artifactRef(output, "stderr")
     expect(
         store.read(stdoutRef, limit: ONE_MIB).value().getOrThrow().content.startsWith("OUT-BEGIN\n") &&
         readAll(store, stdoutRef).endsWith("OUT-END") &&
@@ -243,6 +254,35 @@ func runToolContract(root: String): Unit {
         readAll(store, stderrRef).endsWith("ERR-END"),
         "Bash artifact references retrieve the complete stdout and stderr"
     )
+    let read = first.beginArtifactRead(stdoutRef).value().getOrThrow()
+    try {
+        let review = match (read.approval()) {
+            case Some(request) => request
+            case None => match (read.failure()) {
+                case Some(error) => throw IllegalStateException("artifact read failed before review: " + error.code)
+                case None => throw IllegalStateException("artifact read has no review; receipt=" + read.receiptId())
+            }
+        }
+        expect(review.operationId.value != pending.operationId.value && !review.sessionApprovalAllowed &&
+            read.decide(pending.operationId.value, ApprovalDecision.Approve).isError() &&
+            read.approval().getOrThrow().operationId.value == review.operationId.value &&
+            read.receiptId() == "" && read.output().isError(),
+            "the Shell approval cannot expose the independent read's page")
+        read.decide(review.operationId.value, ApprovalDecision.Approve).value().getOrThrow()
+        let actual = read.output().value().getOrThrow()
+        expect(read.receiptId() != "" && read.receiptId() != first.receiptId() &&
+            fieldText(actual, "artifact_ref") == stdoutRef && fieldInteger(actual, "offset") == 0 &&
+            fieldInteger(actual, "returned_bytes") == ONE_MIB && fieldBool(actual, "truncated") &&
+            fieldText(actual, "content") == store.read(stdoutRef, limit: ONE_MIB).value().getOrThrow().content,
+            "a separately approved ordinary Root returns the exact first page of the retained Shell output")
+        expect(database.query("SELECT p.id FROM operation_receipts p JOIN operation_effect_records e " +
+            "ON e.operation_id=p.operation_id AND e.reserved_receipt_id=p.id WHERE p.id=? AND p.operation_id=? " +
+            "AND e.tool_id='read_resource' AND p.outcome='completed' AND NOT EXISTS " +
+            "(SELECT 1 FROM derived_operation_admissions a WHERE a.operation_id=p.operation_id)",
+            [SqlParameter.Text(read.receiptId()), SqlParameter.Text(review.operationId.value)]).size == 1,
+            "the approved page has its own completed Root Receipt")
+    } finally { read.close().value().getOrThrow() }
+    first.close().value().getOrThrow()
 
     let page = completedResult(
         executePipelineCall(pipeline,
@@ -354,104 +394,89 @@ func runToolContract(root: String): Unit {
         "sensitive export target is classified as a protected write and never executed"
     )
 
-    let evalContext = toolContext("eval-run", "eval-session")
-    let evalPending = pendingResult(
-        executePipelineCall(pipeline,
-            evalContext,
-            ToolCall(
-                "eval-large",
-                "eval",
-                objectValue(
-                    [
-                        ValueField("language", textValue("py")),
-                        ValueField(
-                            "code",
-                            textValue(
-                                "import sys\n" +
-                                "count = open('eval-count.txt', 'a').write('x')\n" +
-                                "out_count = sys.stdout.write('EVAL-OUT-BEGIN\\n' + 'u' * 1049000 + '\\nEVAL-OUT-END')\n" +
-                                "err_count = sys.stderr.write('EVAL-ERR-BEGIN\\n' + 'v' * 1049010 + '\\nEVAL-ERR-END')\n"
-                            )
-                        ),
-                        ValueField("timeout", integerValue(30))
-                    ]
-                )
-            )
-        ),
-        "oversized eval requests approval"
-    )
-    let eval = completedResult(
-        pipeline.decide(evalContext, evalPending.operationId, ApprovalDecision.Approve),
-        "approved oversized eval completes"
-    )
-    expect(
-        !eval.isError && fieldBool(eval.output, "truncated") &&
-        eval.output.field("artifacts").getOrThrow().items.size == 2 &&
-        readAll(store, artifactRef(eval.output, "stdout")).endsWith("EVAL-OUT-END") &&
-        readAll(store, artifactRef(eval.output, "stderr")).endsWith("EVAL-ERR-END") &&
-        String.fromUtf8(File.readFrom(workspaceRoot + "/eval-count.txt")) == "x",
-        "Eval persists complete stdout and stderr while retaining process success semantics"
-    )
-    database.close()
+    let eval = NativeEvalContractBinding(binding.product, maxOutputBytes: 16777216, outputArtifacts: true)
+    let evalThread = SessionId("eval-session")
+    nativeEvalStartChecked(eval, evalThread)
+    let app = ApplicationSession(binding.product, sessionId: Some(evalThread),
+        operatorOptions180: Some(ProductOperatorOptions180(approvalMode: ApprovalMode.AlwaysAsk)))
+    let cell = objectValue([ValueField("language", textValue("py")), ValueField("timeout", integerValue(30)),
+        ValueField("code", textValue("import sys\n" +
+            "count = open('eval-count.txt', 'a').write('x')\n" +
+            "out_count = sys.stdout.write('EVAL-OUT-BEGIN\\n' + 'u' * 1049000 + '\\nEVAL-OUT-END')\n" +
+            "err_count = sys.stderr.write('EVAL-ERR-BEGIN\\n' + 'v' * 1049010 + '\\nEVAL-ERR-END')\n"))])
+    binding.product.fixtureProbe.getOrThrow().enqueueToolCallReply("eval-large", eval.name, cell)
+    app.submit("Run the requested Python cell after approval.").value().getOrThrow()
+    let approval = app.approval().getOrThrow()
+    let marker = Path(workspaceRoot + "/eval-count.txt")
+    expect(!exists(marker), "oversized Eval cannot execute before its own approval")
+    app.decide(approval.operationId.value, ApprovalDecision.Approve).value().getOrThrow()
+    for (item in SqliteThreadCommitSink(database).loadThread(ThreadId(evalThread.value)).items) {
+        match (item.content) {
+            case ThreadItemContent.ToolResult(id, _, _, envelope, isError) => if (id.value == "eval-large") {
+                let result = envelope.field("result").getOrThrow()
+                expect(!isError && fieldText(envelope, "status") == "complete" && fieldInteger(result, "exit_code") == 0 &&
+                    fieldBool(result, "truncated") && result.field("artifacts").getOrThrow().items.size == 2 &&
+                    readAll(store, artifactRef(result, "stdout")) == "EVAL-OUT-BEGIN\n" + repeatText("u", 1049000) + "\nEVAL-OUT-END" &&
+                    readAll(store, artifactRef(result, "stderr")) == "EVAL-ERR-BEGIN\n" + repeatText("v", 1049010) + "\nEVAL-ERR-END" &&
+                    String.fromUtf8(File.readFrom(marker)) == "x" &&
+                    eval.count("SELECT COUNT(*) FROM operation_receipts WHERE operation_id=? AND outcome='completed'",
+                        parameters: [SqlParameter.Text(approval.operationId.value)]) == 1 &&
+                    eval.count("SELECT COUNT(*) FROM audit_events WHERE operation_id=? AND kind='service_artifact_observed'",
+                        parameters: [SqlParameter.Text(approval.operationId.value)]) == 2,
+                    "approved Eval retains both complete streams on its original Operation without replay")
+                return
+            }
+            case _ => ()
+        }
+    }
+    throw IllegalStateException("approved oversized Eval has no committed tool result")
 }
 
 func runPersistenceFailureContract(root: String): Unit {
     let workspaceRoot = root + "/workspace"
-    let operationState = root + "/operations"
-    let blockedState = root + "/blocked-state"
     Directory.create(workspaceRoot, recursive: true)
-    Directory.create(blockedState, recursive: true)
-    File.writeTo(blockedState + "/blobs", "not-a-directory".toArray())
-    let workspace = LocalWorkspace(workspaceRoot)
-    let database = SqliteDatabase(operationState + "/state.db")
-    let processes = LocalProcessPort(workspace, sandboxEnabled: true)
-    let catalog = ToolCatalog()
-    installLocalTools(
-        catalog,
-        workspace,
-        processes,
-        artifactStore: Some(ProductArtifactStore(blockedState))
-    ).value().getOrThrow()
-    let pipeline = ToolPipeline(
-        catalog,
-        InMemoryOperationRuntimePort(),
-        SqliteAuditRepository(database),
-        ProductIds(),
-        policy: DefaultCapabilityPolicy(mode: ApprovalMode.AlwaysAsk)
-    )
-    let context = toolContext("failure-run", "failure-session")
-    let pending = pendingResult(
-        executePipelineCall(pipeline,
-            context,
-            ToolCall(
-                "artifact-failure",
-                "bash",
-                objectValue(
-                    [
-                        ValueField(
-                            "command",
-                            textValue(
-                                "printf x >> failure-count.txt; /usr/bin/python3 -c 'print(\"f\"*1049000, end=\"\")'"
-                            )
-                        )
-                    ]
-                )
-            )
-        ),
-        "artifact failure Bash requests approval"
-    )
-    let first = completedResult(
-        pipeline.decide(context, pending.operationId, ApprovalDecision.Approve),
-        "artifact persistence failure remains a ToolResult"
-    )
-    expect(
-        !first.isError && fieldBool(first.output, "truncated") &&
-        first.output.field("artifacts").getOrThrow().items.isEmpty() &&
-        firstArtifactErrorCode(first.output) == "artifact.root_unsafe" &&
-        String.fromUtf8(File.readFrom(workspaceRoot + "/failure-count.txt")) == "x",
-        "artifact write failure reports artifact_error without changing exit semantics"
-    )
-    database.close()
+    let scope = NativeShellContractScope(workspaceRoot, approvalMode: ApprovalMode.AlwaysAsk)
+    try {
+        let binding = scope.binding()
+        let thread = SessionId("failure-session")
+        binding.start(thread)
+        let call = binding.product.invokeShellTool(thread, objectValue([
+            ValueField("command", textValue(
+                "printf x >> failure-count.txt; /usr/bin/python3 -c 'print(\"f\"*1049000, end=\"\")'"))
+        ])).value().getOrThrow()
+        try {
+            let pending = call.approval().getOrThrow()
+            let count = Path(workspaceRoot + "/failure-count.txt")
+            expect(call.receiptId() == "" && !exists(count), "artifact failure Bash needs its own approval")
+            let blobs = binding.product.stateRoot + "/blobs"
+            let saved = blobs + ".before-fault"
+            let hadRoot = exists(Path(blobs))
+            if (hadRoot) { rename(blobs, to: saved, overwrite: false) }
+            try {
+                File.writeTo(blobs, "not-a-directory".toArray())
+                call.decide(pending.operationId.value, ApprovalDecision.Approve).value().getOrThrow()
+                let envelope = call.observedOutput().value().getOrThrow()
+                let output = envelope.field("result").getOrThrow()
+                expect(call.failure().isNone() && call.receiptId() != "" &&
+                    fieldText(envelope, "status") == "complete" && fieldInteger(output, "exitCode") == 0 &&
+                    fieldBool(output, "truncated") && fieldInteger(output, "stdoutBytes") == 1049000 &&
+                    output.field("artifacts").getOrThrow().items.isEmpty() &&
+                    firstArtifactErrorCode(output) == "artifact.root_unsafe" &&
+                    String.fromUtf8(File.readFrom(count)) == "x" &&
+                    String.fromUtf8(File.readFrom(blobs)) == "not-a-directory" &&
+                    binding.count("SELECT COUNT(*) FROM operation_receipts WHERE id=? AND operation_id=? AND " +
+                        "outcome='completed'", parameters: [SqlParameter.Text(call.receiptId()),
+                        SqlParameter.Text(pending.operationId.value)]) == 1 &&
+                    binding.count("SELECT COUNT(*) FROM artifacts WHERE size=1049000") == 0 &&
+                    binding.count("SELECT COUNT(*) FROM audit_events WHERE operation_id=? AND " +
+                        "kind='service_artifact_observed'", parameters: [SqlParameter.Text(pending.operationId.value)]) == 0,
+                    "storage failure preserves actual command exit and bytes without a retained artifact")
+            } finally {
+                let _ = removeIfExists(blobs)
+                if (hadRoot) { rename(saved, to: blobs, overwrite: false) }
+            }
+        } finally { call.close().value().getOrThrow() }
+    } finally { scope.close() }
 }
 
 

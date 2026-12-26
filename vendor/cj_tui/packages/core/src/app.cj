@@ -495,38 +495,76 @@ func nextDue(now: MonoTime, previous: MonoTime, every: Duration, policy: FrameMi
 }
 
 class AsyncTaskState {
-    let id: String
-    let future: Future<Event>
-    let notifier: Future<Unit>
+    var id: String
+    var future: ?Future<Event> = None
+    var notifier: ?Future<Unit> = None
+    let references: AsyncTaskReferenceCell
     var cancelRequested: Bool = false
+    var delivered: Bool = false
 
-    init(id: String, future: Future<Event>, notifier: Future<Unit>) {
-        this.id = id
-        this.future = future
-        this.notifier = notifier
+    init(id: String, references: AsyncTaskReferenceCell) {
+        this.id = id; this.references = references
+    }
+    func cancelFuture(): Unit {
+        match (future) { case Some(actual) => actual.cancel(); case None => () }
+    }
+    func runNotifier(wake: ExternalPort<Unit>, entryDelay: ?(() -> Unit)): Unit {
+        // The spawned closure captures this mutable state, never a separate
+        // immutable Future. All actual delay/Future/result/wake borrow locals
+        // leave the helper before the protected completion marker is set.
+        try { runNotifierBorrowedFrame(wake, entryDelay) }
+        finally { references.noteNotifierFrameEnded() }
+    }
+    private func runNotifierBorrowedFrame(wake: ExternalPort<Unit>, entryDelay: ?(() -> Unit)): Unit {
+        match (entryDelay) { case Some(actual) => actual(); case None => () }
+        awaitTaskResultBorrowedFrame()
+        _ = wake.tryEnqueue(())
+    }
+    private func awaitTaskResultBorrowedFrame(): Unit {
+        let actual = future.getOrThrow()
+        try { _ = actual.get() } catch (_: Exception) {}
+    }
+    private func awaitNotifierCompletionFrame(): Unit {
+        try { _ = notifier.getOrThrow().get() } catch (_: Exception) {}
+    }
+    func clearActualRuntimeReferences(): Unit {
+        if (!references.referencesRetired() || !references.actualNotifierFrameEnded()) {
+            throw Exception("async:actual-references-still-live")
+        }
+        // Result availability/cancellation alone cannot authorize this. The
+        // notifier's real borrowing helper must have ended first; then await
+        // its closure return and leave that Future local's helper frame.
+        awaitNotifierCompletionFrame()
+        future = None; notifier = None; id = ""
     }
 }
 
 public class AsyncRuntime {
-    private let tasks = ArrayList<AsyncTaskState>()
+    private var tasks = ArrayList<AsyncTaskState>()
     private let completionWake = ExternalPort<Unit>(capacity: 1)
+    private let notifierEntryDelay: ?(() -> Unit)
 
-    public init() {}
+    public init() { notifierEntryDelay = None }
+    // Package-private control: delay the actual spawned notifier, rather than
+    // substituting a fabricated completion/Future/physical-ACK witness.
+    init(notifierEntryDelay: () -> Unit) { this.notifierEntryDelay = Some(notifierEntryDelay) }
 
     public func start(id: String, task: () -> Event): Event {
         cancel(id)
+        let references = AsyncTaskReferenceCell(task)
+        let state = AsyncTaskState(id, references)
+        // Register in the original list BEFORE either fallible spawn. No
+        // already-admitted callback can be lost if later registration fails.
+        // Authentic preallocation payment for this metadata remains OPEN.
+        tasks.add(state)
         let future = spawn {
-            try {
-                task()
-            } catch (e: Exception) {
-                Event.AsyncFailed(id, e.message)
-            }
+            try { references.run() }
+            catch (e: Exception) { Event.AsyncFailed(id, e.message) }
         }
-        let notifier = spawn {
-            try { _ = future.get() } catch (_: Exception) {}
-            _ = completionWake.tryEnqueue(())
-        }
-        tasks.add(AsyncTaskState(id, future, notifier))
+        state.future = Some(future)
+        let wake = completionWake
+        let entryDelay = notifierEntryDelay
+        state.notifier = Some(spawn { state.runNotifier(wake, entryDelay) })
         Event.AsyncStarted(id)
     }
 
@@ -540,10 +578,10 @@ public class AsyncRuntime {
 
     public func cancel(id: String): Bool {
         for (task in tasks) {
-            if (task.id == id) {
-                task.cancelRequested = true
-                task.future.cancel()
-                return true
+            // A delivered record exists solely for real reference custody;
+            // original cancel/reused-ID semantics apply only to pending work.
+            if (!task.delivered && task.id == id) {
+                task.cancelRequested = true; task.cancelFuture(); return true
             }
         }
         false
@@ -555,33 +593,81 @@ public class AsyncRuntime {
         var index: Int64 = 0
         while (index < tasks.size) {
             let task = tasks[index]
-            match (task.future.tryGet()) {
-                case Some(event) =>
-                    tasks.remove(at: index)
-                    if (task.cancelRequested) {
-                        out.add(Event.AsyncCancelled(task.id))
-                    } else {
-                        match (event) {
-                            case Event.AsyncFailed(_, message) => out.add(Event.AsyncFailed(task.id, message))
-                            case _ => out.add(Event.AsyncCompleted(task.id, event))
+            if (!task.delivered) {
+                match (task.future.getOrThrow().tryGet()) {
+                    case Some(event) =>
+                        task.delivered = true
+                        task.references.beginClosing()
+                        if (task.cancelRequested) {
+                            out.add(Event.AsyncCancelled(task.id))
+                        } else {
+                            match (event) {
+                                case Event.AsyncFailed(_, message) => out.add(Event.AsyncFailed(task.id, message))
+                                case _ => out.add(Event.AsyncCompleted(task.id, event))
+                            }
                         }
-                    }
-                case None => index++
+                    case None => ()
+                }
             }
+            // Keep the SAME existing record after delivery while the actual
+            // notifier/callable still borrows references. No second holding
+            // registry, duplicated result or completion-is-ACK inference.
+            if (task.delivered && task.references.referencesRetired() && task.references.actualNotifierFrameEnded()) {
+                task.clearActualRuntimeReferences()
+                tasks.remove(at: index)
+            } else { index++ }
         }
         out.toArray()
     }
 
     public func pendingCount(): Int64 {
-        tasks.size
+        var pending: Int64 = 0
+        for (task in tasks where !task.delivered) { pending++ }
+        pending
+    }
+    // Actual source-control observations, not public retirement grants.
+    func retainedReferenceTaskCount(): Int64 { tasks.size }
+    func allActualNotifierFramesEnded(): Bool {
+        for (task in tasks) { if (!task.references.actualNotifierFrameEnded()) { return false } }
+        true
     }
 
+    func retirementWaitingOnActualNotifier(): Bool {
+        for (task in tasks) { if (task.references.actualRetirementWaitingOnNotifier()) { return true } }
+        false
+    }
     public func eventSource(): EventSource { completionWake.eventSource() }
 
-    func cancelAll(): Unit {
+    func retireTaskReferences(): Unit {
+        retireTaskReferencesFrame()
+        // Every old record's stored data cleared inside its actual helper;
+        // all helper locals ended before replacing the old list backing.
+        // Task/list/SDK metadata payment and capacity are separately OPEN.
+        tasks = ArrayList<AsyncTaskState>()
+    }
+    private func retireTaskReferencesFrame(): Unit {
         for (task in tasks) {
-            task.cancelRequested = true
-            task.future.cancel()
+            task.references.beginClosing()
+            if (!task.delivered) { task.cancelRequested = true; task.cancelFuture() }
+        }
+        completionWake.close()
+        for (task in tasks) {
+            // A failed/uncertain spawn cannot fabricate a notifier ACK. Its
+            // actual record and any admitted task remain held; no receipt.
+            if (task.notifier.isNone()) { throw Exception("async:notifier-admission-unacknowledged") }
+            while (!task.references.referencesRetired() || !task.references.actualNotifierFrameEnded()) {
+                if (!task.references.actualNotifierFrameEnded()) {
+                    task.references.noteActualRetirementWaitingOnNotifier(true)
+                }
+                sleep(Duration.millisecond)
+            }
+            task.references.noteActualRetirementWaitingOnNotifier(false)
+            task.clearActualRuntimeReferences()
+        }
+    }
+    func cancelAll(): Unit {
+        for (task in tasks where !task.delivered) {
+            task.cancelRequested = true; task.cancelFuture()
         }
         completionWake.close()
     }
@@ -1078,6 +1164,7 @@ public enum HeadlessStep {
     | Input(Event)
     | Tick(Int64)
     | WaitMillis(Int64)
+    | Await(() -> Bool, () -> ?Event, Int64, String)
     | Resize(Rect)
     | Render
     | ExpectSnapshot(String)
@@ -1107,6 +1194,13 @@ public class HeadlessScript {
     public func tick(count!: Int64 = 1): HeadlessScript { add(HeadlessStep.Tick(count)) }
     public func waitMillis(milliseconds: Int64): HeadlessScript {
         add(HeadlessStep.WaitMillis(max(0, milliseconds)))
+    }
+    // Pump the normal update/command loop until an observable condition and
+    // delivered async results settle. This grants no task/transport DATA ACK.
+    public func waitUntil(condition: () -> Bool, timeoutMillis!: Int64 = 5000,
+        input!: () -> ?Event = { => None<Event> }, label!: String = "condition"): HeadlessScript {
+        if (timeoutMillis <= 0) { throw IllegalArgumentException("headless.await_timeout_invalid") }
+        add(HeadlessStep.Await(condition, input, timeoutMillis, label))
     }
     public func render(): HeadlessScript { add(HeadlessStep.Render) }
     public func expectSnapshot(snapshot: String): HeadlessScript { add(HeadlessStep.ExpectSnapshot(snapshot)) }
@@ -1161,6 +1255,27 @@ public class HeadlessRunResult {
 
 public class AppTestRunner {
     public static func run(script: HeadlessScript, render: (Frame) -> Unit, update: (Event) -> UpdateResult, options!: HeadlessRunOptions = HeadlessRunOptions()): HeadlessRunResult {
+        runWithFrameLifetime(script, render, update, None<TerminalFrameProvider>, options: options)
+    }
+
+    // A final noncapturing render lifecycle. Captured Buffers/snapshots need
+    // separate custody and cannot be acknowledged by internal retirement.
+    public static func runOwned(script: HeadlessScript, render: (Frame) -> Unit, update: (Event) -> UpdateResult, provider: TerminalFrameProvider, options!: HeadlessRunOptions = HeadlessRunOptions(captureBuffers: false, captureSnapshots: false)): HeadlessRunResult {
+        if (options.captureBuffers || options.captureSnapshots) {
+            throw IllegalArgumentException("display.headless_capture_custody_required") }
+        runWithFrameLifetime(script, render, update, Some(provider), options: options)
+    }
+
+    // Captured results retain their original caller custody. This scope only
+    // registers real Terminal/runtime internals for a later complete helper.
+    public static func runWithCaptureCustody(script: HeadlessScript, render: (Frame) -> Unit,
+        update: (Event) -> UpdateResult, scope: HeadlessCapturedFrameScope,
+        options!: HeadlessRunOptions = HeadlessRunOptions()): HeadlessRunResult {
+        scope.prepareEntry(options.area)
+        runWithFrameLifetime(script, render, update, None<TerminalFrameProvider>, options: options, capturedScope: Some(scope))
+    }
+
+    private static func runWithFrameLifetime(script: HeadlessScript, render: (Frame) -> Unit, update: (Event) -> UpdateResult, frameProvider: ?TerminalFrameProvider, options!: HeadlessRunOptions, capturedScope!: ?HeadlessCapturedFrameScope = None): HeadlessRunResult {
         let backend = TestBackend(
             area: options.area,
             captureSnapshots: options.captureSnapshots
@@ -1177,59 +1292,110 @@ public class AppTestRunner {
         var droppedTicks: Int64 = 0
         var lastTickDelta: Int64 = 0
 
-        AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta)
-        for (step in script.steps()) {
-            match (step) {
-                case HeadlessStep.Input(event) =>
-                    flow = AppTestRunner.dispatch(event, update, commandQueue, asyncRuntime, flow)
-                    frameIndex++
-                    AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta)
-                case HeadlessStep.Tick(count) =>
-                    for (_ in 0..max(0, count)) {
+        let capturedFrame = match (capturedScope) {
+            case Some(scope) => Some(scope.register(terminal, backend, commandQueue, asyncRuntime))
+            case None => None<HeadlessCapturedFrame> }
+        var failed = false
+        try {
+            AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta, frameProvider, capturedScope)
+            for (step in script.steps()) {
+                match (step) {
+                    case HeadlessStep.Input(event) =>
+                        flow = AppTestRunner.dispatch(event, update, commandQueue, asyncRuntime, flow)
                         frameIndex++
-                        lastTickDelta = options.tickDeltaMillis
-                        flow = AppTestRunner.dispatch(Event.Tick(TickEvent(deltaMillis: options.tickDeltaMillis, elapsedMillis: frameIndex * options.tickDeltaMillis, frameIndex: frameIndex)), update, commandQueue, asyncRuntime, flow)
-                        AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta)
-                    }
-                case HeadlessStep.WaitMillis(milliseconds) =>
-                    sleep(Duration.millisecond * milliseconds)
-                    frameIndex++
-                    flow = AppTestRunner.dispatch(
-                        Event.Tick(TickEvent(
-                            deltaMillis: milliseconds,
-                            elapsedMillis: frameIndex * options.tickDeltaMillis,
-                            frameIndex: frameIndex
-                        )),
-                        update,
-                        commandQueue,
-                        asyncRuntime,
-                        flow
-                    )
-                    AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta)
-                case HeadlessStep.Resize(area) =>
-                    backend.setSize(area)
-                    frameIndex++
-                    flow = AppTestRunner.dispatch(Event.Resize(area), update, commandQueue, asyncRuntime, flow)
-                    AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta)
-                case HeadlessStep.Render =>
-                    frameIndex++
-                    AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta)
-                case HeadlessStep.ExpectSnapshot(expected) =>
-                    let diff = SnapshotDiff.text(expected, backend.snapshot())
-                    if (!diff.passed) { failures.add(diff.message) }
-                case HeadlessStep.ExpectCell(x, y, symbol) =>
-                    if (!backend.assertCell(x, y, symbol)) {
-                        failures.add("cell mismatch at ${x},${y}")
-                    }
+                        AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta, frameProvider, capturedScope)
+                    case HeadlessStep.Tick(count) =>
+                        for (_ in 0..max(0, count)) {
+                            frameIndex++
+                            lastTickDelta = options.tickDeltaMillis
+                            flow = AppTestRunner.dispatch(Event.Tick(TickEvent(deltaMillis: options.tickDeltaMillis, elapsedMillis: frameIndex * options.tickDeltaMillis, frameIndex: frameIndex)), update, commandQueue, asyncRuntime, flow)
+                            AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta, frameProvider, capturedScope)
+                        }
+                    case HeadlessStep.WaitMillis(milliseconds) =>
+                        sleep(Duration.millisecond * milliseconds)
+                        frameIndex++
+                        flow = AppTestRunner.dispatch(
+                            Event.Tick(TickEvent(
+                                deltaMillis: milliseconds,
+                                elapsedMillis: frameIndex * options.tickDeltaMillis,
+                                frameIndex: frameIndex
+                            )),
+                            update,
+                            commandQueue,
+                            asyncRuntime,
+                            flow
+                        )
+                        AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta, frameProvider, capturedScope)
+                    case HeadlessStep.Await(condition, input, timeoutMillis, label) =>
+                        let deadline = MonoTime.now() + Duration.millisecond * timeoutMillis
+                        while (!condition() || asyncRuntime.pendingCount() != 0) {
+                            if (MonoTime.now() >= deadline) { throw Exception("headless.await_timeout: " + label) }
+                            match (input()) {
+                                case Some(event) => flow = AppTestRunner.dispatch(event, update, commandQueue, asyncRuntime, flow)
+                                case None => () }
+                            if (!isContinue(flow)) { throw Exception("headless.await_exited: " + label) }
+                            sleep(Duration.millisecond * options.tickDeltaMillis)
+                            frameIndex++
+                            lastTickDelta = options.tickDeltaMillis
+                            flow = AppTestRunner.dispatch(Event.Tick(TickEvent(deltaMillis: options.tickDeltaMillis,
+                                elapsedMillis: frameIndex * options.tickDeltaMillis, frameIndex: frameIndex)),
+                                update, commandQueue, asyncRuntime, flow)
+                            if (!isContinue(flow)) { throw Exception("headless.await_exited: " + label) }
+                        }
+                        // Capture the reached state, not a growing archive of
+                        // identical polling frames. No golden assertion changes.
+                        frameIndex++
+                        AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex,
+                            commandQueue.size, droppedTicks, lastTickDelta, frameProvider, capturedScope)
+                    case HeadlessStep.Resize(area) =>
+                        backend.setSize(area)
+                        frameIndex++
+                        flow = AppTestRunner.dispatch(Event.Resize(area), update, commandQueue, asyncRuntime, flow)
+                        AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta, frameProvider, capturedScope)
+                    case HeadlessStep.Render =>
+                        frameIndex++
+                        AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta, frameProvider, capturedScope)
+                    case HeadlessStep.ExpectSnapshot(expected) =>
+                        let diff = SnapshotDiff.text(expected, backend.snapshot())
+                        if (!diff.passed) { failures.add(diff.message) }
+                    case HeadlessStep.ExpectCell(x, y, symbol) =>
+                        if (!backend.assertCell(x, y, symbol)) {
+                            failures.add("cell mismatch at ${x},${y}")
+                        }
+                }
+            }
+            for (_ in 0..options.ticks) {
+                frameIndex++
+                lastTickDelta = options.tickDeltaMillis
+                flow = AppTestRunner.dispatch(Event.Tick(TickEvent(deltaMillis: options.tickDeltaMillis, elapsedMillis: frameIndex * options.tickDeltaMillis, frameIndex: frameIndex)), update, commandQueue, asyncRuntime, flow)
+                AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta, frameProvider, capturedScope)
+            }
+            HeadlessRunResult(flow, frames.toArray(), snapshots.toArray(), metrics, failures.toArray())
+        } catch (error: Exception) { failed = true; throw error }
+        finally {
+            match ((capturedScope, capturedFrame)) {
+                case (Some(scope), Some(frame)) => scope.frameReturned(frame)
+                case _ => () }
+            match (frameProvider) {
+                case Some(provider) =>
+                    if (failed) {
+                        // A secondary cleanup error cannot replace the first
+                        // render/update failure or make this invocation pass.
+                        try { closeOwnedFrames(terminal, commandQueue, asyncRuntime, provider) }
+                        catch (_: Exception) { () }
+                    } else { closeOwnedFrames(terminal, commandQueue, asyncRuntime, provider) }
+                case None => ()
             }
         }
-        for (_ in 0..options.ticks) {
-            frameIndex++
-            lastTickDelta = options.tickDeltaMillis
-            flow = AppTestRunner.dispatch(Event.Tick(TickEvent(deltaMillis: options.tickDeltaMillis, elapsedMillis: frameIndex * options.tickDeltaMillis, frameIndex: frameIndex)), update, commandQueue, asyncRuntime, flow)
-            AppTestRunner.capture(terminal, backend, render, options, frames, snapshots, metrics, frameIndex, commandQueue.size, droppedTicks, lastTickDelta)
-        }
-        HeadlessRunResult(flow, frames.toArray(), snapshots.toArray(), metrics, failures.toArray())
+    }
+
+    private static func closeOwnedFrames(terminal: Terminal, commands: ArrayList<Command>, runtime: AsyncRuntime, provider: TerminalFrameProvider): Unit {
+        provider.beginRetainedDisplayProducerClosing()
+        commands.clear()
+        provider.noteAsyncTaskReferencesRetired(RetiredAsyncTaskReferences.retire(runtime))
+        match (RetiredInternalDisplayFrameReferences.retire(terminal)) {
+            case Some(retired) => provider.noteInternalDisplayFrameReferencesRetired(retired)
+            case None => throw Exception("display.headless_terminal_retirement_pending") }
     }
 
     private static func dispatch(event: Event, update: (Event) -> UpdateResult, commandQueue: ArrayList<Command>, asyncRuntime: AsyncRuntime, flow: ControlFlow): ControlFlow {
@@ -1254,10 +1420,27 @@ public class AppTestRunner {
         frameIndex: Int64,
         eventQueueLength: Int64,
         droppedTicks: Int64,
-        tickDeltaMillis: Int64
+        tickDeltaMillis: Int64,
+        frameProvider: ?TerminalFrameProvider,
+        capturedScope: ?HeadlessCapturedFrameScope
     ): Unit {
+        match (frameProvider) {
+            case Some(provider) =>
+                var previous = terminal.retainedFrameCopiesInvoice()
+                match (backend.lastBuffer()) {
+                    case Some(buffer) => previous = retainedDisplayAdd(previous, retainedBufferCellInvoice(buffer))
+                    case None => () }
+                if (!provider.prepareRetainedFrameCopies(backend.size(), previous)) {
+                    throw Exception("display.raster_payment_required") }
+            case None => () }
+        match (capturedScope) {
+            case Some(scope) => scope.prepareDraw(backend.size(), terminal.retainedFrameCopiesInvoice())
+            case None => () }
         let renderMetrics = terminal.draw(render)
         metrics.record(renderMetrics, frameIndex: frameIndex, eventQueueLength: eventQueueLength, droppedTicks: droppedTicks, tickDeltaMillis: tickDeltaMillis)
+        match ((capturedScope, backend.lastBuffer())) {
+            case (Some(scope), Some(buffer)) => scope.prepareCapture(buffer, options, terminal.retainedFrameCopiesInvoice())
+            case _ => () }
         if (options.captureBuffers) {
             match (backend.lastBuffer()) {
                 case Some(buffer) => frames.add(buffer.copy())
@@ -1782,7 +1965,11 @@ public class App {
                             case None => ()
                         }
                         let prepared: ?PresentationFrame = match (frameProvider) {
-                            case Some(provider) => Some(provider.prepareFrame(backend.size()))
+                            case Some(provider) =>
+                                let geometry = backend.size()
+                                if (!provider.prepareRetainedFrameCopies(geometry, terminal.retainedFrameCopiesInvoice())) {
+                                    throw Exception("display.frame_payment_required") }
+                                Some(provider.prepareFrame(geometry))
                             case None => None
                         }
                         let presentationChanged = match ((presentationBackend, prepared)) {
@@ -2075,7 +2262,13 @@ public class App {
                     case None => ()
                 }
                 timerRuntime.clear()
-                asyncRuntime.cancelAll()
+                match (frameProvider) { case Some(provider) => provider.beginRetainedDisplayProducerClosing(); case None => () }
+                match (frameProvider) {
+                    case Some(provider) =>
+                        if (provider.wantsRetainedDisplayProducerRetirement()) {
+                            provider.noteAsyncTaskReferencesRetired(RetiredAsyncTaskReferences.retire(asyncRuntime))
+                        } else { asyncRuntime.cancelAll() }
+                    case None => asyncRuntime.cancelAll() }
                 lifecycle.closeOwnedPtys(ptyRuntime)
                 try {
                     eventWaiter.close()
@@ -2088,6 +2281,12 @@ public class App {
                     case Some(port) => port.close()
                     case None => ()
                 }
+                // Every draw helper/while-frame local has ended. This only
+                // retires internal Terminal references; unknown transport
+                // snapshots and product copied-data owners keep their debt.
+                match ((frameProvider, RetiredInternalDisplayFrameReferences.retire(terminal))) {
+                    case (Some(provider), Some(retired)) => provider.noteInternalDisplayFrameReferencesRetired(retired)
+                    case _ => () }
             }
         }
     }

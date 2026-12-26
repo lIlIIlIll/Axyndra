@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import argparse
+import hashlib
 import json
 import os
+import signal
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -147,7 +149,8 @@ class Handler(BaseHTTPRequestHandler):
         serialized = json.dumps(request)
         if os.environ.get("AXYNDRA_MOCK_TRACE") == "1":
             print(serialized, file=sys.stderr, flush=True)
-        slow = "cancel-smoke" in serialized or "timeout-smoke" in serialized
+        streaming_cancel = "cancel-stream-smoke" in serialized
+        slow = streaming_cancel or "cancel-smoke" in serialized or "timeout-smoke" in serialized
         if "provider-error" in serialized:
             # Deliberately avoid rate-limit words: classification must be
             # driven by the HTTP status rather than provider-specific prose.
@@ -248,7 +251,8 @@ class Handler(BaseHTTPRequestHandler):
             write_approval = "approval-proof.txt" in serialized
             if read_tool:
                 if "function_call_output" in serialized:
-                    successful_read = "tool fixture" in serialized
+                    successful_read = ("axyndra-real-tool-proof" if "Use the read tool exactly once" in serialized
+                                       else "tool fixture") in serialized
                     final_text = "tool-loop-bad"
                     if successful_read:
                         final_text = (
@@ -262,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
                         "type": "function_call",
                         "id": "fc_blackbox",
                         "call_id": "call_blackbox",
-                        "name": "read",
+                        "name": hashlib.sha256(b"plugin.axyndra:workspace.read").hexdigest(),
                         "arguments": json.dumps(
                             {
                                 "path": (
@@ -277,19 +281,38 @@ class Handler(BaseHTTPRequestHandler):
                     }
                     events = tool_events(call, "resp_tool_call")
             elif write_approval:
-                if "function_call_output" in serialized:
+                outputs = {item["call_id"]: item["output"] for item in request["input"]
+                           if item.get("type") == "function_call_output"}
+                if "call_approval" in outputs:
+                    [part] = outputs["call_approval"]
+                    assert part["type"] == "input_text"
+                    proposal = json.loads(part["text"])
+                    assert proposal["applied"] is False and proposal["paths"] == ["approval-proof.txt"]
+                    plan = proposal["application_plan"]
+                if "call_apply" in outputs:
+                    assert "call_approval" in outputs
+                    [part] = outputs["call_apply"]
+                    assert part["type"] == "input_text"
+                    result = json.loads(part["text"])
+                    assert result["status"] == "complete" and result["applied"] is True
+                    assert result["applied_count"] == 1 and not result["reconciliation_required"]
+                    assert all(result[key] == plan[key] for key in ("plan_ref", "plan_digest"))
                     events = text_events(
                         "approval-continue-ok",
                         "resp_approval_done",
                     )
+                elif "call_approval" in outputs:
+                    call = dict(type="function_call", id="fc_apply", call_id="call_apply", name="apply_file_plan",
+                                arguments=json.dumps({key: plan[key] for key in ("plan_ref", "plan_digest")}))
+                    events = tool_events(call, "resp_apply")
                 else:
                     call = {
                         "type": "function_call",
                         "id": "fc_approval",
                         "call_id": "call_approval",
-                        "name": "write",
+                        "name": hashlib.sha256(b"plugin.axyndra:workspace.write").hexdigest(),
                         "arguments": (
-                            '{"path":"../outside/approval-proof.txt",'
+                            '{"path":"approval-proof.txt",'
                             '"content":"approved"}'
                         ),
                     }
@@ -310,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("cache-control", "no-cache")
         self.send_header("connection", "close")
         self.end_headers()
-        for event in events:
+        for index, event in enumerate(events):
             try:
                 self.wfile.write(
                     (
@@ -320,6 +343,9 @@ class Handler(BaseHTTPRequestHandler):
                     ).encode()
                 )
                 self.wfile.flush()
+                if streaming_cancel and index == 0:
+                    with open(self.server.stream_marker, "xb"):
+                        pass
             except (BrokenPipeError, ConnectionResetError):
                 return
             time.sleep(2.0 if slow else 0.03)
@@ -329,11 +355,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    # A namespace-init shell can pass an ignored SIGTERM to background jobs.
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=18765)
     parser.add_argument("--port-file")
     args = parser.parse_args()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.stream_marker = os.path.join(os.path.dirname(args.port_file or "."), "cancel-stream-started")
     if args.port_file:
         port_file = args.port_file + ".tmp"
         with open(port_file, "w", encoding="utf-8") as stream:

@@ -6,6 +6,9 @@
   version = "1.0.0"
   output-type = "executable"
   link-option = "-lsqlite3"
+  # Standalone contracts do not inherit the host workspace's release flags.
+  compile-option = "-O2"
+  override-compile-option = "-O2"
 
 [dependencies]
   "yjson_support" = { path = "../../libs/yjson_support", output-type = "static" }
@@ -13,4 +16,5 @@
   "agent_domain" = { path = "../../agent_domain", output-type = "static" }
   "agent_product" = { path = "../../agent_product", output-type = "static" }
   "model_adapters" = { path = "../../model_adapters", output-type = "static" }
+  "model_fixture_runtime" = { path = "../../model_fixture_runtime", output-type = "static" }
   "tool_runtime" = { path = "../../tool_runtime", output-type = "static" }

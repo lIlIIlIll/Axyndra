@@ -39,34 +39,53 @@ class PinnedCangjieTest(unittest.TestCase):
         cjpm.chmod(0o755)
         return sdk
 
-    def run_wrapper(self, sdk: Path, root: Path, log: Path, compiler: Path | None = None) -> str:
+    def run_wrapper(self, sdk: Path, root: Path, log: Path, compiler: Path | None = None, command=("cjpm", "build")) -> str:
         selected_compiler = str(compiler) if compiler is not None else shutil.which("clang")
         if selected_compiler is None:
             self.skipTest("clang is unavailable")
         environment = {
-            **os.environ,
+            **{key: value for key, value in os.environ.items() if key not in (
+                "AXYNDRA_REQUIRE_EXACT_TOOLCHAIN", "AXYNDRA_MIN_CJC_VERSION", "AXYNDRA_MIN_CJPM_VERSION",
+                "AXYNDRA_CI_EXPECTED_CJC_VERSION", "AXYNDRA_CI_EXPECTED_CJPM_VERSION")},
             "AXYNDRA_SDK_ROOT": str(sdk),
             "AXYNDRA_SDK_CHECK_CACHE_DIR": str(root / "sdk-cache"),
             "AXYNDRA_NATIVE_CC": selected_compiler,
             "AXYNDRA_NATIVE_OUTPUT": str(root / "libprocess4cj_native.so"),
+            "AXYNDRA_NETWORK_BRIDGE_OUTPUT": str(root / "sandbox-net-bridge"),
             "AXYNDRA_CANONICAL_TARGET_ROOT": str(root / "targets"),
         }
         result = subprocess.run(
-            [str(WRAPPER), "cjpm", "build"],
+            [str(WRAPPER), *command],
             cwd=ROOT,
             env=environment,
             text=True,
             capture_output=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        if command == ("--print-cjpm-target",):
+            return result.stdout.strip()
         return log.read_text(encoding="utf-8").splitlines()[-1]
+
+    def test_print_target_matches_build_without_invoking_cjpm_build(self) -> None:
+        import shlex
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "invocations.log"
+            sdk = self.make_sdk(root, "1.3.0-alpha.20261202001009", log)
+            invocation = shlex.split(self.run_wrapper(sdk, root, log))
+            expected = invocation[invocation.index("--target-dir") + 1]
+            before = log.read_text()
+            actual = self.run_wrapper(sdk, root, log, command=("--print-cjpm-target",))
+            self.assertTrue(Path(actual).is_absolute())
+            self.assertEqual(actual, expected)
+            self.assertEqual(log.read_text(), before)
 
     def test_canonical_target_changes_with_sdk_identity(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "invocations.log"
-            first_sdk = self.make_sdk(root, "1.1.3", log)
-            second_sdk = self.make_sdk(root, "1.2.0", log)
+            first_sdk = self.make_sdk(root, "1.3.0-alpha.20261202001009", log)
+            second_sdk = self.make_sdk(root, "1.3.0", log)
 
             first = self.run_wrapper(first_sdk, root, log)
             repeated = self.run_wrapper(first_sdk, root, log)
@@ -84,7 +103,7 @@ class PinnedCangjieTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "invocations.log"
-            sdk = self.make_sdk(root, "1.1.3", log)
+            sdk = self.make_sdk(root, "1.3.0-alpha.20261202001009", log)
             compiler = root / "clang"
 
             def write_compiler(version: int) -> None:

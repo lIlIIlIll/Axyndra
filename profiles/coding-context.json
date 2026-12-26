@@ -1,0 +1,42 @@
+{
+  "schema": "axyndra.context-profile/v1",
+  "id": "coding",
+  "provider": {
+    "package": "plugins/skills",
+    "contribution": "skills",
+    "enabled_by_distribution": true
+  },
+  "context": {
+    "version": 4,
+    "namespace": "${provider_namespace}",
+    "package_digest": "${provider_package_digest}",
+    "provider": "skills",
+    "resources": [
+      {
+        "source": "${workspace_root}/.omp/skills",
+        "path": "workspace",
+        "mode": "optional_header_directory",
+        "max_bytes": 4096,
+        "max_file_bytes": 65536,
+        "start_marker": "---",
+        "end_marker": "---",
+        "trim_ascii": true,
+        "basename": "SKILL.md",
+        "depth": 1,
+        "max_files": 128
+      }
+    ],
+    "query": {
+      "schema": "axyndra.skills-query/v1",
+      "action": "prepare",
+      "include_catalog": true,
+      "include_packaged": false,
+      "lazy_references": true,
+      "resource_roots": [
+        "workspace"
+      ]
+    },
+    "prompt_field": "prompt",
+    "component_sources": false
+  }
+}

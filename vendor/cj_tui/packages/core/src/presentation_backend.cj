@@ -92,6 +92,17 @@ public struct PresentationFrame {
 // single contract. renderHistory is called from inside Terminal.draw before
 // the mutable viewport is flushed, so a failed write cannot be acknowledged.
 public interface TerminalFrameProvider {
+    // Called before HistoryBatch, Terminal buffers, dirty snapshots, diff
+    // plans, ANSI builders or backend transport copies are allocated.
+    // Whether these captures contain copied data for this provider's retained
+    // display payer. Default conservative; this never retires earlier data.
+    func headlessCapturedDataRequiresPayment(): Bool { true }
+    func prepareRetainedFrameCopies(_: Rect): Bool { true }
+    func prepareRetainedFrameCopies(size: Rect, _: Int64): Bool { prepareRetainedFrameCopies(size) }
+    func noteInternalDisplayFrameReferencesRetired(_: RetiredInternalDisplayFrameReferences): Unit {}
+    func wantsRetainedDisplayProducerRetirement(): Bool { false }
+    func beginRetainedDisplayProducerClosing(): Unit {}
+    func noteAsyncTaskReferencesRetired(_: RetiredAsyncTaskReferences): Unit {}
     func prepareFrame(size: Rect): PresentationFrame
     func renderViewport(frame: Frame): Unit
     func renderHistory(batchId: Int64, startRow: Int64, frame: Frame): Unit
@@ -208,6 +219,10 @@ public class PresentationBackend <: Backend {
     public func size(): Rect { delegate.size() }
     public func drawWithPrefix(prefix: String, buffer: Buffer): Unit {
         delegate.drawWithPrefix(takeFramePrefix(prefix), buffer)
+    }
+    public func drawHistoryFrame240(prefix: String, buffer: Buffer,
+        cursor: ?Position, cursorWasVisible: Bool): Unit {
+        delegate.drawHistoryFrame240(takeFramePrefix(prefix), buffer, cursor, cursorWasVisible)
     }
     public func drawFrame(
         prefix: String,

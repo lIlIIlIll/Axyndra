@@ -31,7 +31,10 @@ public func encodeDurableRunContinuation(value: DurableRunContinuationV1): Strin
 }
 
 public func decodeDurableRunContinuation(source: String): DurableRunContinuationV1 {
-    let root = decodeStoredValue(source)
+    // Context-cut continuations carry both run_request_snapshot and
+    // core_context_boundary (each independently <= 8 MiB), so the combined
+    // durable envelope can legitimately exceed 8 MiB up to 16 MiB.
+    let root = decodeStoredValue(source, maxBytes: 16777216)
     if (continuationInt(root, "schema_version") != 1) {
         throw IllegalStateException("unsupported durable Run continuation schema")
     }
