@@ -1,0 +1,16 @@
+agent_product/src/host_service_entry_test.cj
+  h_d540cebfe137af 82-95
+agent_product/src/installed_model_resource_fixture204_test.cj
+  h_d540cebfe137af 102-104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5fa9358a31e92e76350220276bdac2ff1dc9956e",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
