@@ -1,0 +1,18 @@
+agent_product/src/plugin_job_cancel172_test.cj
+  h_d540cebfe137af 16,21
+agent_product/src/plugin_job_snapshot165_test.cj
+  h_d540cebfe137af 18,27
+agent_product/src/plugin_job_wait166_test.cj
+  h_d540cebfe137af 19,25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d0c3b3f02d5805d6bbf396ddb07a79758d9c0772",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
