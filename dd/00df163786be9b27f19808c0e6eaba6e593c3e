@@ -1,0 +1,24 @@
+agent_product/src/plugin_child_terminal_test.cj
+  h_d540cebfe137af 41,43-44,76-77,80-81
+agent_product/src/plugin_memory_policy_legacy_oracle_test.cj
+  h_d540cebfe137af 50-51,63-64
+libs/pure_provider_runtime/src/document_window.cj
+  h_d540cebfe137af 164-215
+libs/pure_provider_runtime/src/frozen_primitive_broker.cj
+  h_d540cebfe137af 77-109
+plugins/workflow/src/delegation_tool.cj
+  h_d540cebfe137af 67,73-74,76-80,83-86,136-142,144,195,197,199-200,218,220-233,247,251-252,256-260
+scripts/product_unit_gate.py
+  h_d540cebfe137af 383-386
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dd00df163786be9b27f19808c0e6eaba6e593c3e",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
