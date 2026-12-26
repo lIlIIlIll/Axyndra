@@ -248,7 +248,14 @@ public class HostPluginReadViewExecutor <: ToolExecutor {
                 "read_view.cleanup_pending", "worker cleanup is still owned; the read view was not released", retryable: false, fallbackAllowed: false))
         }
 
-        outcome
+        match (outcome) {
+            case Result.Err(error) where error.kind == AgentErrorKind.Cancelled && error.code == "run.parent_cancelled" && context.cancellation.isCancelled() =>
+                match (context.cancellation.check()) {
+                    case Result.Err(cause) => Result<ToolResult>.Err(cause)
+                    case Result.Ok(_) => outcome
+                }
+            case _ => outcome
+        }
     }
 
     private func run(context: ToolInvocationContext, operationId: OperationId, fields: HostReadViewWorkerFields,

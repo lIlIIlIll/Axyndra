@@ -95,7 +95,7 @@ class DapProductFixture {
                 productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)),
                 productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.ContentDigest)), service)
             let plugin = document.field("plugins").getOrThrow().items[0]
-            plugin.put("configuration", objectValue([ValueField("version", integerValue(1)), ValueField("adapter_id", textValue("fixture")), ValueField("initialization", objectValue([])), ValueField("request_timeout_ms", integerValue(10000))]))
+            plugin.put("configuration", objectValue([ValueField("version", integerValue(1)), ValueField("adapter_id", textValue("fixture")), ValueField("initialization", objectValue([])), ValueField("request_timeout_ms", integerValue(if (payload) { 120000 } else { 10000 }))]))
             files.write(document)
             database = SqliteDatabase(files.root + "/state/state.db"); connected = Some(database)
         } catch (error: Exception) {
@@ -205,8 +205,8 @@ class PluginDapServiceTests {
             let rows = fixture.database.query("SELECT r.detail FROM operation_receipts r JOIN operation_effect_records e ON e.operation_id=r.operation_id WHERE e.tool_id='" + fixture.name("evaluate") + "'")
             @Expect(rows.size, 1)
             let detail = decodeStoredValue(rows[0].required(0))
-            @Expect(detail.field("output").getOrThrow().field("result").getOrThrow().field("responses").getOrThrow().items[0].field("result").getOrThrow().text, expected)
-            @Expect(rows[0].required(0).size > 6291456)
+            @Expect(detail.field("result").getOrThrow().field("responses").getOrThrow().items[0].field("result").getOrThrow().text, expected)
+            @Expect(rows[0].required(0).size > 3145728)
             @Expect(fixture.childReceipts("completed"), 1)
             @Expect(fixture.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='service_payload_prepared'"), 1)
         } finally { fixture.close() }

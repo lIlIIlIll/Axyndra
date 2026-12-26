@@ -67,9 +67,22 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
         this.service=service;this.host=host;this.resource=resource;this.endpoint=endpoint;this.port=port
         this.revision=revision;this.context=Some(retained[0]);ownsRetainedContext159=retained[1];this.parent=Some(parent);payment=paid
     }
-    private func beginBorrow():Result<Unit>{
+    private func cancelledOr<T>(actualContext:ToolInvocationContext,error:AgentError):Result<T>{
+        if(hostManagedChannelCallerCancelled(actualContext)){return hostLifecycleIoCancelled()}
+        Result.Err(error)
+    }
+    private func stoppedError<T>(actualContext:ToolInvocationContext,code:String):Result<T>{
+        if(hostManagedChannelCallerCancelled(actualContext)){return hostLifecycleIoCancelled()}
+        managedChannelDriverError(code)
+    }
+    private func beginBorrow(actualContext!:?ToolInvocationContext=None):Result<Unit>{
         lock.lock();try{
             if(closing || released || busy || stopped.load() || context.isNone() || parent.isNone()){
+                match(actualContext){
+                    case Some(ctx)=>if(closing || released || stopped.load() || context.isNone() || parent.isNone()){
+                        return stoppedError(ctx,"managed_channel.actual_invocation_closed")}
+                    case None=>()
+                }
                 return managedChannelDriverError("managed_channel.actual_invocation_closed")}
             busy=true;Result.Ok(())
         }finally{lock.unlock()}
@@ -91,21 +104,23 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
             extraBytes*8+1048576)
     }
     public func validate(actualContext:ToolInvocationContext,actualParent:PreparedToolInvocation):Result<Unit>{
-        if(!beginRetainedContextFrame159()){return managedChannelDriverError("managed_channel.actual_parent_changed")}
+        if(!beginRetainedContextFrame159()){return stoppedError(actualContext,"managed_channel.actual_parent_changed")}
         try{validateContextFrame159(actualContext,actualParent)}finally{endRetainedContextFrame159()}
     }
     private func validateContextFrame159(actualContext:ToolInvocationContext,actualParent:PreparedToolInvocation):Result<Unit>{
-        if(context.isNone() || parent.isNone() || !refEq(parent.getOrThrow(),actualParent) ||
+        if(context.isNone() || parent.isNone()){
+            return stoppedError(actualContext,"managed_channel.actual_parent_changed")}
+        if(!refEq(parent.getOrThrow(),actualParent) ||
             !hostManagedChannelSameActualContext(context.getOrThrow(),actualContext)){
             return managedChannelDriverError("managed_channel.actual_parent_changed")}
         if(stopped.load()){
-            if(hostManagedChannelCallerCancelled(actualContext)){
-                return hostLifecycleIoCancelled()}
-            return managedChannelDriverError("managed_channel.actual_parent_changed")}
-        service.validateOwnedChannelParent(actualContext,actualParent,revision)
+            return stoppedError(actualContext,"managed_channel.actual_parent_changed")}
+        match(service.validateOwnedChannelParent(actualContext,actualParent,revision)){
+            case Result.Err(error)=>cancelledOr(actualContext,error)
+            case Result.Ok(_)=>Result.Ok(())}
     }
     public func currentBinding(actualContext:ToolInvocationContext,actualParent:PreparedToolInvocation):Result<AgentValue>{
-        if(!beginRetainedContextFrame159()){return managedChannelDriverError("managed_channel.actual_parent_changed")}
+        if(!beginRetainedContextFrame159()){return stoppedError(actualContext,"managed_channel.actual_parent_changed")}
         try{currentBindingContextFrame159(actualContext,actualParent)}finally{endRetainedContextFrame159()}
     }
     private func currentBindingContextFrame159(actualContext:ToolInvocationContext,actualParent:PreparedToolInvocation):Result<AgentValue>{
@@ -130,9 +145,9 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
             JavaScriptHostInvocationIdentity(threadId:actualContext.sessionId.value,runId:actualContext.runId.value,
                 epoch:actualContext.epoch,operationId:actualParent.operationId.value,callId:actualParent.call.callId,kind:"service"),
             actualContext,timeoutMillis:resource.callTimeoutMillis(),observer:Some(this),prepared:Some(actualParent))){
-            case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
+            case Result.Err(error)=>return cancelledOr(actualContext,error);case Result.Ok(value)=>value}
         try{
-            if(response.isError){return managedChannelDriverError("managed_channel.native_phase_unknown")}
+            if(response.isError){return stoppedError(actualContext,"managed_channel.native_phase_unknown")}
             match(validate(actualContext,actualParent)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             // The physical RPC owner still pays the incoming complete graph.
             // Prepay every retained alias before returning that owner's lease.
@@ -141,11 +156,11 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
         }finally{response.releasePayload()}
     }
     public func next(actualContext:ToolInvocationContext,actualParent:PreparedToolInvocation):Result<HostManagedChannelOwnedStep>{
-        if(!beginRetainedContextFrame159()){return managedChannelDriverError("managed_channel.actual_invocation_closed")}
+        if(!beginRetainedContextFrame159()){return stoppedError(actualContext,"managed_channel.actual_invocation_closed")}
         try{nextContextFrame159(actualContext,actualParent)}finally{endRetainedContextFrame159()}
     }
     private func nextContextFrame159(actualContext:ToolInvocationContext,actualParent:PreparedToolInvocation):Result<HostManagedChannelOwnedStep>{
-        match(beginBorrow()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+        match(beginBorrow(actualContext:Some(actualContext))){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         try{
             match(validate(actualContext,actualParent)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             if(published){return managedChannelDriverError("managed_channel.terminal_already_consumed")}
@@ -166,7 +181,9 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
             }
             while(true){
                 let value=progress.getOrThrow();let status=httpIntentText(value,"status")
-                if(status=="unknown"){stopped.store(true);return Result.Ok(HostManagedChannelOwnedStep.Unknown(
+                if(status=="unknown"){stopped.store(true)
+                    if(hostManagedChannelCallerCancelled(actualContext)){return hostLifecycleIoCancelled()}
+                    return Result.Ok(HostManagedChannelOwnedStep.Unknown(
                     AgentError(AgentErrorKind.RecoveryRequired,"managed_channel.native_outcome_unknown",
                         "actual protocol progress has no verified terminal; reconciliation is required")))}
                 if(status=="effect"){
@@ -187,7 +204,7 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
                     let binding=match(currentBinding(actualContext,actualParent)){
                         case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
                     let lease=match(resource.adapterLease()){
-                        case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
+                        case Result.Err(error)=>return cancelledOr(actualContext,error);case Result.Ok(value)=>value}
                     if(httpIntentText(value,"lease_id")!=lease.leaseId){
                         return managedChannelDriverError("managed_channel.native_read_lease_changed")}
                     let wait=Int64.parse(value.field("wait_ms").getOrThrow().asNumberText())
@@ -198,7 +215,7 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
                         let stdout=match(stream){case ProcessChannelStream.Stdout=>true;case ProcessChannelStream.Stderr=>false}
                         let read=match(lease.managedRead(actualContext,actualParent,binding,port,stream,16384,
                             if(stdout){wait}else{0})){
-                            case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
+                            case Result.Err(error)=>return cancelledOr(actualContext,error);case Result.Ok(value)=>value}
                         if(wait==0 || !read.bytes.isEmpty() || read.eof){
                             let encoded=hostManagedChannelHex(read.bytes)
                             match(phase("channel_read",[ValueField("stream",textValue(
@@ -219,7 +236,7 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
                 return Result.Ok(HostManagedChannelOwnedStep.Complete(terminal))
             }
             return managedChannelDriverError<HostManagedChannelOwnedStep>("managed_channel.actual_progress_failed")
-        }catch(_:Exception){managedChannelDriverError("managed_channel.actual_progress_failed")}
+        }catch(_:Exception){stoppedError(actualContext,"managed_channel.actual_progress_failed")}
         finally{endBorrow()}
     }
     private func scanActive(actualContext: ToolInvocationContext): Result<Unit> {
@@ -231,12 +248,12 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
     }
     public func acceptChild(actualContext:ToolInvocationContext,actualParent:PreparedToolInvocation,
         child:PreparedToolInvocation,result:ToolResult):Result<Unit>{
-        if(!beginRetainedContextFrame159()){return managedChannelDriverError("managed_channel.actual_invocation_closed")}
+        if(!beginRetainedContextFrame159()){return stoppedError(actualContext,"managed_channel.actual_invocation_closed")}
         try{acceptChildContextFrame159(actualContext,actualParent,child,result)}finally{endRetainedContextFrame159()}
     }
     private func acceptChildContextFrame159(actualContext:ToolInvocationContext,actualParent:PreparedToolInvocation,
         child:PreparedToolInvocation,result:ToolResult):Result<Unit>{
-        match(beginBorrow()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+        match(beginBorrow(actualContext:Some(actualContext))){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         try{
             match(validate(actualContext,actualParent)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             if(pending.isNone() || !owns(child) || result.callId!=child.call.callId ||
