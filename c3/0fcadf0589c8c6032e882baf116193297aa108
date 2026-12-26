@@ -1,0 +1,18 @@
+plugins/github/check.py
+  h_d540cebfe137af 84-89
+plugins/mcp/check.py
+  h_d540cebfe137af 52-53,84-91
+plugins/shell/check.py
+  h_d540cebfe137af 88-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c30fcadf0589c8c6032e882baf116193297aa108",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
