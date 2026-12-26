@@ -314,7 +314,28 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
                     return OwnedRetainedToolEffectOutcome(ToolExecutionOutcome(Result<ToolResult>.Err(failure)),
                         owned, cleanupLease: Some(owned.lease))
                 }
-                match(effect){case Result.Err(error)=>ToolExecutionOutcome(Result<ToolResult>.Err(error))
+                match(effect){
+                    case Result.Err(error)=>
+                        if (error.kind == AgentErrorKind.RecoveryRequired && error.code == "plugin.lifecycle_write_unknown") {
+                            let detail = objectValue([ValueField("code", textValue(error.code)),
+                                ValueField("message", textValue(error.message))])
+                            owned.capture(detail)
+                            let receipt = VNextOperationReceipt("receipt-" + child.operationId.value,
+                                child.operationId, OperationOutcome.Unknown, detail,
+                                objectValue([ValueField("known_completion", boolValue(false)),
+                                    ValueField("stage", textValue("executing"))]), agentUtcMillis())
+                            match (port.settleManagedChannelOwnedChild(actualParent.source.operationRoot.getOrThrow(),
+                                actualParent.operationId, child.operationId, actualContext.runId,
+                                ThreadId(actualContext.sessionId.value), actualContext.epoch, actualParent.operationPlan,
+                                child.operationPlan, child.source.requestKey, child.call.callId, child.approval, receipt,
+                                { => scanActive(actualContext) },
+                                { => validate(actualContext, actualParent) })) {
+                                case Result.Err(settleError) => ToolExecutionOutcome(Result<ToolResult>.Err(settleError))
+                                case Result.Ok(_) => ToolExecutionOutcome(Result<ToolResult>.Err(error))
+                            }
+                        } else {
+                            ToolExecutionOutcome(Result<ToolResult>.Err(error))
+                        }
                     case Result.Ok(value)=>
                         owned.capture(value)
                         // Only the actual process adapter can supply the observed
