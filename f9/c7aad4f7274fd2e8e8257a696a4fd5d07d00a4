@@ -1,0 +1,14 @@
+agent_product/src/task_product.cj
+  h_d540cebfe137af 2610,5458-5462
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f9c7aad4f7274fd2e8e8257a696a4fd5d07d00a4",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
