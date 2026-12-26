@@ -1,0 +1,32 @@
+agent_core/src/core.cj
+  h_d540cebfe137af 8139,8147,8206,8214,8784-8785
+agent_host_runtime/src/direct_preparation_flow.cj
+  h_d540cebfe137af 109,190,264
+agent_host_runtime/src/plugin_lifecycle_owner.cj
+  h_d540cebfe137af 208-213,898-912,972,974-977,981
+agent_host_runtime/src/plugin_managed_process_grant.cj
+  h_d540cebfe137af 455-462
+agent_host_runtime/src/process_secret_channel.cj
+  h_d540cebfe137af 37-41
+agent_host_runtime/src/tool_executor.cj
+  h_d540cebfe137af 260,339
+agent_product/src/plugin_continuation_observation_test.cj
+  h_d540cebfe137af 96-97,137-146
+agent_product/src/plugin_peer_send_test.cj
+  h_d540cebfe137af 45-46,95-106
+agent_product/src/plugin_primitive_capability_test.cj
+  h_d540cebfe137af 54,58,88-95
+tool_runtime/src/prepared.cj
+  h_d540cebfe137af 182-200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "21aca7db88974b231c2340d15a822bdfe323b444",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
