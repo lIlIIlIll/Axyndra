@@ -1,0 +1,14 @@
+agent_product/src/prompt_request_custody204.cj
+  h_d540cebfe137af 13-15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7da36a8462aae6851ee30997508769e3cc9e40a1",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
