@@ -1,0 +1,18 @@
+agent_host_runtime/src/plugin_managed_process_grant.cj
+  h_d540cebfe137af 321-324
+agent_product/src/plugin_command_control_test.cj
+  h_d540cebfe137af 235-236
+agent_product/src/plugin_continuation_observation_test.cj
+  h_d540cebfe137af 107-108,160-161,177-178
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2107260ab5232d9cb49431abdb8ef25e6884cc8c",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
