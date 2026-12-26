@@ -1,0 +1,16 @@
+plugins/ast/fetch-engine.py
+  h_d540cebfe137af 7-8,21-33
+scripts/product_unit_gate.py
+  h_d540cebfe137af 705
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "53705d56c320ef72e493c4d161c8a3dbb0d1753c",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
