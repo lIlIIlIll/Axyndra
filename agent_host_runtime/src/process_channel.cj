@@ -279,7 +279,7 @@ public class HostNativeProcessChannel <: ProcessChannel & HostManagedChannelPhys
         } finally { stateLock.unlock() }
         try {
             match (admission) {
-                case Some(acquire) => command.writeStdinAdmitted(bytes.clone(), HostRegistryProcessWriteAdmission(acquire))
+                case Some(acquire) => command.writeStdinAdmitted(bytes.clone(), HostRegistryProcessWriteAdmission(acquire), chunkSize: 65536)
                 case None => command.writeStdin(bytes.clone()); command.flushInput()
             }
             Result.Ok(())

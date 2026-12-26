@@ -828,7 +828,7 @@ public interface ProcessPlatformProcess {
     prop stdout: InputStream
     prop stderr: InputStream
     func writeInput(data: Array<Byte>): Unit
-    func writeInputAdmitted(data: Array<Byte>, admission: ProcessWriteAdmission, cancelled: () -> Bool): Unit {
+    func writeInputAdmitted(data: Array<Byte>, admission: ProcessWriteAdmission, cancelled: () -> Bool, chunkSize!: Int64): Unit {
         throw ProcessError(ProcessErrorKind.Io, "backend does not support guarded stdin")
     }
     func flushInput(): Unit
@@ -1059,8 +1059,8 @@ class LinuxNativeProcess <: ProcessPlatformProcess {
         if (data.size == 0) { return }
         nativeProcessWriteBytes(stdinFd, data)
     }
-    public func writeInputAdmitted(data: Array<Byte>, admission: ProcessWriteAdmission, cancelled: () -> Bool): Unit {
-        nativeProcessWriteAdmitted(stdinFd, data, admission, cancelled)
+    public func writeInputAdmitted(data: Array<Byte>, admission: ProcessWriteAdmission, cancelled: () -> Bool, chunkSize!: Int64): Unit {
+        nativeProcessWriteAdmitted(stdinFd, data, admission, cancelled, chunkSize: chunkSize)
     }
 
     public func flushInput(): Unit {}
@@ -1298,13 +1298,13 @@ public class ManagedProcess {
     // Keeping the exited leader until close prevents process-group ID reuse.
     public func wait(): ExitStatus { waitFuture.get().exitStatus.getOrThrow() }
 
-    public func writeStdinAdmitted(data: Array<Byte>, admission: ProcessWriteAdmission): Unit {
+    public func writeStdinAdmitted(data: Array<Byte>, admission: ProcessWriteAdmission, chunkSize!: Int64 = 4096): Unit {
         inputLock.lock()
         try {
             if (inputClosed || lifecycle.state().isTerminal()) {
                 throw ProcessError(ProcessErrorKind.BrokenPipe, "process stdin is closed")
             }
-            platform.writeInputAdmitted(data, admission, { => lifecycle.state().isTerminal() })
+            platform.writeInputAdmitted(data, admission, { => lifecycle.state().isTerminal() }, chunkSize: chunkSize)
         } finally { inputLock.unlock() }
     }
     public func writeStdin(data: Array<Byte>): Unit {

@@ -696,10 +696,12 @@ public class HostPluginManagedService {
         lock.lock(); let selected = try { endpoint.getOrThrow() } finally { lock.unlock() }
         if (!selected.generation.descriptor.requestedCapabilities.contains(transport.requestedCapability())) {
             return hostLifecycleLeaseError("plugin.service_capability_not_requested") }
+        let prepareTimeoutMillis = if (limits.isSome()) { protocolLimits().callTimeoutMillis } else { 5000 }
         let response = match (host.prepareService(selected,
             stringifyUnifiedJson(preparationArgumentsFor(context,call.name[prefix.size..],input)),
             JavaScriptHostInvocationIdentity(threadId: context.sessionId.value, runId: context.runId.value,
-                epoch: context.epoch, operationId: "", callId: call.callId, kind: "service_prepare"), context)) {
+                epoch: context.epoch, operationId: "", callId: call.callId, kind: "service_prepare"), context,
+            timeoutMillis: prepareTimeoutMillis)) {
             case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
         try {
             if (response.isError) { return hostLifecycleLeaseError("plugin.lifecycle_preparation_invalid") }
@@ -784,10 +786,12 @@ public class HostPluginManagedService {
         if (!selectedEndpoint.generation.descriptor.requestedCapabilities.contains(transport.requestedCapability())) {
             return hostLifecycleLeaseError("plugin.service_capability_not_requested")
         }
+        let prepareTimeoutMillis = if (payload.isSome()) { protocolLimits().callTimeoutMillis } else { 5000 }
         let response = match (host.prepareService(selectedEndpoint,
             stringifyUnifiedJson(preparationArgumentsFor(context,call.name[prefix.size..],input)),
             JavaScriptHostInvocationIdentity(threadId: context.sessionId.value, runId: context.runId.value,
-                epoch: context.epoch, operationId: "", callId: call.callId, kind: "service_prepare"), context)) {
+                epoch: context.epoch, operationId: "", callId: call.callId, kind: "service_prepare"), context,
+            timeoutMillis: prepareTimeoutMillis)) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value
         }
         try {

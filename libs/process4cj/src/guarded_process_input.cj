@@ -11,7 +11,10 @@ public interface ProcessWriteAdmission {
 }
 
 func nativeProcessWriteAdmitted(fd: Int32, data: Array<Byte>, admission: ProcessWriteAdmission,
-    cancelled: () -> Bool): Unit {
+    cancelled: () -> Bool, chunkSize!: Int64 = 4096): Unit {
+    if (chunkSize < 1 || chunkSize > 65536) {
+        throw ProcessError(ProcessErrorKind.Io, "guarded stdin chunk size must be within 1..65536")
+    }
     let (held, flags): (Int32, Int32) = unsafe {
         let pointer = LibC.malloc<Int32>()
         try {
@@ -27,7 +30,7 @@ func nativeProcessWriteAdmitted(fd: Int32, data: Array<Byte>, admission: Process
             if (cancelled()) { throw ProcessError(ProcessErrorKind.Cancelled, "guarded stdin process ended") }
             // A small nonblocking write may fit the current pipe page even
             // when poll does not report POLLOUT. Try the admitted syscall first.
-            let chunk = data[offset..(offset + min(4096, data.size - offset))]
+            let chunk = data[offset..(offset + min(chunkSize, data.size - offset))]
             let lease = admission.enter()
             let written = try {
                 if (cancelled()) { throw ProcessError(ProcessErrorKind.Cancelled, "guarded stdin process ended") }

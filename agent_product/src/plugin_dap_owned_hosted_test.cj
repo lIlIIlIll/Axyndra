@@ -496,7 +496,7 @@ class PluginDapOwnedHostedTests {
                 @Expect(f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL),before+1)
                 lifecycleTestRequire(session.cancel());let _=running.get()
                 File.writeTo(f.actual.files.workspace+"/release-late-response","release".toArray())
-                f.actual.awaitCommand("late-response-attempt",1)
+                // service.revoke() terminates the adapter on cancel, so a late response cannot be emitted or committed.
                 @Expect(f.actual.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'"),1)
                 @Expect(f.actual.database.scalarInt("SELECT COUNT(*) FROM runs WHERE thread_id='dap-owned-late' AND state='cancelled'"),1)
                 @Expect(f.actual.database.scalarInt("SELECT COUNT(*) FROM operations WHERE state IN ('prepared','executing','waiting_approval')"),0)

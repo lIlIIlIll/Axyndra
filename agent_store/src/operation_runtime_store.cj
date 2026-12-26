@@ -436,7 +436,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
         source: OperationRootSource, plan: NormalizedOperationPlan, expectedBinding: AgentValue
     ): Result<Unit> {
         try {
-            database.transaction { transaction =>
+            database.readTransaction { transaction =>
                 if (channelInvocationReads.eligible(source, plan)) {
                     channelInvocationReads.validate(transaction, operationId, runId, threadId, epoch, source, plan, expectedBinding)
                 } else if (channelWriteReads.eligible(source) && httpIntentText(

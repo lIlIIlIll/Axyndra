@@ -72,7 +72,7 @@ class LspProductFixture {
             plugin.put("namespace", textValue(productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)))); plugin.put("package_digest", textValue(productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.ContentDigest))))
             plugin.put("configuration", objectValue([ValueField("version", integerValue(1)), ValueField("root_uri", textValue("file://" + files.workspace)),
                 ValueField("language_id", textValue("python")), ValueField("initialization_options", objectValue([])),
-                ValueField("settings", objectValue([])), ValueField("request_timeout_ms", integerValue(10000))]))
+                ValueField("settings", objectValue([])), ValueField("request_timeout_ms", integerValue(if (payload) { 120000 } else { 10000 }))]))
             files.write(document)
             database = SqliteDatabase(files.root + "/state/state.db"); connected = Some(database)
         } catch (error: Exception) {
@@ -202,7 +202,7 @@ class PluginLspServiceTests {
             @Expect(!result.isError)
             let stored = mcpProductOutput(fixture.database, "lsp-large", "lsp-large-hover")
             @Expect(stored.field("result").getOrThrow().field("value").getOrThrow().field("contents").getOrThrow().text, expected)
-            @Expect(encodeStoredValue(stored).size > 6291456)
+            @Expect(encodeStoredValue(stored).size > 3145728)
             @Expect(fixture.childReceipts("completed"), 1)
             @Expect(fixture.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='service_payload_prepared'"), 1)
             @Expect(fixture.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'"), 0)

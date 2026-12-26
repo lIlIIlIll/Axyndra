@@ -304,9 +304,18 @@ class CoreToolBatchCoordinator {
                     Result<Unit>.Err(AgentError(AgentErrorKind.RecoveryRequired,
                         "tool.live_slot_unsettled","owned execution slot still needs settlement")) }
                 match (progress) {
-                    case Result.Err(error) => return Result.Ok(CoreToolBatchExecution(
-                        coreSortToolOutcomes(outcomes.toArray()),fatal:Some(match (released) {
-                            case Result.Err(failure) => failure; case Result.Ok(_) => error })))
+                    case Result.Err(error) =>
+                        if (handoff.started && error.kind == AgentErrorKind.Cancelled) {
+                            outcomes.add(CoreToolOutcome(work.index, work.committed, Result.Err(error),
+                                operationId: Some(work.prepared.operationId),
+                                operationPlan: Some(work.operationPlan204()),
+                                attemptStage: OperationAttemptStage.Executing,
+                                knownParentPrepared: if (isPluginLivePolicyParentPlan(work.operationPlan204()) ||
+                                    isManagedChannelOwnedParentPlan(work.operationPlan204())) { Some(work.prepared) } else { None }))
+                        }
+                        return Result.Ok(CoreToolBatchExecution(
+                            coreSortToolOutcomes(outcomes.toArray()),fatal:Some(match (released) {
+                                case Result.Err(failure) => failure; case Result.Ok(_) => error })))
                     case Result.Ok(OwnedToolPipelineProgress.FailedRetained(result,error)) =>
                         if(result.outerErrorData333().isSome()){
                             var paidSettlement:?AgentError=None<AgentError>
@@ -322,6 +331,14 @@ class CoreToolBatchCoordinator {
                             return Result.Ok(CoreToolBatchExecution(coreSortToolOutcomes(outcomes.toArray()),
                                 failedRetained:Some(CoreRetainedFailureCompletion(result,error,
                                     outerSettlement333:paidSettlement,outerSettlementBlocked333:paymentBlocked))))
+                        }
+                        if (handoff.started && error.kind == AgentErrorKind.Cancelled) {
+                            outcomes.add(CoreToolOutcome(work.index, work.committed, Result.Err(error),
+                                operationId: Some(work.prepared.operationId),
+                                operationPlan: Some(work.operationPlan204()),
+                                attemptStage: OperationAttemptStage.Executing,
+                                knownParentPrepared: if (isPluginLivePolicyParentPlan(work.operationPlan204()) ||
+                                    isManagedChannelOwnedParentPlan(work.operationPlan204())) { Some(work.prepared) } else { None }))
                         }
                         return Result.Ok(CoreToolBatchExecution(coreSortToolOutcomes(outcomes.toArray()),
                             failedRetained:Some(CoreRetainedFailureCompletion(result,coreOwnedMergeSettlementError(error,

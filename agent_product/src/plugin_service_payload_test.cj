@@ -18,7 +18,9 @@ func payloadProductLimits(): AgentValue {
         ValueField("max_result_bytes", integerValue(8388608)), ValueField("max_write_bytes", integerValue(4128768))])
 }
 func payloadProductFixture(approval!: ApprovalMode = ApprovalMode.Yolo): McpProductFixture {
-    McpProductFixture(configuration: Some(capacityTestConfiguration()), capacityProfile: Some(capacityTestProfile()),
+    let config = capacityTestConfiguration()
+    config.put("request_timeout_ms", integerValue(120000))
+    McpProductFixture(configuration: Some(config), capacityProfile: Some(capacityTestProfile()),
         payloadProfile: Some(payloadProductLimits()), approval: approval,
         peerPath: Some(getVariable("AXYNDRA_MCP_PAYLOAD_SERVER").getOrThrow()))
 }

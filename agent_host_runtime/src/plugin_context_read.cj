@@ -109,7 +109,7 @@ class HostContextReadExecutor <: ToolExecutor & ToolApprovalPlanValidator {
                     let kind = httpIntentText(item, "kind")
                     let source = httpIntentText(item, "source")
                     let witness = httpIntentText(item, "witness")
-                    if (kind != "reference" && source != "" && witness != "") {
+                    if (kind != "reference" && kind != "absence" && source != "" && witness != "") {
                         match (hostReadResourceWitness(source)) {
                             case Result.Ok(current) =>
                                 if (current != witness) {

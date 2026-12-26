@@ -745,7 +745,7 @@ public class HostPluginLifecycleLease {
     }
 
     func verifyInvocationRoot(context: ToolInvocationContext, root: PreparedToolInvocation,
-        binding: AgentValue): Result<Unit> {
+        binding: AgentValue, checkLease!: Bool = true): Result<Unit> {
         if (managedGrant.isSome()) { return hostLifecycleLeaseError("managed_channel.typed_entry_required") }
         if (root.source.kind == PreparedInvocationSourceKind.Derived || root.source.operationRoot.isNone() ||
             root.source.parentOperationId.isSome() || root.source.requestKey != "" ||
@@ -753,20 +753,23 @@ public class HostPluginLifecycleLease {
             root.source.epoch != context.epoch || root.authorization == PreparedAuthorization.ApprovalRequired) {
             return hostLifecycleLeaseError("plugin.lifecycle_root_required")
         }
-        match (checkInvocation(context, binding, root.source.operationRoot)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+        if (checkLease) {
+            match (checkInvocation(context, binding, root.source.operationRoot)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+        }
         invocationStore.verifyChannelInvocationRoot(root.operationId, context.runId,
             ThreadId(context.sessionId.value), context.epoch, root.source.operationRoot.getOrThrow(), root.operationPlan, binding)
     }
 
     func invocationRead(actualContext: ToolInvocationContext, rootPrepared: PreparedToolInvocation,
-        expectedBinding: AgentValue, stream: ProcessChannelStream, maxBytes: Int64, waitMillis: Int64
+        expectedBinding: AgentValue, stream: ProcessChannelStream, maxBytes: Int64, waitMillis: Int64,
+        checkLease!: Bool = true
     ): Result<ProcessChannelRead> {
         if (maxBytes < 1 || maxBytes > 65536 || waitMillis < 0 || waitMillis > 1000) {
             return hostLifecycleLeaseError("plugin.lifecycle_read_bounds")
         }
         let binding = try { parseUnifiedJson(stringifyUnifiedJson(expectedBinding), maxBytes: 196608) }
             catch (_: Exception) { return hostLifecycleLeaseError("plugin.lifecycle_binding_invalid") }
-        match (verifyInvocationRoot(actualContext, rootPrepared, binding)) {
+        match (verifyInvocationRoot(actualContext, rootPrepared, binding, checkLease: checkLease)) {
             case Result.Err(error) => hostManagedJobIoDiagnostic(rootPrepared.source.operationRoot, "read-root-before", error); return Result.Err(error)
             case Result.Ok(_) => ()
         }
@@ -776,19 +779,23 @@ public class HostPluginLifecycleLease {
         try {
             let queue = match (stream) { case ProcessChannelStream.Stdout => stdout; case ProcessChannelStream.Stderr => stderr }
             let deadline = MonoTime.now() + Duration.millisecond * waitMillis
+            var waited = false
             while (!scope.isCancelled()) {
                 match (queue.poll(maxBytes)) {
                     case Result.Err(error) => return Result.Err(error)
                     case Result.Ok(value) => if (!value.bytes.isEmpty() || value.eof || MonoTime.now() >= deadline) {
                         // Dequeued bytes are never put back after a scope loss.
-                        match (verifyInvocationRoot(actualContext, rootPrepared, binding)) {
-                            case Result.Err(error) => hostManagedJobIoDiagnostic(rootPrepared.source.operationRoot, "read-root-after", error); return Result.Err(error)
-                            case Result.Ok(_) => ()
+                        if (waited) {
+                            match (verifyInvocationRoot(actualContext, rootPrepared, binding)) {
+                                case Result.Err(error) => hostManagedJobIoDiagnostic(rootPrepared.source.operationRoot, "read-root-after", error); return Result.Err(error)
+                                case Result.Ok(_) => ()
+                            }
                         }
                         if (finishInvocationScope(scope)) { return hostLifecycleIoCancelled() }
                         return Result.Ok(value)
                     }
                 }
+                waited = true
                 sleep(Duration.millisecond)
             }
             hostLifecycleIoCancelled()

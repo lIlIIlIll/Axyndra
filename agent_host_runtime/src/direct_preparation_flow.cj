@@ -183,8 +183,13 @@ class HostDirectPreparationFlow {
                 case ToolPreparation.Ready(value) => value
             case ToolPreparation.NeedsApproval(value, _) => value
                 case ToolPreparation.Denied(denial) => return rejectParent(denial.reason)
-                case ToolPreparation.Completed(_) => return rejectParent(AgentError(AgentErrorKind.PermissionDenied,
-                    "command.preparation_failed", "continued Direct preparation was rejected")) }
+                case ToolPreparation.Completed(_) =>
+                    match (context.cancellation.check()) {
+                        case Result.Err(error) => return rejectParent(error)
+                        case Result.Ok(_) => ()
+                    }
+                    return rejectParent(AgentError(AgentErrorKind.PermissionDenied,
+                        "command.preparation_failed", "continued Direct preparation was rejected")) }
             // Same settlement obligation as the single-read path above: the
             // parent call must receive a terminal ToolResult on this failure.
             if (prepared.isManagedChannelOwnedParent()) {

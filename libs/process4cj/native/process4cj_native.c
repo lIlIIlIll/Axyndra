@@ -690,7 +690,7 @@ int32_t process4cj_wait_writable(int32_t fd, int32_t timeout_millis) {
     return (descriptor.revents & POLLOUT) ? 1 : 0;
 }
 int64_t process4cj_try_write(int32_t fd, const uint8_t *buffer, int64_t length) {
-    if (fd < 0 || buffer == NULL || length < 1 || length > 4096) return -EINVAL;
+    if (fd < 0 || buffer == NULL || length < 1 || length > 65536) return -EINVAL;
     int flags = fcntl(fd, F_GETFL);
     if (flags < 0) return -errno;
     if (!(flags & O_NONBLOCK)) return -EINVAL;

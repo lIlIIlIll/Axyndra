@@ -96,7 +96,11 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
     }
     private func validateContextFrame159(actualContext:ToolInvocationContext,actualParent:PreparedToolInvocation):Result<Unit>{
         if(context.isNone() || parent.isNone() || !refEq(parent.getOrThrow(),actualParent) ||
-            !hostManagedChannelSameActualContext(context.getOrThrow(),actualContext) || stopped.load()){
+            !hostManagedChannelSameActualContext(context.getOrThrow(),actualContext)){
+            return managedChannelDriverError("managed_channel.actual_parent_changed")}
+        if(stopped.load()){
+            if(hostManagedChannelCallerCancelled(actualContext)){
+                return hostLifecycleIoCancelled()}
             return managedChannelDriverError("managed_channel.actual_parent_changed")}
         service.validateOwnedChannelParent(actualContext,actualParent,revision)
     }

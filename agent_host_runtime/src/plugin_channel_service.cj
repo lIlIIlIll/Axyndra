@@ -198,7 +198,7 @@ class HostManagedChannelInvocation <: HostManagedServiceInvocation {
                 case Result.Err(error) => return hostPluginServiceAgentError(error); case Result.Ok(value) => value
             }
             let (stream, maxBytes, waitMillis, encoding) = request
-            match (lease.invocationRead(context, prepared, binding(), stream, maxBytes, waitMillis)) {
+            match (lease.invocationRead(context, prepared, binding(), stream, maxBytes, waitMillis, checkLease: false)) {
                 case Result.Err(error) => hostPluginServiceAgentError(error)
                 case Result.Ok(value) => hostManagedChannelReadResult(value, encoding: encoding)
             }

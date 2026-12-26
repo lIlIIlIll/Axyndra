@@ -669,7 +669,7 @@ public class JavaScriptExtensionHost {
         } }
         let invocationCeiling = if (isService) { request.defaultTimeoutMillis } else { min(request.defaultTimeoutMillis, 600000) }
         let requestedTimeout = if (timeoutMillis > 0) { min(timeoutMillis, invocationCeiling) } else { invocationCeiling }
-        let deadline = hostNowMillis() + if (isPrepare) {
+        let deadline = hostNowMillis() + if (isPrepare && !(identity.kind == "service_prepare" && payloadEnabled)) {
             min(requestedTimeout, NATIVE_PLUGIN_PREPARE_MAX_TIMEOUT_MILLIS)
         } else { requestedTimeout }
         let finishSource = CancellationSource()
@@ -1559,7 +1559,7 @@ public class JavaScriptExtensionHost {
             case None => writeLine(value)
             case Some(fence) =>
                 if (value.size + 1 > request.maxFrameBytes) { throw ProcessError(ProcessErrorKind.OutputLimit, "extension protocol frame exceeds the configured limit") }
-                process.writeStdinAdmitted((value + "\n").toArray(), JavaScriptHostPipeAdmission(fence))
+                process.writeStdinAdmitted((value + "\n").toArray(), JavaScriptHostPipeAdmission(fence), chunkSize: 65536)
         }
         } finally {
             stateLock.lock()
