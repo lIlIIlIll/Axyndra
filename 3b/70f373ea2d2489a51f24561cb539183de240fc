@@ -1,0 +1,20 @@
+agent_host_runtime/src/javascript_plugin_host.cj
+  h_d540cebfe137af 1966,3482-3485
+agent_product/src/plugin_peer_send_test.cj
+  h_d540cebfe137af 138,201
+agent_product/src/plugin_primitive_capability_test.cj
+  h_d540cebfe137af 56-86
+agent_product/src/plugin_workflow_roles_test.cj
+  h_d540cebfe137af 199
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3b70f373ea2d2489a51f24561cb539183de240fc",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
