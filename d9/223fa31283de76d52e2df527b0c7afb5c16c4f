@@ -1,0 +1,16 @@
+agent_host_runtime/src/javascript_plugin_host.cj
+  h_d540cebfe137af 1206-1226,2857-2872
+agent_host_runtime/src/owned_primitive_configuration191.cj
+  h_d540cebfe137af 195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d9223fa31283de76d52e2df527b0c7afb5c16c4f",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
