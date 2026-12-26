@@ -232,7 +232,8 @@ class PluginCommandControlTests {
             @Expect(match (outcome) { case Result.Ok(ToolInvocationResult.Completed(value)) => !value.isError; case _ => false })
             match (outcome) { case Result.Ok(ToolInvocationResult.Completed(value)) => value.releasePayload(); case _ => () }
             let after = f.facts().getOrThrow(); @Expect(after.eventId, before.eventId); @Expect(after.tokenBudget, before.tokenBudget)
-            @Expect(f.session.submit("Give a short acknowledgement.").isOk())
+            let submitted = f.session.submit("Give a short acknowledgement.")
+            @Expect(match (submitted) { case Result.Ok(_) => ""; case Result.Err(e) => e.describe() }, "")
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='host_continuation_claim_consumed_v1'"), 0)
         } finally { f.close() }
     }

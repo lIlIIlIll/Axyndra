@@ -104,7 +104,8 @@ class PluginContinuationObservationTests {
                 if (mode == "direct") { continuationObservationProgress(f, "direct-progress") }
                 else { f.product.fixtureProbe.getOrThrow().enqueueToolCallReply("model-progress", "plugin." + productRegistryCopyText83(f.record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".goal",
                     objectValue([ValueField("op", textValue("get"))])) }
-                @Expect(f.session.submit("Return a short acknowledgement.").isOk())
+                let submitted = f.session.submit("Return a short acknowledgement.")
+                @Expect(match (submitted) { case Result.Ok(_) => ""; case Result.Err(e) => e.describe() }, "")
                 @Expect(f.document("goal").revision > approved.revision)
                 let rows = f.database.query("SELECT run_id,payload FROM audit_events WHERE kind='host_continuation_claim_consumed_v1' ORDER BY id")
                 @Expect(rows.size >= 2); @Expect(rows.size < 128)
@@ -156,7 +157,8 @@ class PluginContinuationObservationTests {
             continuationObservationTool(f, "canonical-model-resume", "resume")
             @Expect(httpIntentText(f.document("goal").decode().value().getOrThrow(), "status"), "active")
             @Expect(continuationObservationChain(f).value().getOrThrow().size, 3)
-            @Expect(f.session.submit("Current active data cannot erase the earlier pause.").isOk())
+            let submitted = f.session.submit("Current active data cannot erase the earlier pause.")
+            @Expect(match (submitted) { case Result.Ok(_) => ""; case Result.Err(e) => e.describe() }, "")
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='host_continuation_claim_consumed_v1'"), 0)
             @Expect(f.session.submit("The original owner stays stopped.").isOk())
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='host_continuation_claim_consumed_v1'"), 0)
@@ -172,7 +174,8 @@ class PluginContinuationObservationTests {
             @Expect(f.command("goal", "budget 64").isOk())
             let before = f.facts().getOrThrow()
             continuationObservationTool(f, "complete-goal", "complete")
-            @Expect(f.session.submit("Acknowledge the completed document.").isOk())
+            let submitted = f.session.submit("Acknowledge the completed document.")
+            @Expect(match (submitted) { case Result.Ok(_) => ""; case Result.Err(e) => e.describe() }, "")
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='host_continuation_claim_consumed_v1'"), 0)
             // A later canonical model/user Tool can change document data; it
             // does not recreate the revoked Application control owner.

@@ -318,8 +318,10 @@ class HostManagedProcessGrant <: HostLifecycleProcessLaunchGrant{
         try{
             match(actualAdapter){case Some(adapter)=>if(!adapter.isActive()){
                 return hostLifecycleLeaseError("managed_channel.actual_adapter_changed")};case None=>()}
-            match(namespaces){case Some(value)=>if(!value.current()){
-                return hostLifecycleLeaseError("managed_channel.actual_namespace_changed")};case None=>()}
+            if (role == "auxiliary") {
+                match(namespaces){case Some(value)=>if(!value.current()){
+                    return hostLifecycleLeaseError("managed_channel.actual_namespace_changed")};case None=>()}
+            }
             Result.Ok(())
         }catch(_:Exception){hostLifecycleLeaseError("managed_channel.executable_changed")}
         }finally{endBorrow()}
