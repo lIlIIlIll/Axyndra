@@ -1,0 +1,28 @@
+agent_product/src/plugin_child_async_test.cj
+  h_d540cebfe137af 70,125,158,162
+agent_product/src/plugin_memory_native_journal_test.cj
+  h_d540cebfe137af 11-12,19-26
+agent_product/src/plugin_process_tree_reap180_test.cj
+  h_d540cebfe137af 6,24,28-29,36-38,46-47
+agent_product/src/task_product.cj
+  h_d540cebfe137af 566,3821,5473-5479,5515,5517
+scripts/product_unit_gate.py
+  h_d540cebfe137af 749
+scripts/vnext_contract_gate.py
+  h_d540cebfe137af 135,192
+scripts/vnext_contract_gate_test.py
+  h_d540cebfe137af 20
+support_tests/product_thread_runtime_contract/src/main.cj
+  h_d540cebfe137af 2272,2809-2811,3462-3463,3469
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "31b26a0d5d402726b79018f98770c17246bb30a3",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
