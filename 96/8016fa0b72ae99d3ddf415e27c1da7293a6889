@@ -1,0 +1,18 @@
+agent_host_runtime/src/model_provider_selection.cj
+  h_d540cebfe137af 118-148,151
+agent_product/src/product.cj
+  h_d540cebfe137af 2235-2237,2239-2243
+model_provider_runtime/src/provider.cj
+  h_d540cebfe137af 102-106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "968016fa0b72ae99d3ddf415e27c1da7293a6889",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
