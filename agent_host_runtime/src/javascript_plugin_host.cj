@@ -3538,7 +3538,9 @@ private func statelessNativeInvocation(namespace: String, tool: String, kind: St
         case "axyndra:shell-readonly" => (kind == "prepare" || kind == "tool") && tool == "exec"
         case "axyndra:workflow" =>
             (kind == "provider" && (tool == "propose" || tool == "prepare_child" || tool == "prepare_document")) ||
-            ((kind == "prepare" || kind == "tool") && tool == "hub")
+            ((kind == "prepare" || kind == "tool") && (tool == "hub" || tool == "goal" || tool == "todo")) ||
+            (kind == "command" && (tool == "goal" || tool == "todo")) ||
+            (kind == "context_provider" && tool == "goal_context")
         case "axyndra:workspace" =>
             (kind == "prepare" || kind == "tool") && (tool == "read" || tool == "grep" || tool == "glob")
         case _ => false
