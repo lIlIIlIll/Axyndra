@@ -1,0 +1,20 @@
+agent_host_runtime/src/javascript_plugin_host.cj
+  h_d540cebfe137af 3463,3467-3469
+agent_store/src/journal_latest_stream.cj
+  h_d540cebfe137af 31-54,57-63,69-70,73-86,97-103,109-110,113-128,169-175,179,190,193-223,231-234
+agent_store/src/journal_latest_view.cj
+  h_d540cebfe137af 2,23,26-27,85-98,149-155,162,166-173,175-195,200-221
+agent_store/src/row_journal_stream.cj
+  h_d540cebfe137af 181-188,190-194,294-300,303-309,328-350,361-373
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "21a6d20c79ca7997405d90c0f01907241e52dd96",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
