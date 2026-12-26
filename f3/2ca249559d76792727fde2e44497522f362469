@@ -1,0 +1,14 @@
+agent_host_runtime/src/javascript_plugin_host.cj
+  h_d540cebfe137af 1982-1983,3423-3427
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f32ca249559d76792727fde2e44497522f362469",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
