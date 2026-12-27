@@ -1,0 +1,18 @@
+.github/workflows/pr-gate.yml
+  h_d540cebfe137af 470
+scripts/product_unit_gate.py
+  h_d540cebfe137af 396-399
+scripts/product_unit_gate_test.py
+  h_d540cebfe137af 191-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "70fb810f0c4ea69f6e2b421729d7e18db4ff2af4",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
