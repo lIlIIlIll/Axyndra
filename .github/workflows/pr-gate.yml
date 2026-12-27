@@ -467,7 +467,7 @@ jobs:
             --ci-shard "$SHARD" \
             --prebuilt-product-tests \
             --case-workers 1 \
-            --gc-retries 1 \
+            --gc-retries 2 \
             --plugin-fixtures-manifest "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-fixtures-manifest.json"
       - name: Identify complete Product case inventory
         id: inventory

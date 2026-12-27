@@ -393,6 +393,10 @@ def isolated_case_timeouts(name):
     # leave a bounded margin without extending HTTP deadlines or other cases.
     if name == 'PluginHttpServiceTests.separatelyPackagedWebSearchUsesRealProductGatewayAndSearxOrigin':
         return 90, 120
+    # Observed at 58.8s passing / 60.0s timeout on CI runners; keep a bounded margin.
+    if name == 'PluginServicePayloadTests.realThreeMibInputAndSixMibResultRemainCompleteCanonicalFacts':
+        return 120, 150
+
     # These exact fixtures already own longer bounded work: one 120-second
     # Model request, or two sequential 60-second Shell calls plus cleanup.
     # Match the previously authorized isolated diagnostic runner bounds only;

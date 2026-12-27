@@ -188,6 +188,9 @@ class UnitGateTest(unittest.TestCase):
         self.assertEqual(isolated_case_timeouts(name), (90, 120))
         self.assertEqual(isolated_case_timeouts('PluginHttpServiceTests.other'), (60, 90))
         self.assertEqual(isolated_case_timeouts(name + 'Other'), (60, 90))
+        payload_case = 'PluginServicePayloadTests.realThreeMibInputAndSixMibResultRemainCompleteCanonicalFacts'
+        self.assertEqual(isolated_case_timeouts(payload_case), (120, 150))
+        self.assertEqual(isolated_case_timeouts('PluginServicePayloadTests.other'), (60, 90))
         for case_exit in [0, 124]:
             with self.subTest(case_exit=case_exit), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
