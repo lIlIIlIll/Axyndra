@@ -627,7 +627,7 @@ jobs:
           AXYNDRA_SKIP_APP_BUILD: "1"
           PLUGIN_MANIFEST: ${{ runner.temp }}/plugin-fixtures-bundle/plugin-fixtures-manifest.json
         run: |
-          eval "$(python3 -c '
+          plugin_exports="$(python3 -c '
           import os, shlex, sys
           from pathlib import Path
           sys.path.insert(0, str(Path("scripts").resolve()))
@@ -635,8 +635,11 @@ jobs:
           root = Path.cwd().resolve()
           specs = [s for s in bundled_plugin_specs(root) if s[0] in ("shell", "workflow", "model_providers")]
           for row in load_bundled_plugin_fixtures(root, Path(os.environ["PLUGIN_MANIFEST"]), specs):
-              print(f"export {row[\"environment\"]}={shlex.quote(row[\"package\"])}")
+              env_name = row["environment"]
+              pkg = shlex.quote(row["package"])
+              print(f"export {env_name}={pkg}")
           ')"
+          eval "$plugin_exports"
           scripts/pinned_cangjie bash scripts/product_regression_gate.sh --frontend
       - name: Write CI evidence
         if: always()
