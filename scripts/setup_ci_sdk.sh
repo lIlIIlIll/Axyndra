@@ -9,8 +9,12 @@ mkdir -p -- "$destination"
 archive="$destination/cangjie-sdk-$version.tar.gz"
 extract_root="$destination/cangjie-sdk-$version"
 url="https://gitcode.com/Cangjie/nightly_build/releases/download/$version/cangjie-sdk-linux-x64-$version.tar.gz"
-curl -fL --retry 3 --connect-timeout 20 --max-time 300 -o "$archive" "$url"
+if [[ ! -f "$archive" ]] || ! printf '%s  %s\n' "$expected_sha256" "$archive" | sha256sum --check --status 2>/dev/null; then
+  curl -fL --retry 3 --connect-timeout 20 --max-time 300 -o "$archive.tmp" "$url"
+  mv -f "$archive.tmp" "$archive"
+fi
 printf '%s  %s\n' "$expected_sha256" "$archive" | sha256sum --check --status
+rm -rf -- "$extract_root"
 # No downloaded executable runs before archive verification. The data filter
 # rejects absolute paths, escaping links and special files during extraction.
 python3 - "$archive" "$extract_root" <<'PYTHON'

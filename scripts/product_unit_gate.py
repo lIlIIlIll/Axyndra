@@ -126,11 +126,14 @@ def dependency_preparation_members(selected_packages=None):
     if selected_packages is None:
         return WORKSPACE_DEPENDENCY_STAGES
     selected = set(selected_packages)
-    if selected == {'agent_product'}:
-        return tuple(m for m in WORKSPACE_DEPENDENCY_STAGES if m not in ('agent_rpc', 'agent_app'))
+    excluded = set()
     if 'agent_product' not in selected:
-        return tuple(m for m in WORKSPACE_DEPENDENCY_STAGES if m != 'agent_product')
-    return WORKSPACE_DEPENDENCY_STAGES
+        excluded.add('agent_product')
+    if 'agent_rpc' not in selected and 'agent_app' not in selected:
+        excluded.add('agent_rpc')
+    if 'agent_app' not in selected:
+        excluded.add('agent_app')
+    return tuple(m for m in WORKSPACE_DEPENDENCY_STAGES if m not in excluded)
 
 
 def prepare_workspace_dependencies(root, output_dir, selected_packages=None):
@@ -204,17 +207,35 @@ def validate_bundled_plugin_package(root, directory, package, environment_name, 
 
 
 def prepare_bundled_plugin(root, output_dir, directory, command, environment_name,
-                           manifest_directory=None):
+                           manifest_directory=None, gc_retries=0):
     """Build and check a fresh package; inherited fixture paths are not reused."""
     log = output_dir / f'{directory}-plugin-fixture.log'
     process_evidence = None
-    if directory in ('memory', 'memory_latest_context'):
-        from fixture_budget import MEMORY_FIXTURE_SECONDS
-        from rpc_case_process_watch import run_fixture
-        process_evidence = run_fixture(command, log, MEMORY_FIXTURE_SECONDS, cwd=root)
-        exit_code = process_evidence['exit_code']
-    else:
-        exit_code = run_logged(command, log, root)
+    retries = []
+    max_retries = max(0, int(gc_retries))
+    exit_code = 1
+    for attempt in range(max_retries + 1):
+        if directory in ('memory', 'memory_latest_context'):
+            from fixture_budget import MEMORY_FIXTURE_SECONDS
+            from rpc_case_process_watch import run_fixture
+            process_evidence = run_fixture(command, log, MEMORY_FIXTURE_SECONDS, cwd=root)
+            exit_code = process_evidence['exit_code']
+        else:
+            exit_code = run_logged(command, log, root)
+        if exit_code == 0:
+            break
+        log_text = log.read_text(errors='replace') if log.is_file() else ''
+        if attempt < max_retries and is_runtime_gc_sigsegv(exit_code, log_text):
+            retry_log = output_dir / f'{directory}-plugin-fixture.gc-attempt-{attempt + 1}.log'
+            shutil.copyfile(log, retry_log)
+            retries.append({
+                'plugin': directory,
+                'attempt': attempt + 1,
+                'exit_code': exit_code,
+                'log': retry_log.name,
+            })
+            continue
+        break
     if exit_code != 0:
         raise ValueError(f'{directory} plugin fixture preparation failed: {exit_code}; see {log.name}')
     lines = [line.strip() for line in log.read_text(errors='replace').splitlines() if line.strip()]
@@ -230,7 +251,8 @@ def prepare_bundled_plugin(root, output_dir, directory, command, environment_nam
                 package=str(package),
                 package_relpath=package.relative_to(root.resolve()).as_posix(),
                 environment=environment_name,
-                entrypoint_sha256=digest, package_provenance=provenance, process_evidence=process_evidence)
+                entrypoint_sha256=digest, package_provenance=provenance,
+                process_evidence=process_evidence, gc_retries=retries)
 
 
 def bundled_plugin_specs(root):
@@ -268,7 +290,7 @@ def required_bundled_plugins(root, selected_packages):
     return []
 
 
-def prepare_bundled_plugins(root, output_dir, specs, max_workers=None):
+def prepare_bundled_plugins(root, output_dir, specs, max_workers=None, gc_retries=0):
     if not specs:
         return []
     workers = max(1, max_workers if max_workers is not None else min(3, os.cpu_count() or 3))
@@ -299,7 +321,7 @@ def prepare_bundled_plugins(root, output_dir, specs, max_workers=None):
         for directory, command, environment_name, manifest_directory in group_specs:
             out.append(prepare_bundled_plugin(
                 root, output_dir, directory, command, environment_name,
-                manifest_directory=manifest_directory
+                manifest_directory=manifest_directory, gc_retries=gc_retries
             ))
         return out
 
@@ -371,6 +393,10 @@ def isolated_case_timeouts(name):
     # leave a bounded margin without extending HTTP deadlines or other cases.
     if name == 'PluginHttpServiceTests.separatelyPackagedWebSearchUsesRealProductGatewayAndSearxOrigin':
         return 90, 120
+    # Observed at 58.8s passing / 60.0s timeout on CI runners; keep a bounded margin.
+    if name == 'PluginServicePayloadTests.realThreeMibInputAndSixMibResultRemainCompleteCanonicalFacts':
+        return 120, 150
+
     # These exact fixtures already own longer bounded work: one 120-second
     # Model request, or two sequential 60-second Shell calls plus cleanup.
     # Match the previously authorized isolated diagnostic runner bounds only;
@@ -387,13 +413,64 @@ def isolated_case_timeouts(name):
     return 60, 90
 
 
-PRODUCT_SHARDS = ('product-0', 'product-1', 'product-2', 'product-3')
+OTHER_SHARD_0_PACKAGES = frozenset({
+    'agent_host_runtime',
+    'agent_store',
+    'agent_core',
+    'agent_domain',
+    'agent_runtime',
+    'tool_runtime',
+    'persistence_runtime',
+    'agent_extension_runtime',
+    'agent_plugin_registry',
+})
+OTHER_SHARD_2_PACKAGES = frozenset({'agent_rpc'})
+OTHER_SHARDS = ('other-0', 'other-1', 'other-2')
+PRODUCT_SHARDS = tuple(f'product-{index}' for index in range(8))
+ALL_CI_SHARDS = ('other', *OTHER_SHARDS, *PRODUCT_SHARDS)
 
 
-def run_isolated_agent_product(root, output_dir, log, case_prefix=None, shard=None):
+def shard_members(found, shard):
+    if shard == 'other':
+        return [member for member in found if member != 'agent_product']
+    if shard == 'other-0':
+        return [member for member in found if member != 'agent_product' and member in OTHER_SHARD_0_PACKAGES]
+    if shard == 'other-1':
+        return [
+            member for member in found
+            if member != 'agent_product'
+            and member not in OTHER_SHARD_0_PACKAGES
+            and member not in OTHER_SHARD_2_PACKAGES
+        ]
+    if shard == 'other-2':
+        return [member for member in found if member != 'agent_product' and member in OTHER_SHARD_2_PACKAGES]
+    if shard in PRODUCT_SHARDS:
+        return ['agent_product']
+    raise ValueError(f'unknown CI shard: {shard}')
+
+
+def is_runtime_gc_sigsegv(exit_code, text):
+    """Match only upstream Cangjie runtime GC crashes, never test/assertion failures."""
+    if exit_code in (0, 124):
+        return False
+    has_segv = ('SIGSEGV' in text) or ('Crashed with exit code 11' in text)
+    has_maple = ('MapleRuntime' in text) and (
+        'libcangjie-runtime.so' in text or 'gc-pool-' in text or 'gc-main-thread' in text
+    )
+    if has_segv and has_maple:
+        return True
+    has_gc_abort = (('SIGABRT' in text) or ('CJNative Handle signal: 6' in text)) and (
+        'gc-main-thread' in text and 'Check failed: toRegion2Idx != INVALID_VALUE' in text
+    )
+    return has_gc_abort
+
+
+def run_isolated_agent_product(root, output_dir, log, case_prefix=None, shard=None,
+                               prebuilt=False, case_workers=1, gc_retries=0):
     base = [str(root / 'scripts/pinned_cangjie'), 'cjpm', 'test', '-m', 'agent_product']
     dry_log = output_dir / 'agent_product.dry-run.log'
-    dry_command = base + ['--incremental', '--dry-run', '--no-color', '--no-progress']
+    dry_flag = '--skip-build' if prebuilt else '--incremental'
+    dry_command = base + [dry_flag, '--dry-run', '--no-color', '--no-progress']
     dry_exit = run_logged(dry_command, dry_log, root)
     record = {
         'member': 'agent_product',
@@ -402,6 +479,9 @@ def run_isolated_agent_product(root, output_dir, log, case_prefix=None, shard=No
         'dry_run_log': dry_log.name,
         'exit_code': dry_exit,
         'status': 'FAIL',
+        'prebuilt': prebuilt,
+        'case_workers': max(1, int(case_workers)),
+        'gc_retries': [],
     }
     dry_text = dry_log.read_text(errors='replace')
     log.write_text(dry_text)
@@ -433,39 +513,106 @@ def run_isolated_agent_product(root, output_dir, log, case_prefix=None, shard=No
     record['case_count'] = len(cases)
     record['case_logs'] = []
     record['case_timeouts'] = {}
-    passed = 0
-    for index, name in enumerate(cases):
-        case_log = case_dir / f'{index + 1:03d}-{name}.log'
+    max_retries = max(0, int(gc_retries))
+    workers = max(1, int(case_workers))
+    for name in cases:
         case_seconds, process_seconds = isolated_case_timeouts(name)
         record['case_timeouts'][name] = {'case_seconds': case_seconds, 'process_seconds': process_seconds}
+
+    def execute_one(index, name):
+        case_log = case_dir / f'{index + 1:03d}-{name}.log'
+        case_seconds = record['case_timeouts'][name]['case_seconds']
+        process_seconds = record['case_timeouts'][name]['process_seconds']
         command = base + [
             '--skip-build', '--filter', name, '--parallel', '1',
             f'--timeout-each={case_seconds}s', '--no-color', '--no-progress'
         ]
-        exit_code = run_logged(command, case_log, root, timeout=process_seconds)
-        relative_log = case_log.relative_to(output_dir).as_posix()
+        retries = []
+        for attempt in range(max_retries + 1):
+            exit_code = run_logged(command, case_log, root, timeout=process_seconds)
+            case_text = case_log.read_text(errors='replace')
+            try:
+                observed = summary(case_text)
+                valid = (
+                    exit_code == 0 and observed['total'] == len(enumerated) and
+                    observed['passed'] == 1 and observed['skipped'] == len(enumerated) - 1 and
+                    observed['failed'] == 0 and observed['errors'] == 0
+                )
+            except ValueError:
+                valid = False
+            if valid:
+                return index, name, True, 0, case_log.relative_to(output_dir).as_posix(), case_text, retries
+            if attempt < max_retries and is_runtime_gc_sigsegv(exit_code, case_text):
+                retry_log = case_dir / f'{index + 1:03d}-{name}.gc-attempt-{attempt + 1}.log'
+                shutil.copyfile(case_log, retry_log)
+                retries.append({
+                    'case': name,
+                    'attempt': attempt + 1,
+                    'exit_code': exit_code,
+                    'log': retry_log.relative_to(output_dir).as_posix(),
+                })
+                continue
+            return index, name, False, exit_code, case_log.relative_to(output_dir).as_posix(), case_text, retries
+        return index, name, False, 1, case_log.relative_to(output_dir).as_posix(), '', retries
+
+    def record_outcome(name, relative_log, case_text, retries):
         record['case_logs'].append(relative_log)
+        if retries:
+            record['gc_retries'].extend(retries)
         with log.open('a') as combined:
             combined.write(f'\n===== {name} =====\n')
-            combined.write(case_log.read_text(errors='replace'))
-        try:
-            observed = summary(case_log.read_text(errors='replace'))
-            valid = (
-                exit_code == 0 and observed['total'] == len(enumerated) and
-                observed['passed'] == 1 and observed['skipped'] == len(enumerated) - 1 and
-                observed['failed'] == 0 and observed['errors'] == 0
-            )
-        except ValueError:
-            valid = False
-        if not valid:
+            combined.write(case_text)
+
+    passed = 0
+    if workers == 1:
+        for index, name in enumerate(cases):
+            _idx, _name, valid, exit_code, relative_log, case_text, retries = execute_one(index, name)
+            record_outcome(name, relative_log, case_text, retries)
+            if not valid:
+                record.update(
+                    exit_code=exit_code if exit_code != 0 else 1,
+                    total=len(cases), passed=passed,
+                    failed=1, errors=0, skipped=len(cases) - passed - 1,
+                    error=f'isolated unit-test case failed: {name}'
+                )
+                return record
+            passed += 1
+    else:
+        pending = {}
+        next_submit = 0
+        failed_result = None
+        completed_results = {}
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            while next_submit < len(cases) and len(pending) < workers:
+                fut = pool.submit(execute_one, next_submit, cases[next_submit])
+                pending[fut] = next_submit
+                next_submit += 1
+            while pending:
+                done = next(as_completed(pending))
+                pending.pop(done)
+                res = done.result()
+                completed_results[res[0]] = res
+                if not res[2] and failed_result is None:
+                    failed_result = res
+                while failed_result is None and next_submit < len(cases) and len(pending) < workers:
+                    fut = pool.submit(execute_one, next_submit, cases[next_submit])
+                    pending[fut] = next_submit
+                    next_submit += 1
+        for idx in sorted(completed_results):
+            _idx, name, valid, exit_code, relative_log, case_text, retries = completed_results[idx]
+            record_outcome(name, relative_log, case_text, retries)
+            if valid:
+                passed += 1
+        if failed_result is not None:
+            _idx, name, _valid, exit_code, _rel, _txt, _ret = failed_result
+            failed_count = sum(1 for r in completed_results.values() if not r[2])
             record.update(
                 exit_code=exit_code if exit_code != 0 else 1,
                 total=len(cases), passed=passed,
-                failed=1, errors=0, skipped=len(cases) - passed - 1,
+                failed=failed_count, errors=0, skipped=len(cases) - passed - failed_count,
                 error=f'isolated unit-test case failed: {name}'
             )
             return record
-        passed += 1
     record.update(
         exit_code=0, total=len(cases), passed=passed,
         failed=0, errors=0, skipped=0, status='PASS'
@@ -688,24 +835,56 @@ def main():
     parser.add_argument('--inventory-only', action='store_true')
     parser.add_argument('--package', help='execute only this inventoried package after validating the entire inventory')
     parser.add_argument('--case-prefix', help='literal suite-qualified prefix; requires --package agent_product')
-    parser.add_argument('--ci-shard', choices=('other', *PRODUCT_SHARDS))
+    parser.add_argument('--ci-shard', choices=ALL_CI_SHARDS)
     parser.add_argument('--prepare-plugin-fixtures-only', action='store_true',
                         help='build and validate all bundled plugin fixtures in parallel and write a reusable manifest')
+    parser.add_argument('--reuse-cached-manifest', type=Path,
+                        help='with --prepare-plugin-fixtures-only, verify and reuse cached fixtures if valid')
+    parser.add_argument('--build-product-tests-only', action='store_true',
+                        help='compile agent_product test binary and dependencies without executing test cases')
+    parser.add_argument('--prebuilt-product-tests', action='store_true',
+                        help='reuse prebuilt agent_product test binary (--skip-build) instead of recompiling')
+    parser.add_argument('--case-workers', type=int, default=1,
+                        help='bounded parallel isolated case workers for agent_product (default: 1)')
+    parser.add_argument('--gc-retries', type=int, default=0,
+                        help='max single-case retries exclusively on upstream MapleRuntime GC SIGSEGV (default: 0)')
     parser.add_argument('--plugin-fixtures-manifest', type=Path,
                         help='reuse and verify prebuilt bundled plugin fixtures from this manifest')
     parser.add_argument('--fixture-workers', type=int, default=None,
                         help='parallel worker count when preparing bundled plugin fixtures')
     args = parser.parse_args()
-    if args.prepare_plugin_fixtures_only and (args.ci_shard or args.package is not None or args.case_prefix is not None or args.inventory_only or args.plugin_fixtures_manifest is not None):
+    if args.case_workers < 1:
+        parser.error('--case-workers must be >= 1')
+    if args.gc_retries < 0:
+        parser.error('--gc-retries must be >= 0')
+    if args.prepare_plugin_fixtures_only and (args.build_product_tests_only or args.prebuilt_product_tests or args.ci_shard or args.package is not None or args.case_prefix is not None or args.inventory_only or args.plugin_fixtures_manifest is not None):
         parser.error('--prepare-plugin-fixtures-only cannot be combined with execution or manifest reuse flags')
+    if args.build_product_tests_only and (args.prebuilt_product_tests or args.ci_shard or args.package is not None or args.case_prefix is not None or args.inventory_only or args.plugin_fixtures_manifest is not None):
+        parser.error('--build-product-tests-only cannot be combined with execution flags')
     if args.ci_shard and (args.package is not None or args.case_prefix is not None or args.inventory_only):
         parser.error('--ci-shard requires execution without package or prefix filters')
     args.output_dir.mkdir(parents=True, exist_ok=True)
     if args.prepare_plugin_fixtures_only:
         os.environ.setdefault('cjHeapSize', '1024MB')
-        fixture_result = {'schema_version': 1, 'mode': 'prepare-plugin-fixtures', 'status': 'FAIL', 'fixtures': {}}
+        fixture_result = {'schema_version': 1, 'mode': 'prepare-plugin-fixtures', 'status': 'FAIL', 'fixtures': {}, 'reused_from_cache': False}
         try:
-            records = prepare_bundled_plugins(ROOT, args.output_dir, bundled_plugin_specs(ROOT), max_workers=args.fixture_workers)
+            specs = bundled_plugin_specs(ROOT)
+            records = None
+            if args.reuse_cached_manifest is not None and args.reuse_cached_manifest.is_file():
+                try:
+                    records = load_bundled_plugin_fixtures(ROOT, args.reuse_cached_manifest, specs)
+                    fixture_result['reused_from_cache'] = True
+                    print('reused verified cached plugin fixtures', flush=True)
+                except (OSError, ValueError, KeyError) as cache_error:
+                    print(f'cached plugin fixtures invalid ({cache_error}); rebuilding', file=sys.stderr, flush=True)
+                    fixtures_dir = ROOT / 'target/plugin-contract-fixtures'
+                    if fixtures_dir.exists():
+                        shutil.rmtree(fixtures_dir)
+            if records is None:
+                records = prepare_bundled_plugins(
+                    ROOT, args.output_dir, specs,
+                    max_workers=args.fixture_workers, gc_retries=args.gc_retries
+                )
             fixture_result['fixtures'] = {
                 row['plugin']: {
                     'package_relpath': row['package_relpath'],
@@ -724,6 +903,37 @@ def main():
                     print(f'=== {log_file.name} ===\n{tail}', file=sys.stderr, flush=True)
         (args.output_dir / 'plugin-fixtures-manifest.json').write_text(json.dumps(fixture_result, indent=2) + '\n')
         return 0 if fixture_result['status'] == 'PASS' else 1
+    if args.build_product_tests_only:
+        os.environ.setdefault('cjHeapSize', '1024MB')
+        build_result = {'schema_version': 1, 'mode': 'build-product-tests', 'status': 'FAIL'}
+        try:
+            found = inventory(ROOT)
+            expected = json.loads((ROOT / 'scripts/product_unit_inventory.json').read_text())
+            requested_scope(found, expected, 'agent_product', None, False)
+            build_result['dependency_preparation'] = prepare_workspace_dependencies(
+                ROOT, args.output_dir, selected_packages=['agent_product']
+            )
+            dry_log = args.output_dir / 'agent_product.dry-run.log'
+            dry_command = [str(ROOT / 'scripts/pinned_cangjie'), 'cjpm', 'test', '-m', 'agent_product',
+                           '--incremental', '--dry-run', '--no-color', '--no-progress']
+            dry_exit = run_logged(dry_command, dry_log, ROOT)
+            if dry_exit != 0:
+                raise ValueError('agent_product dry-run verification failed')
+            enumerated = dry_run_cases(dry_log.read_text(errors='replace'))
+            target = resolve_compilation_target(ROOT)
+            binary = target / 'release/unittest_bin/agent_product'
+            if not binary.is_file():
+                raise ValueError('compiled agent_product unittest binary is missing')
+            build_result.update(
+                status='PASS',
+                enumerated_case_count=len(enumerated),
+                binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+            )
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+            build_result['error'] = str(error)
+            print(f'product test build failed: {error}', file=sys.stderr, flush=True)
+        (args.output_dir / 'product-tests-manifest.json').write_text(json.dumps(build_result, indent=2) + '\n')
+        return 0 if build_result['status'] == 'PASS' else 1
     result = {'schema_version': 1, 'mode': 'inventory' if args.inventory_only else 'execute', 'status': 'FAIL', 'packages': [],
               'scope': {'requested': {'package': args.package, 'case_prefix': args.case_prefix}}}
     try:
@@ -732,13 +942,18 @@ def main():
         expected = json.loads((ROOT / 'scripts/product_unit_inventory.json').read_text())
         result['scope'] = requested_scope(found, expected, args.package, args.case_prefix, args.inventory_only)
         if args.ci_shard:
-            members = [member for member in found if member != 'agent_product'] if args.ci_shard == 'other' else ['agent_product']
+            members = shard_members(found, args.ci_shard)
             result['scope'].update(kind='shard', shard=args.ci_shard, selected_packages=members)
+        if args.prebuilt_product_tests and result['scope']['selected_packages'] != ['agent_product']:
+            raise ValueError('--prebuilt-product-tests requires agent_product-only execution')
         result['sources'] = {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for files in found.values() for p in files}
         if not args.inventory_only:
-            result['dependency_preparation'] = prepare_workspace_dependencies(
-                ROOT, args.output_dir, selected_packages=result['scope']['selected_packages']
-            )
+            if args.prebuilt_product_tests:
+                result['dependency_preparation'] = []
+            else:
+                result['dependency_preparation'] = prepare_workspace_dependencies(
+                    ROOT, args.output_dir, selected_packages=result['scope']['selected_packages']
+                )
             read_view_exit = run_logged([
                 sys.executable, str(ROOT / 'libs/process4cj/native/test_read_view_native.py'),
                 '--source', str(ROOT / 'libs/process4cj/native/process4cj_native.c'),
@@ -773,7 +988,7 @@ def main():
             prepared_members = {row['member'] for row in result['dependency_preparation']}
             compilation_target = resolve_compilation_target(ROOT)
             for member in result['scope']['selected_packages']:
-                if member not in prepared_members:
+                if member not in prepared_members and not (args.prebuilt_product_tests and member == 'agent_product'):
                     result.setdefault('previous_unit_artifacts', {})[member] = preserve_member_unit_artifacts(
                         ROOT, compilation_target, args.output_dir, member)
                 log = args.output_dir / (member.replace('/', '__') + '.log')
@@ -782,7 +997,12 @@ def main():
                     # Process-backed host lifecycle cases must not share a test process:
                     # a crashed or force-killed child can retain runner-owned resources
                     # until that process exits, contaminating the following case.
-                    record = run_isolated_agent_product(ROOT, args.output_dir, log, args.case_prefix, args.ci_shard)
+                    record = run_isolated_agent_product(
+                        ROOT, args.output_dir, log, args.case_prefix, args.ci_shard,
+                        prebuilt=args.prebuilt_product_tests,
+                        case_workers=args.case_workers,
+                        gc_retries=args.gc_retries,
+                    )
                     if 'scope' in record:
                         result['scope']['enumerated_cases'][member] = record['scope']['enumerated']
                         result['scope']['selected_cases'][member] = record['scope']['selected']

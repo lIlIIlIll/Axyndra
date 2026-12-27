@@ -29,7 +29,10 @@ archive="$destination/$archive_name"
 extract_root="$destination/cangjie-stdx-$version"
 
 mkdir -p -- "$extract_root"
-curl -fL --retry 3 --connect-timeout 20 -o "$archive" "$url"
+if [[ -z "$expected_sha256" || ! -f "$archive" ]] || ! printf '%s  %s\n' "$expected_sha256" "$archive" | sha256sum --check --status 2>/dev/null; then
+  curl -fL --retry 3 --connect-timeout 20 -o "$archive.tmp" "$url"
+  mv -f "$archive.tmp" "$archive"
+fi
 actual_sha256=$(sha256sum "$archive" | cut -d " " -f1)
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   printf "AXYNDRA_CI_STDX_ACTUAL_SHA256=%s\n" "$actual_sha256" >> "$GITHUB_ENV"

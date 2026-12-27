@@ -18,7 +18,9 @@ python3 scripts/ci_evidence_test.py
 bash scripts/check_atomic_workspace.sh
 # Keep this gate self-contained. Earlier CI stages and focused contracts may use
 # separate target trees or clean/rebuild workspace artifacts.
-"$root/scripts/pinned_cangjie" cjpm build -m agent_app -o agent_app
+if [[ "${AXYNDRA_SKIP_APP_BUILD:-0}" != "1" || ! -x "${AXYNDRA_BINARY:-$root/target/release/bin/agent_app}" ]]; then
+  "$root/scripts/pinned_cangjie" cjpm build -m agent_app -o agent_app
+fi
 if [[ -z "${AXYNDRA_SHELL_PLUGIN_PACKAGE:-}" ]]; then
   AXYNDRA_SHELL_PLUGIN_PACKAGE=$(python3 scripts/prepare_shell_plugin.py)
   export AXYNDRA_SHELL_PLUGIN_PACKAGE
