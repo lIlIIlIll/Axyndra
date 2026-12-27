@@ -207,17 +207,35 @@ def validate_bundled_plugin_package(root, directory, package, environment_name, 
 
 
 def prepare_bundled_plugin(root, output_dir, directory, command, environment_name,
-                           manifest_directory=None):
+                           manifest_directory=None, gc_retries=0):
     """Build and check a fresh package; inherited fixture paths are not reused."""
     log = output_dir / f'{directory}-plugin-fixture.log'
     process_evidence = None
-    if directory in ('memory', 'memory_latest_context'):
-        from fixture_budget import MEMORY_FIXTURE_SECONDS
-        from rpc_case_process_watch import run_fixture
-        process_evidence = run_fixture(command, log, MEMORY_FIXTURE_SECONDS, cwd=root)
-        exit_code = process_evidence['exit_code']
-    else:
-        exit_code = run_logged(command, log, root)
+    retries = []
+    max_retries = max(0, int(gc_retries))
+    exit_code = 1
+    for attempt in range(max_retries + 1):
+        if directory in ('memory', 'memory_latest_context'):
+            from fixture_budget import MEMORY_FIXTURE_SECONDS
+            from rpc_case_process_watch import run_fixture
+            process_evidence = run_fixture(command, log, MEMORY_FIXTURE_SECONDS, cwd=root)
+            exit_code = process_evidence['exit_code']
+        else:
+            exit_code = run_logged(command, log, root)
+        if exit_code == 0:
+            break
+        log_text = log.read_text(errors='replace') if log.is_file() else ''
+        if attempt < max_retries and is_runtime_gc_sigsegv(exit_code, log_text):
+            retry_log = output_dir / f'{directory}-plugin-fixture.gc-attempt-{attempt + 1}.log'
+            shutil.copyfile(log, retry_log)
+            retries.append({
+                'plugin': directory,
+                'attempt': attempt + 1,
+                'exit_code': exit_code,
+                'log': retry_log.name,
+            })
+            continue
+        break
     if exit_code != 0:
         raise ValueError(f'{directory} plugin fixture preparation failed: {exit_code}; see {log.name}')
     lines = [line.strip() for line in log.read_text(errors='replace').splitlines() if line.strip()]
@@ -233,7 +251,8 @@ def prepare_bundled_plugin(root, output_dir, directory, command, environment_nam
                 package=str(package),
                 package_relpath=package.relative_to(root.resolve()).as_posix(),
                 environment=environment_name,
-                entrypoint_sha256=digest, package_provenance=provenance, process_evidence=process_evidence)
+                entrypoint_sha256=digest, package_provenance=provenance,
+                process_evidence=process_evidence, gc_retries=retries)
 
 
 def bundled_plugin_specs(root):
@@ -271,7 +290,7 @@ def required_bundled_plugins(root, selected_packages):
     return []
 
 
-def prepare_bundled_plugins(root, output_dir, specs, max_workers=None):
+def prepare_bundled_plugins(root, output_dir, specs, max_workers=None, gc_retries=0):
     if not specs:
         return []
     workers = max(1, max_workers if max_workers is not None else min(3, os.cpu_count() or 3))
@@ -302,7 +321,7 @@ def prepare_bundled_plugins(root, output_dir, specs, max_workers=None):
         for directory, command, environment_name, manifest_directory in group_specs:
             out.append(prepare_bundled_plugin(
                 root, output_dir, directory, command, environment_name,
-                manifest_directory=manifest_directory
+                manifest_directory=manifest_directory, gc_retries=gc_retries
             ))
         return out
 
@@ -419,14 +438,19 @@ def shard_members(found, shard):
 
 
 def is_runtime_gc_sigsegv(exit_code, text):
-    """Match only upstream Cangjie runtime GC SIGSEGV crashes, never test/assertion failures."""
+    """Match only upstream Cangjie runtime GC crashes, never test/assertion failures."""
     if exit_code in (0, 124):
         return False
     has_segv = ('SIGSEGV' in text) or ('Crashed with exit code 11' in text)
-    has_runtime = ('MapleRuntime' in text) and (
+    has_maple = ('MapleRuntime' in text) and (
         'libcangjie-runtime.so' in text or 'gc-pool-' in text or 'gc-main-thread' in text
     )
-    return has_segv and has_runtime
+    if has_segv and has_maple:
+        return True
+    has_gc_abort = (('SIGABRT' in text) or ('CJNative Handle signal: 6' in text)) and (
+        'gc-main-thread' in text and 'Check failed: toRegion2Idx != INVALID_VALUE' in text
+    )
+    return has_gc_abort
 
 
 def run_isolated_agent_product(root, output_dir, log, case_prefix=None, shard=None,
@@ -845,7 +869,10 @@ def main():
                     if fixtures_dir.exists():
                         shutil.rmtree(fixtures_dir)
             if records is None:
-                records = prepare_bundled_plugins(ROOT, args.output_dir, specs, max_workers=args.fixture_workers)
+                records = prepare_bundled_plugins(
+                    ROOT, args.output_dir, specs,
+                    max_workers=args.fixture_workers, gc_retries=args.gc_retries
+                )
             fixture_result['fixtures'] = {
                 row['plugin']: {
                     'package_relpath': row['package_relpath'],

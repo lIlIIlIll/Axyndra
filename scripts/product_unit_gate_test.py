@@ -325,7 +325,13 @@ class UnitGateTest(unittest.TestCase):
             'Thread "gc-pool-t1" catched unhandled SIGSEGV from native frame.\n'
             '#0 0x623610 in _ZNK12MapleRuntime5GCTib17ForEachBitmapWordEm from libcangjie-runtime.so\n'
         )
+        gc_abort_log = (
+            'EOFError: plugin exited (rc=-6): Check failed: toRegion2Idx != INVALID_VALUE\n'
+            '11598 E CJNative Handle signal: 6.\n'
+            '11598 E Thread "gc-main-thread" catched unhandled SIGABRT (Aborted) from native frame.\n'
+        )
         self.assertTrue(is_runtime_gc_sigsegv(1, gc_log))
+        self.assertTrue(is_runtime_gc_sigsegv(1, gc_abort_log))
         self.assertFalse(is_runtime_gc_sigsegv(0, gc_log))
         self.assertFalse(is_runtime_gc_sigsegv(124, gc_log))
         self.assertFalse(is_runtime_gc_sigsegv(1, 'Expect Failed: left: 0 right: 1\n'))

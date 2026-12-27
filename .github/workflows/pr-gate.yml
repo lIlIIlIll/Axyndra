@@ -78,6 +78,7 @@ jobs:
           python3 scripts/product_unit_gate.py \
             --prepare-plugin-fixtures-only \
             --reuse-cached-manifest "$cached_manifest" \
+            --gc-retries 2 \
             --output-dir "$bundle"
           mkdir -p "$RUNNER_TEMP/plugin-fixtures-cache"
           cp "$bundle/plugin-fixtures-manifest.json" "$cached_manifest"
