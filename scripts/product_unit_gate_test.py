@@ -287,26 +287,87 @@ class UnitGateTest(unittest.TestCase):
 
     def test_pr_matrix_runs_each_case_once_across_different_enumeration_orders(self):
         import yaml
-        from product_unit_gate import PRODUCT_SHARDS, ROOT
+        from product_unit_gate import OTHER_SHARDS, PRODUCT_SHARDS, ROOT, shard_members
         workflow = yaml.safe_load((ROOT / '.github/workflows/pr-gate.yml').read_text())
-        groups = workflow['jobs']['clean-build-test']['strategy']['matrix']['group']
-        self.assertCountEqual(groups, ['contracts-0', 'contracts-1', 'contracts-2', 'frontend', 'other', *PRODUCT_SHARDS])
-        names = [f'fixture{i}' for i in range(11)]
+        contract_groups = workflow['jobs']['contracts']['strategy']['matrix']['group']
+        other_groups = workflow['jobs']['unit-other']['strategy']['matrix']['group']
+        product_groups = workflow['jobs']['product']['strategy']['matrix']['group']
+        self.assertCountEqual(contract_groups, ['contracts-0', 'contracts-1', 'contracts-2'])
+        self.assertCountEqual(other_groups, list(OTHER_SHARDS))
+        self.assertCountEqual(product_groups, list(PRODUCT_SHARDS))
+        self.assertNotIn('needs', workflow['jobs']['unit-other'])
+        found = inventory(ROOT)
+        s0, s1 = shard_members(found, 'other-0'), shard_members(found, 'other-1')
+        self.assertTrue(s0 and s1)
+        self.assertEqual(set(s0) & set(s1), set())
+        self.assertCountEqual(s0 + s1, [m for m in found if m != 'agent_product'])
+        names = [f'fixture{i}' for i in range(19)]
         executed = []
-        for index, shard in enumerate(group for group in groups if group.startswith('product-')):
+        for index, shard in enumerate(product_groups):
             def invoke(command, log, cwd, timeout=900):
                 if '--dry-run' in command:
                     order = names[index:] + names[:index]
                     log.write_text('TCS: Tests, RESULT:\n' + ''.join(f'[ NORUN ] CASE: {name}\n' for name in order))
                 else:
                     executed.append(command[command.index('--filter') + 1])
-                    log.write_text('Summary: TOTAL: 11\nPASSED: 1, SKIPPED: 10, ERROR: 0\nFAILED: 0')
+                    log.write_text('Summary: TOTAL: 19\nPASSED: 1, SKIPPED: 18, ERROR: 0\nFAILED: 0')
                 return 0
             with tempfile.TemporaryDirectory() as temporary, patch('product_unit_gate.run_logged', side_effect=invoke):
                 root = Path(temporary)
                 result = run_isolated_agent_product(root, root, root / 'combined.log', shard=shard)
                 self.assertEqual(result['status'], 'PASS')
         self.assertCountEqual(executed, ['Tests.' + name for name in names])
+
+    def test_prebuilt_case_workers_and_gc_sigsegv_bounded_retry(self):
+        from product_unit_gate import is_runtime_gc_sigsegv
+        gc_log = (
+            'REASON: Crashed with exit code 11.\n'
+            'Thread "gc-pool-t1" catched unhandled SIGSEGV from native frame.\n'
+            '#0 0x623610 in _ZNK12MapleRuntime5GCTib17ForEachBitmapWordEm from libcangjie-runtime.so\n'
+        )
+        self.assertTrue(is_runtime_gc_sigsegv(1, gc_log))
+        self.assertFalse(is_runtime_gc_sigsegv(0, gc_log))
+        self.assertFalse(is_runtime_gc_sigsegv(124, gc_log))
+        self.assertFalse(is_runtime_gc_sigsegv(1, 'Expect Failed: left: 0 right: 1\n'))
+        attempts = {'Tests.flaky_gc': 0, 'Tests.ok': 0}
+        dry_commands = []
+        def invoke(command, log, cwd, timeout=900):
+            if '--dry-run' in command:
+                dry_commands.append(command)
+                log.write_text('TCS: Tests, RESULT:\n[ NORUN ] CASE: flaky_gc\n[ NORUN ] CASE: ok\n')
+                return 0
+            case = command[command.index('--filter') + 1]
+            attempts[case] += 1
+            if case == 'Tests.flaky_gc' and attempts[case] == 1:
+                log.write_text(gc_log)
+                return 1
+            log.write_text('Summary: TOTAL: 2\nPASSED: 1, SKIPPED: 1, ERROR: 0\nFAILED: 0')
+            return 0
+        with tempfile.TemporaryDirectory() as temporary, patch('product_unit_gate.run_logged', side_effect=invoke):
+            root = Path(temporary)
+            result = run_isolated_agent_product(
+                root, root, root / 'combined.log', prebuilt=True, case_workers=2, gc_retries=1
+            )
+            self.assertEqual(result['status'], 'PASS')
+            self.assertIn('--skip-build', dry_commands[0])
+            self.assertEqual(attempts['Tests.flaky_gc'], 2)
+            self.assertEqual(len(result['gc_retries']), 1)
+            self.assertTrue((root / result['gc_retries'][0]['log']).is_file())
+        # Non-GC failure must never be retried even when gc_retries=1.
+        non_gc_attempts = {'count': 0}
+        def invoke_fail(command, log, cwd, timeout=900):
+            if '--dry-run' in command:
+                log.write_text('TCS: Tests, RESULT:\n[ NORUN ] CASE: real_bug\n')
+                return 0
+            non_gc_attempts['count'] += 1
+            log.write_text('Expect Failed: real assertion\nSummary: TOTAL: 1\nPASSED: 0, SKIPPED: 0, ERROR: 0\nFAILED: 1')
+            return 1
+        with tempfile.TemporaryDirectory() as temporary, patch('product_unit_gate.run_logged', side_effect=invoke_fail):
+            root = Path(temporary)
+            result = run_isolated_agent_product(root, root, root / 'combined.log', gc_retries=1)
+            self.assertEqual(result['status'], 'FAIL')
+            self.assertEqual(non_gc_attempts['count'], 1)
+            self.assertEqual(result['gc_retries'], [])
 
     def test_shard_dependency_and_plugin_fixture_trimming(self):
         from product_unit_gate import dependency_preparation_members, required_bundled_plugins, ROOT

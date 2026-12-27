@@ -37,7 +37,15 @@ jobs:
           source scripts/ci_toolchain.env
           cat scripts/ci_toolchain.env >> "$GITHUB_ENV"
           echo "version=$AXYNDRA_CI_CANGJIE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "sdk_sha256=$AXYNDRA_CI_SDK_SHA256" >> "$GITHUB_OUTPUT"
           echo "stdx_sha256=$AXYNDRA_CI_STDX_SHA256" >> "$GITHUB_OUTPUT"
+      - name: Cache verified Cangjie toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/cangjie-sdk-${{ steps.cangjie-toolchain.outputs.version }}.tar.gz
+            ${{ runner.temp }}/cangjie-stdx-linux-x64-${{ steps.cangjie-toolchain.outputs.version }}.1.zip
+          key: cangjie-toolchain-v1-${{ runner.os }}-${{ steps.cangjie-toolchain.outputs.version }}-${{ steps.cangjie-toolchain.outputs.sdk_sha256 }}-${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}
       - name: Setup verified pinned Cangjie
         run: |
           bash scripts/setup_ci_sdk.sh "$AXYNDRA_CI_CANGJIE_VERSION" "$RUNNER_TEMP" "$AXYNDRA_CI_SDK_SHA256"
@@ -54,13 +62,25 @@ jobs:
           echo "AXYNDRA_CI_EXPECTED_CJC_VERSION=${{ steps.cangjie-toolchain.outputs.version }}" >> "$GITHUB_ENV"
           AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
             AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
+      - name: Cache verified bundled plugin fixtures
+        id: fixtures-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/plugin-contract-fixtures
+            ${{ runner.temp }}/plugin-fixtures-cache/plugin-fixtures-manifest.json
+          key: plugin-fixtures-v1-${{ runner.os }}-${{ steps.cangjie-toolchain.outputs.version }}-${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}-${{ hashFiles('plugins/**', 'libs/**', 'cjpm.toml', 'scripts/ci_toolchain.env', 'scripts/pinned_cangjie', 'scripts/prepare_*_plugin.*', 'scripts/product_unit_gate.py', 'scripts/fixture_budget.py', 'scripts/rpc_case_process_watch.py', 'support_tests/native_plugin_fixture/**') }}
       - name: Build and verify bundled plugin fixtures
         id: fixtures
         run: |
           bundle="$RUNNER_TEMP/plugin-fixtures-bundle"
+          cached_manifest="$RUNNER_TEMP/plugin-fixtures-cache/plugin-fixtures-manifest.json"
           python3 scripts/product_unit_gate.py \
             --prepare-plugin-fixtures-only \
+            --reuse-cached-manifest "$cached_manifest" \
             --output-dir "$bundle"
+          mkdir -p "$RUNNER_TEMP/plugin-fixtures-cache"
+          cp "$bundle/plugin-fixtures-manifest.json" "$cached_manifest"
           tar -cf "$bundle/plugin-contract-fixtures.tar" \
             -C "$GITHUB_WORKSPACE" target/plugin-contract-fixtures
           echo "artifact_name=axyndra-pr-gate-plugin-fixtures-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
@@ -82,44 +102,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
-  clean-build-test:
-    needs: build-plugin-fixtures
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [contracts-0, contracts-1, contracts-2, frontend, other, product-0, product-1, product-2, product-3]
-    outputs:
-      product0: ${{ steps.inventory.outputs.product-0 }}
-      product1: ${{ steps.inventory.outputs.product-1 }}
-      product2: ${{ steps.inventory.outputs.product-2 }}
-      product3: ${{ steps.inventory.outputs.product-3 }}
+  build-product-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
+    outputs:
+      artifact_name: ${{ steps.pack.outputs.artifact_name }}
     env:
       AXYNDRA_NATIVE_CC: /usr/bin/clang-15
       AXYNDRA_NATIVE_AR: /usr/bin/llvm-ar-15
     steps:
-      - name: Provide a verity-capable workspace for sealed Registry tests
-        if: matrix.group == 'other'
-        run: |
-          image=$(mktemp "$RUNNER_TEMP/registry.XXXXXX")
-          truncate -s 12G "$image"
-          mkfs.ext4 -q -F -O verity "$image"
-          sudo mount -o loop,nodev,nosuid "$image" "$GITHUB_WORKSPACE"
-          sudo rmdir "$GITHUB_WORKSPACE/lost+found"
-          sudo chown "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
-      - name: Install the runner's Node and npm at the trusted sandbox paths
-        if: startsWith(matrix.group, 'product-')
-        run: |
-          npm_root=$(dirname "$(dirname "$(realpath "$(command -v npm)")")")
-          test -f "$npm_root/node_modules/@npmcli/git/lib/which.js"
-          node=$(realpath "$(command -v node)")
-          if [[ ! "$node" -ef /usr/bin/node ]]; then
-            sudo install -m 755 "$node" /usr/bin/node
-          fi
-          sudo cp -a "$npm_root" /usr/lib/axyndra-npm
-          sudo ln -sfn /usr/lib/axyndra-npm/bin/npm-cli.js /usr/bin/npm
-          /usr/bin/node /usr/bin/npm --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: true
@@ -127,8 +118,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
-          # The workspace sandbox executes every tool through bubblewrap;
-          # ubuntu-24.04 images restrict unprivileged user namespaces by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Load pinned Cangjie toolchain
         id: cangjie-toolchain
@@ -136,7 +125,98 @@ jobs:
           source scripts/ci_toolchain.env
           cat scripts/ci_toolchain.env >> "$GITHUB_ENV"
           echo "version=$AXYNDRA_CI_CANGJIE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "sdk_sha256=$AXYNDRA_CI_SDK_SHA256" >> "$GITHUB_OUTPUT"
           echo "stdx_sha256=$AXYNDRA_CI_STDX_SHA256" >> "$GITHUB_OUTPUT"
+      - name: Cache verified Cangjie toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/cangjie-sdk-${{ steps.cangjie-toolchain.outputs.version }}.tar.gz
+            ${{ runner.temp }}/cangjie-stdx-linux-x64-${{ steps.cangjie-toolchain.outputs.version }}.1.zip
+          key: cangjie-toolchain-v1-${{ runner.os }}-${{ steps.cangjie-toolchain.outputs.version }}-${{ steps.cangjie-toolchain.outputs.sdk_sha256 }}-${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}
+      - name: Setup verified pinned Cangjie
+        run: |
+          bash scripts/setup_ci_sdk.sh "$AXYNDRA_CI_CANGJIE_VERSION" "$RUNNER_TEMP" "$AXYNDRA_CI_SDK_SHA256"
+      - name: Setup matching stdx
+        run: |
+          stdx_root=$(bash scripts/setup_ci_stdx.sh \
+            "${{ steps.cangjie-toolchain.outputs.version }}" "$RUNNER_TEMP" \
+            "${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}")
+          echo "CANGJIE_STDX_PATH=$stdx_root" >> "$GITHUB_ENV"
+      - name: Configure pinned SDK
+        run: |
+          sdk_root=$(dirname "$(dirname "$(command -v cjc)")")
+          echo "AXYNDRA_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          echo "AXYNDRA_CI_EXPECTED_CJC_VERSION=${{ steps.cangjie-toolchain.outputs.version }}" >> "$GITHUB_ENV"
+          AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
+            AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
+      - name: Compile agent_product unittest binary once
+        id: pack
+        run: |
+          bundle="$RUNNER_TEMP/product-tests-bundle"
+          python3 scripts/product_unit_gate.py \
+            --build-product-tests-only \
+            --output-dir "$bundle"
+          files=(
+            target/.cjpm-history
+            target/release/incremental-cache.json
+            target/release/unittest_bin/agent_product
+            'target/release/unittest_bin/agent_product$test.cjo'
+            target/release/unittest_bin/std.testrunner
+            target/release/unittest_bin/std.testrunner.cjo
+            target/release/unittest_bin/testrunner.cj
+            target/release/unittest_bin/incremental-cache.json
+          )
+          while IFS= read -r -d '' so; do
+            files+=("$so")
+          done < <(find target/release -maxdepth 2 -name '*.so' -print0)
+          tar -cf "$bundle/product-tests-bin.tar" "${files[@]}"
+          echo "artifact_name=axyndra-pr-gate-product-tests-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+      - name: Upload prebuilt agent_product tests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.artifact_name }}
+          path: |
+            ${{ runner.temp }}/product-tests-bundle/product-tests-manifest.json
+            ${{ runner.temp }}/product-tests-bundle/product-tests-bin.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  contracts:
+    needs: build-plugin-fixtures
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [contracts-0, contracts-1, contracts-2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AXYNDRA_NATIVE_CC: /usr/bin/clang-15
+      AXYNDRA_NATIVE_AR: /usr/bin/llvm-ar-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+      - name: Install native compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Load pinned Cangjie toolchain
+        id: cangjie-toolchain
+        run: |
+          source scripts/ci_toolchain.env
+          cat scripts/ci_toolchain.env >> "$GITHUB_ENV"
+          echo "version=$AXYNDRA_CI_CANGJIE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "sdk_sha256=$AXYNDRA_CI_SDK_SHA256" >> "$GITHUB_OUTPUT"
+          echo "stdx_sha256=$AXYNDRA_CI_STDX_SHA256" >> "$GITHUB_OUTPUT"
+      - name: Cache verified Cangjie toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/cangjie-sdk-${{ steps.cangjie-toolchain.outputs.version }}.tar.gz
+            ${{ runner.temp }}/cangjie-stdx-linux-x64-${{ steps.cangjie-toolchain.outputs.version }}.1.zip
+          key: cangjie-toolchain-v1-${{ runner.os }}-${{ steps.cangjie-toolchain.outputs.version }}-${{ steps.cangjie-toolchain.outputs.sdk_sha256 }}-${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}
       - name: Setup verified pinned Cangjie
         run: |
           bash scripts/setup_ci_sdk.sh "$AXYNDRA_CI_CANGJIE_VERSION" "$RUNNER_TEMP" "$AXYNDRA_CI_SDK_SHA256"
@@ -182,7 +262,6 @@ jobs:
         run: |
           tar -xf "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-contract-fixtures.tar" -C "$GITHUB_WORKSPACE"
       - name: Focused execution, permission, and recovery contracts
-        if: startsWith(matrix.group, 'contracts-')
         env:
           AXYNDRA_EVIDENCE_DIR: ${{ runner.temp }}/axyndra-evidence
           SHARD: ${{ matrix.group }}
@@ -192,47 +271,6 @@ jobs:
             --sdk-root "$AXYNDRA_SDK_ROOT" \
             --shard "$shard_index/3" \
             --plugin-fixtures-manifest "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-fixtures-manifest.json"
-      - name: Full workspace unit integration
-        if: matrix.group == 'other' || startsWith(matrix.group, 'product-')
-        env:
-          AXYNDRA_EVIDENCE_DIR: ${{ runner.temp }}/axyndra-evidence
-          SHARD: ${{ matrix.group }}
-        run: |
-          python3 scripts/product_unit_gate.py \
-            --ci-shard "$SHARD" \
-            --plugin-fixtures-manifest "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-fixtures-manifest.json"
-      - name: Identify complete Product case inventory
-        id: inventory
-        if: startsWith(matrix.group, 'product-')
-        env:
-          SHARD: ${{ matrix.group }}
-        run: |
-          set -eo pipefail
-          digest=$(jq -ce '.scope.enumerated_cases.agent_product | select(length > 0) | sort' \
-            "$RUNNER_TEMP/axyndra-evidence/unit-tests/summary.json" | sha256sum | cut -d' ' -f1)
-          echo "$SHARD=$digest" >> "$GITHUB_OUTPUT"
-      - name: Build product executable
-        if: matrix.group == 'frontend'
-        run: |
-          scripts/pinned_cangjie cjpm build -m agent_app -o agent_app
-      - name: Full product regression fixtures
-        if: matrix.group == 'frontend'
-        env:
-          GROUP: ${{ matrix.group }}
-          AXYNDRA_EVIDENCE_DIR: ${{ runner.temp }}/axyndra-evidence
-          PLUGIN_MANIFEST: ${{ runner.temp }}/plugin-fixtures-bundle/plugin-fixtures-manifest.json
-        run: |
-          eval "$(python3 -c '
-          import os, shlex, sys
-          from pathlib import Path
-          sys.path.insert(0, str(Path("scripts").resolve()))
-          from product_unit_gate import bundled_plugin_specs, load_bundled_plugin_fixtures
-          root = Path.cwd().resolve()
-          specs = [s for s in bundled_plugin_specs(root) if s[0] in ("shell", "workflow", "model_providers")]
-          for row in load_bundled_plugin_fixtures(root, Path(os.environ["PLUGIN_MANIFEST"]), specs):
-              print(f"export {row[\"environment\"]}={shlex.quote(row[\"package\"])}")
-          ')"
-          scripts/pinned_cangjie bash scripts/product_regression_gate.sh "--$GROUP"
       - name: Write CI evidence
         if: always()
         run: |
@@ -250,13 +288,379 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  verify-coverage:
-    needs: clean-build-test
+  unit-other:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [other-0, other-1]
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
+    env:
+      AXYNDRA_NATIVE_CC: /usr/bin/clang-15
+      AXYNDRA_NATIVE_AR: /usr/bin/llvm-ar-15
+    steps:
+      - name: Provide a verity-capable workspace for sealed Registry tests
+        if: matrix.group == 'other-0'
+        run: |
+          image=$(mktemp "$RUNNER_TEMP/registry.XXXXXX")
+          truncate -s 12G "$image"
+          mkfs.ext4 -q -F -O verity "$image"
+          sudo mount -o loop,nodev,nosuid "$image" "$GITHUB_WORKSPACE"
+          sudo rmdir "$GITHUB_WORKSPACE/lost+found"
+          sudo chown "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+      - name: Install native compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Load pinned Cangjie toolchain
+        id: cangjie-toolchain
+        run: |
+          source scripts/ci_toolchain.env
+          cat scripts/ci_toolchain.env >> "$GITHUB_ENV"
+          echo "version=$AXYNDRA_CI_CANGJIE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "sdk_sha256=$AXYNDRA_CI_SDK_SHA256" >> "$GITHUB_OUTPUT"
+          echo "stdx_sha256=$AXYNDRA_CI_STDX_SHA256" >> "$GITHUB_OUTPUT"
+      - name: Cache verified Cangjie toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/cangjie-sdk-${{ steps.cangjie-toolchain.outputs.version }}.tar.gz
+            ${{ runner.temp }}/cangjie-stdx-linux-x64-${{ steps.cangjie-toolchain.outputs.version }}.1.zip
+          key: cangjie-toolchain-v1-${{ runner.os }}-${{ steps.cangjie-toolchain.outputs.version }}-${{ steps.cangjie-toolchain.outputs.sdk_sha256 }}-${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}
+      - name: Setup verified pinned Cangjie
+        run: |
+          bash scripts/setup_ci_sdk.sh "$AXYNDRA_CI_CANGJIE_VERSION" "$RUNNER_TEMP" "$AXYNDRA_CI_SDK_SHA256"
+      - name: Setup matching stdx
+        run: |
+          stdx_root=$(bash scripts/setup_ci_stdx.sh \
+            "${{ steps.cangjie-toolchain.outputs.version }}" "$RUNNER_TEMP" \
+            "${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}")
+          echo "CANGJIE_STDX_PATH=$stdx_root" >> "$GITHUB_ENV"
+      - name: Configure pinned SDK
+        run: |
+          sdk_root=$(dirname "$(dirname "$(command -v cjc)")")
+          echo "AXYNDRA_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          echo "AXYNDRA_CI_EXPECTED_CJC_VERSION=${{ steps.cangjie-toolchain.outputs.version }}" >> "$GITHUB_ENV"
+          AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
+            AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
+      - name: Full workspace unit integration
+        env:
+          AXYNDRA_EVIDENCE_DIR: ${{ runner.temp }}/axyndra-evidence
+          SHARD: ${{ matrix.group }}
+        run: |
+          python3 scripts/product_unit_gate.py --ci-shard "$SHARD"
+      - name: Write CI evidence
+        if: always()
+        run: |
+          python3 scripts/ci_evidence.py \
+            --gate pr-gate \
+            --status "${{ job.status }}" \
+            --output-dir "$RUNNER_TEMP/axyndra-evidence" \
+            --artifact-path target/release/bin/agent_app
+      - name: Upload CI evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: axyndra-pr-gate-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
+          path: ${{ runner.temp }}/axyndra-evidence
+          if-no-files-found: error
+          retention-days: 14
+
+  product:
+    needs: [build-plugin-fixtures, build-product-tests]
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [product-0, product-1, product-2, product-3, product-4, product-5, product-6, product-7]
+    outputs:
+      product0: ${{ steps.inventory.outputs.product-0 }}
+      product1: ${{ steps.inventory.outputs.product-1 }}
+      product2: ${{ steps.inventory.outputs.product-2 }}
+      product3: ${{ steps.inventory.outputs.product-3 }}
+      product4: ${{ steps.inventory.outputs.product-4 }}
+      product5: ${{ steps.inventory.outputs.product-5 }}
+      product6: ${{ steps.inventory.outputs.product-6 }}
+      product7: ${{ steps.inventory.outputs.product-7 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AXYNDRA_NATIVE_CC: /usr/bin/clang-15
+      AXYNDRA_NATIVE_AR: /usr/bin/llvm-ar-15
+    steps:
+      - name: Install the runner's Node and npm at the trusted sandbox paths
+        run: |
+          npm_root=$(dirname "$(dirname "$(realpath "$(command -v npm)")")")
+          test -f "$npm_root/node_modules/@npmcli/git/lib/which.js"
+          node=$(realpath "$(command -v node)")
+          if [[ ! "$node" -ef /usr/bin/node ]]; then
+            sudo install -m 755 "$node" /usr/bin/node
+          fi
+          sudo cp -a "$npm_root" /usr/lib/axyndra-npm
+          sudo ln -sfn /usr/lib/axyndra-npm/bin/npm-cli.js /usr/bin/npm
+          /usr/bin/node /usr/bin/npm --version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+      - name: Install native compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Load pinned Cangjie toolchain
+        id: cangjie-toolchain
+        run: |
+          source scripts/ci_toolchain.env
+          cat scripts/ci_toolchain.env >> "$GITHUB_ENV"
+          echo "version=$AXYNDRA_CI_CANGJIE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "sdk_sha256=$AXYNDRA_CI_SDK_SHA256" >> "$GITHUB_OUTPUT"
+          echo "stdx_sha256=$AXYNDRA_CI_STDX_SHA256" >> "$GITHUB_OUTPUT"
+      - name: Cache verified Cangjie toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/cangjie-sdk-${{ steps.cangjie-toolchain.outputs.version }}.tar.gz
+            ${{ runner.temp }}/cangjie-stdx-linux-x64-${{ steps.cangjie-toolchain.outputs.version }}.1.zip
+          key: cangjie-toolchain-v1-${{ runner.os }}-${{ steps.cangjie-toolchain.outputs.version }}-${{ steps.cangjie-toolchain.outputs.sdk_sha256 }}-${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}
+      - name: Setup verified pinned Cangjie
+        run: |
+          bash scripts/setup_ci_sdk.sh "$AXYNDRA_CI_CANGJIE_VERSION" "$RUNNER_TEMP" "$AXYNDRA_CI_SDK_SHA256"
+      - name: Setup matching stdx
+        run: |
+          stdx_root=$(bash scripts/setup_ci_stdx.sh \
+            "${{ steps.cangjie-toolchain.outputs.version }}" "$RUNNER_TEMP" \
+            "${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}")
+          echo "CANGJIE_STDX_PATH=$stdx_root" >> "$GITHUB_ENV"
+      - name: Configure pinned SDK
+        run: |
+          sdk_root=$(dirname "$(dirname "$(command -v cjc)")")
+          echo "AXYNDRA_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          echo "AXYNDRA_CI_EXPECTED_CJC_VERSION=${{ steps.cangjie-toolchain.outputs.version }}" >> "$GITHUB_ENV"
+          AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
+            AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
+      - name: Download bundled plugin fixtures
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.build-plugin-fixtures.outputs.artifact_name }}
+          path: ${{ runner.temp }}/plugin-fixtures-bundle
+      - name: Unpack bundled plugin fixtures
+        run: |
+          tar -xf "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-contract-fixtures.tar" -C "$GITHUB_WORKSPACE"
+      - name: Download prebuilt agent_product tests
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.build-product-tests.outputs.artifact_name }}
+          path: ${{ runner.temp }}/product-tests-bundle
+      - name: Unpack prebuilt agent_product tests
+        run: |
+          tar -xf "$RUNNER_TEMP/product-tests-bundle/product-tests-bin.tar" -C "$GITHUB_WORKSPACE"
+      - name: Full workspace unit integration
+        env:
+          AXYNDRA_EVIDENCE_DIR: ${{ runner.temp }}/axyndra-evidence
+          SHARD: ${{ matrix.group }}
+        run: |
+          python3 scripts/product_unit_gate.py \
+            --ci-shard "$SHARD" \
+            --prebuilt-product-tests \
+            --case-workers 2 \
+            --gc-retries 1 \
+            --plugin-fixtures-manifest "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-fixtures-manifest.json"
+      - name: Identify complete Product case inventory
+        id: inventory
+        env:
+          SHARD: ${{ matrix.group }}
+        run: |
+          set -eo pipefail
+          digest=$(jq -ce '.scope.enumerated_cases.agent_product | select(length > 0) | sort' \
+            "$RUNNER_TEMP/axyndra-evidence/unit-tests/summary.json" | sha256sum | cut -d' ' -f1)
+          echo "$SHARD=$digest" >> "$GITHUB_OUTPUT"
+      - name: Write CI evidence
+        if: always()
+        run: |
+          python3 scripts/ci_evidence.py \
+            --gate pr-gate \
+            --status "${{ job.status }}" \
+            --output-dir "$RUNNER_TEMP/axyndra-evidence" \
+            --artifact-path target/release/bin/agent_app
+      - name: Upload CI evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: axyndra-pr-gate-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
+          path: ${{ runner.temp }}/axyndra-evidence
+          if-no-files-found: error
+          retention-days: 14
+
+  build-app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      artifact_name: ${{ steps.pack.outputs.artifact_name }}
+    env:
+      AXYNDRA_NATIVE_CC: /usr/bin/clang-15
+      AXYNDRA_NATIVE_AR: /usr/bin/llvm-ar-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+      - name: Install native compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Load pinned Cangjie toolchain
+        id: cangjie-toolchain
+        run: |
+          source scripts/ci_toolchain.env
+          cat scripts/ci_toolchain.env >> "$GITHUB_ENV"
+          echo "version=$AXYNDRA_CI_CANGJIE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "sdk_sha256=$AXYNDRA_CI_SDK_SHA256" >> "$GITHUB_OUTPUT"
+          echo "stdx_sha256=$AXYNDRA_CI_STDX_SHA256" >> "$GITHUB_OUTPUT"
+      - name: Cache verified Cangjie toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/cangjie-sdk-${{ steps.cangjie-toolchain.outputs.version }}.tar.gz
+            ${{ runner.temp }}/cangjie-stdx-linux-x64-${{ steps.cangjie-toolchain.outputs.version }}.1.zip
+          key: cangjie-toolchain-v1-${{ runner.os }}-${{ steps.cangjie-toolchain.outputs.version }}-${{ steps.cangjie-toolchain.outputs.sdk_sha256 }}-${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}
+      - name: Setup verified pinned Cangjie
+        run: |
+          bash scripts/setup_ci_sdk.sh "$AXYNDRA_CI_CANGJIE_VERSION" "$RUNNER_TEMP" "$AXYNDRA_CI_SDK_SHA256"
+      - name: Setup matching stdx
+        run: |
+          stdx_root=$(bash scripts/setup_ci_stdx.sh \
+            "${{ steps.cangjie-toolchain.outputs.version }}" "$RUNNER_TEMP" \
+            "${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}")
+          echo "CANGJIE_STDX_PATH=$stdx_root" >> "$GITHUB_ENV"
+      - name: Configure pinned SDK
+        run: |
+          sdk_root=$(dirname "$(dirname "$(command -v cjc)")")
+          echo "AXYNDRA_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          echo "AXYNDRA_CI_EXPECTED_CJC_VERSION=${{ steps.cangjie-toolchain.outputs.version }}" >> "$GITHUB_ENV"
+          AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
+            AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
+      - name: Build product executable
+        id: pack
+        run: |
+          scripts/pinned_cangjie cjpm build -m agent_app -o agent_app
+          mkdir -p "$RUNNER_TEMP/app-bundle"
+          tar -cf "$RUNNER_TEMP/app-bundle/agent-app.tar" -C "$GITHUB_WORKSPACE" target/release/bin/agent_app
+          echo "artifact_name=axyndra-pr-gate-app-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+      - name: Upload product executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.artifact_name }}
+          path: ${{ runner.temp }}/app-bundle/agent-app.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  frontend:
+    needs: [build-plugin-fixtures, build-app]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AXYNDRA_NATIVE_CC: /usr/bin/clang-15
+      AXYNDRA_NATIVE_AR: /usr/bin/llvm-ar-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+      - name: Install native compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Load pinned Cangjie toolchain
+        id: cangjie-toolchain
+        run: |
+          source scripts/ci_toolchain.env
+          cat scripts/ci_toolchain.env >> "$GITHUB_ENV"
+          echo "version=$AXYNDRA_CI_CANGJIE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "sdk_sha256=$AXYNDRA_CI_SDK_SHA256" >> "$GITHUB_OUTPUT"
+          echo "stdx_sha256=$AXYNDRA_CI_STDX_SHA256" >> "$GITHUB_OUTPUT"
+      - name: Cache verified Cangjie toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/cangjie-sdk-${{ steps.cangjie-toolchain.outputs.version }}.tar.gz
+            ${{ runner.temp }}/cangjie-stdx-linux-x64-${{ steps.cangjie-toolchain.outputs.version }}.1.zip
+          key: cangjie-toolchain-v1-${{ runner.os }}-${{ steps.cangjie-toolchain.outputs.version }}-${{ steps.cangjie-toolchain.outputs.sdk_sha256 }}-${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}
+      - name: Setup verified pinned Cangjie
+        run: |
+          bash scripts/setup_ci_sdk.sh "$AXYNDRA_CI_CANGJIE_VERSION" "$RUNNER_TEMP" "$AXYNDRA_CI_SDK_SHA256"
+      - name: Setup matching stdx
+        run: |
+          stdx_root=$(bash scripts/setup_ci_stdx.sh \
+            "${{ steps.cangjie-toolchain.outputs.version }}" "$RUNNER_TEMP" \
+            "${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}")
+          echo "CANGJIE_STDX_PATH=$stdx_root" >> "$GITHUB_ENV"
+      - name: Configure pinned SDK
+        run: |
+          sdk_root=$(dirname "$(dirname "$(command -v cjc)")")
+          echo "AXYNDRA_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          echo "AXYNDRA_CI_EXPECTED_CJC_VERSION=${{ steps.cangjie-toolchain.outputs.version }}" >> "$GITHUB_ENV"
+          AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
+            AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
+      - name: Download bundled plugin fixtures
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.build-plugin-fixtures.outputs.artifact_name }}
+          path: ${{ runner.temp }}/plugin-fixtures-bundle
+      - name: Unpack bundled plugin fixtures
+        run: |
+          tar -xf "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-contract-fixtures.tar" -C "$GITHUB_WORKSPACE"
+      - name: Download product executable
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.build-app.outputs.artifact_name }}
+          path: ${{ runner.temp }}/app-bundle
+      - name: Unpack product executable
+        run: |
+          tar -xf "$RUNNER_TEMP/app-bundle/agent-app.tar" -C "$GITHUB_WORKSPACE"
+      - name: Full product regression fixtures
+        env:
+          AXYNDRA_EVIDENCE_DIR: ${{ runner.temp }}/axyndra-evidence
+          AXYNDRA_SKIP_APP_BUILD: "1"
+          PLUGIN_MANIFEST: ${{ runner.temp }}/plugin-fixtures-bundle/plugin-fixtures-manifest.json
+        run: |
+          eval "$(python3 -c '
+          import os, shlex, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path("scripts").resolve()))
+          from product_unit_gate import bundled_plugin_specs, load_bundled_plugin_fixtures
+          root = Path.cwd().resolve()
+          specs = [s for s in bundled_plugin_specs(root) if s[0] in ("shell", "workflow", "model_providers")]
+          for row in load_bundled_plugin_fixtures(root, Path(os.environ["PLUGIN_MANIFEST"]), specs):
+              print(f"export {row[\"environment\"]}={shlex.quote(row[\"package\"])}")
+          ')"
+          scripts/pinned_cangjie bash scripts/product_regression_gate.sh --frontend
+      - name: Write CI evidence
+        if: always()
+        run: |
+          python3 scripts/ci_evidence.py \
+            --gate pr-gate \
+            --status "${{ job.status }}" \
+            --output-dir "$RUNNER_TEMP/axyndra-evidence" \
+            --artifact-path target/release/bin/agent_app
+      - name: Upload CI evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: axyndra-pr-gate-evidence-${{ github.run_id }}-${{ github.run_attempt }}-frontend
+          path: ${{ runner.temp }}/axyndra-evidence
+          if-no-files-found: error
+          retention-days: 14
+
+  verify-coverage:
+    needs: product
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Require the same enumeration on every Product shard
         env:
-          INVENTORIES: ${{ toJSON(needs.clean-build-test.outputs) }}
+          INVENTORIES: ${{ toJSON(needs.product.outputs) }}
         run: |
-          jq -e 'length == 4 and all(.[]; test("^[a-f0-9]{64}$")) and ([.[]] | unique | length == 1)' <<< "$INVENTORIES"
+          jq -e 'length == 8 and all(.[]; test("^[a-f0-9]{64}$")) and ([.[]] | unique | length == 1)' <<< "$INVENTORIES"

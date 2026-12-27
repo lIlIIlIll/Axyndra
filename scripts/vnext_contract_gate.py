@@ -19,8 +19,8 @@ import time
 
 
 CONTRACTS = (
-    "agent_core_contract",
     "model_adapters_contract",
+    "agent_core_contract",
     "tool_runtime_contract",
     "thread_runtime_contract",
     "thread_runtime_integration_contract",
@@ -28,11 +28,11 @@ CONTRACTS = (
     "product_thread_runtime_contract",
     "thread_scale_vnext_contract",
     "app_protocol_vnext_contract",
+    "operation_domain_vnext_contract",
     "agent_store_contract",
-    "sqlite_run_repository_contract",
     "run_lifecycle_vnext_contract",
     "context_projector_vnext_contract",
-    "operation_domain_vnext_contract",
+    "sqlite_run_repository_contract",
     "child_run_vnext_contract",
     "skill_runtime_vnext_contract",
     "app_mailbox_vnext_contract",
