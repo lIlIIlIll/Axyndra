@@ -297,10 +297,12 @@ class UnitGateTest(unittest.TestCase):
         self.assertCountEqual(product_groups, list(PRODUCT_SHARDS))
         self.assertNotIn('needs', workflow['jobs']['unit-other'])
         found = inventory(ROOT)
-        s0, s1 = shard_members(found, 'other-0'), shard_members(found, 'other-1')
-        self.assertTrue(s0 and s1)
-        self.assertEqual(set(s0) & set(s1), set())
-        self.assertCountEqual(s0 + s1, [m for m in found if m != 'agent_product'])
+        other_parts = [shard_members(found, shard) for shard in OTHER_SHARDS]
+        for part in other_parts:
+            self.assertTrue(part)
+        combined_other = [m for part in other_parts for m in part]
+        self.assertEqual(len(combined_other), len(set(combined_other)))
+        self.assertCountEqual(combined_other, [m for m in found if m != 'agent_product'])
         names = [f'fixture{i}' for i in range(19)]
         executed = []
         for index, shard in enumerate(product_groups):

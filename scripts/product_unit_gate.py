@@ -420,7 +420,8 @@ OTHER_SHARD_0_PACKAGES = frozenset({
     'agent_extension_runtime',
     'agent_plugin_registry',
 })
-OTHER_SHARDS = ('other-0', 'other-1')
+OTHER_SHARD_2_PACKAGES = frozenset({'agent_rpc'})
+OTHER_SHARDS = ('other-0', 'other-1', 'other-2')
 PRODUCT_SHARDS = tuple(f'product-{index}' for index in range(8))
 ALL_CI_SHARDS = ('other', *OTHER_SHARDS, *PRODUCT_SHARDS)
 
@@ -431,7 +432,14 @@ def shard_members(found, shard):
     if shard == 'other-0':
         return [member for member in found if member != 'agent_product' and member in OTHER_SHARD_0_PACKAGES]
     if shard == 'other-1':
-        return [member for member in found if member != 'agent_product' and member not in OTHER_SHARD_0_PACKAGES]
+        return [
+            member for member in found
+            if member != 'agent_product'
+            and member not in OTHER_SHARD_0_PACKAGES
+            and member not in OTHER_SHARD_2_PACKAGES
+        ]
+    if shard == 'other-2':
+        return [member for member in found if member != 'agent_product' and member in OTHER_SHARD_2_PACKAGES]
     if shard in PRODUCT_SHARDS:
         return ['agent_product']
     raise ValueError(f'unknown CI shard: {shard}')
