@@ -1,0 +1,14 @@
+.github/workflows/pr-gate.yml
+  h_d540cebfe137af 72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8f0e54fb710b729d99d28b7ed9c66c086e4507ad",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
