@@ -69,7 +69,7 @@ jobs:
           path: |
             target/plugin-contract-fixtures
             ${{ runner.temp }}/plugin-fixtures-cache/plugin-fixtures-manifest.json
-          key: plugin-fixtures-v1-${{ runner.os }}-${{ steps.cangjie-toolchain.outputs.version }}-${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}-${{ hashFiles('plugins/**', 'libs/**', 'cjpm.toml', 'scripts/ci_toolchain.env', 'scripts/pinned_cangjie', 'scripts/prepare_*_plugin.*', 'scripts/product_unit_gate.py', 'scripts/fixture_budget.py', 'scripts/rpc_case_process_watch.py', 'support_tests/native_plugin_fixture/**') }}
+          key: plugin-fixtures-v1-${{ runner.os }}-${{ steps.cangjie-toolchain.outputs.version }}-${{ steps.cangjie-toolchain.outputs.stdx_sha256 }}-${{ hashFiles('plugins/**', 'libs/**', 'agent_domain/**', 'agent_ports/**', 'agent_sdk/**', 'model_adapters/**', 'model_provider_runtime/**', 'cjpm.toml', 'scripts/ci_toolchain.env', 'scripts/pinned_cangjie', 'scripts/prepare_*_plugin.*', 'scripts/product_unit_gate.py', 'scripts/fixture_budget.py', 'scripts/rpc_case_process_watch.py', 'support_tests/native_plugin_fixture/**') }}
       - name: Build and verify bundled plugin fixtures
         id: fixtures
         run: |
