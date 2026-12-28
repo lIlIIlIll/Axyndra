@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="512" viewBox="0 0 960 512" role="img" aria-labelledby="title desc">
+<title id="title">插件如何接入，工具何时执行</title><desc id="desc">插件包静态发现后按组件接入。工具调用必须经过宿主准备和授权，执行交接与结果回执分别记录。</desc>
+<style>text{font-family:system-ui,'Noto Sans CJK SC',sans-serif;fill:#19334b}.k{font-size:13px;font-weight:bold;letter-spacing:1px;fill:#40627b}.h{font-size:21px;font-weight:bold}.p{font-size:17px}.line{fill:none;stroke:#547489;stroke-width:2}</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#547489"/></marker></defs>
+<rect width="960" height="512" rx="18" fill="#f2f6f8"/>
+<text x="32" y="35" class="k">EXTENSIONS  /  插件接入</text><text x="32" y="73" font-size="29" font-weight="bold">安装插件不会执行代码，也不会授予工具权限</text>
+<rect x="32" y="104" width="246" height="134" rx="10" fill="#eee8f6"/><text x="50" y="143" class="h">静态发现组件</text><text x="50" y="177" class="p">读取包声明、版本与来源。</text><text x="50" y="207" class="p">宿主分别判定启用与授权。</text>
+<path class="line" d="M278 171h35 M313 120v102"/><g class="line" marker-end="url(#arrow)"><path d="M313 120h27"/><path d="M313 171h27"/><path d="M313 222h27"/></g>
+<g fill="#fff" stroke="#bdccd5"><rect x="342" y="99" width="586" height="42" rx="8"/><rect x="342" y="150" width="586" height="42" rx="8"/><rect x="342" y="201" width="586" height="42" rx="8"/></g>
+<g class="h"><text x="358" y="127">Skill / Prompt</text><text x="358" y="178">MCP</text><text x="358" y="229">JavaScript</text></g><g class="p"><text x="538" y="126">作为技能或提示资源加载，不启动 JS 进程。</text><text x="538" y="177">远端工具适配为宿主的工具描述与执行器。</text><text x="538" y="228">在沙箱进程中运行，经受限 IPC 与宿主交互。</text></g>
+<text x="32" y="286" class="k">TOOL PIPELINE  /  从已提交的工具调用开始</text>
+<g fill="#f7e9d6"><rect x="32" y="307" width="268" height="109" rx="10"/><rect x="346" y="307" width="268" height="109" rx="10"/><rect x="660" y="307" width="268" height="109" rx="10"/></g>
+<g class="line" marker-end="url(#arrow)"><path d="M300 362h43"/><path d="M614 362h43"/></g>
+<g class="h"><text x="50" y="339">01  准备计划</text><text x="364" y="339">02  宿主授权</text><text x="678" y="339">03  交接与回执</text></g>
+<g class="p"><text x="50" y="371">按描述校验参数，冻结计划、</text><text x="50" y="396">所需能力与资源范围。</text><text x="364" y="371">按策略拒绝、放行或等待审批；</text><text x="364" y="396">审批只对该计划有效。</text><text x="678" y="371">复核绑定，记录交接再执行；</text><text x="678" y="396">将结果与回执持久化。</text></g>
+<rect x="32" y="440" width="896" height="50" rx="9" fill="#19394f"/><text x="50" y="472" font-size="17" style="fill:#fff">恢复时：有已提交结果就重放；已交接但外部结果未知且不能安全重试时，进入 RecoveryRequired。</text>
+</svg>

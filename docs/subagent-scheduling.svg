@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="460" viewBox="0 0 960 460" role="img" aria-labelledby="title desc">
+<title id="title">子 Agent 的调度与执行</title><desc id="desc">父 Run 通过 task 委派工作。产品决定等待结果还是返回后台作业编号，两种方式都必须先从父预算预留资源，才启动独立的子 Run。</desc>
+<style>text{font-family:system-ui,'Noto Sans CJK SC',sans-serif;fill:#19334b}.k{font-size:13px;font-weight:bold;letter-spacing:1px;fill:#40627b}.h{font-size:21px;font-weight:bold}.p{font-size:17px}</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#547489"/></marker></defs>
+<rect width="960" height="460" rx="18" fill="#f2f6f8"/><text x="32" y="35" class="k">DELEGATION  /  PRODUCT TASK RUNTIME</text><text x="32" y="73" font-size="29" font-weight="bold">同一次委派，两种等待方式，共用父运行的预算</text>
+<rect x="32" y="144" width="200" height="104" rx="10" fill="#fff" stroke="#bdccd5"/><text x="48" y="179" class="h">父 Run → task</text><text x="48" y="211" class="p">提交角色、任务描述</text><text x="48" y="236" class="p">及共享上下文。</text>
+<rect x="291" y="100" width="364" height="86" rx="10" fill="#dcefeb"/><text x="307" y="130" class="h">内联 · 父调用等待结果</text><text x="307" y="161" class="p">批次每波最多 4 项，按输入顺序收集。</text>
+<rect x="291" y="206" width="364" height="86" rx="10" fill="#eee8f6"/><text x="307" y="236" class="h">后台 · 父调用先拿 jobId</text><text x="307" y="267" class="p">先保存作业状态，再启动后台 worker。</text>
+<rect x="714" y="144" width="214" height="104" rx="10" fill="#fff" stroke="#bdccd5"/><text x="730" y="179" class="h">启动前检查</text><text x="730" y="211" class="p">预留子预算、限制深度，</text><text x="730" y="236" class="p">按角色限定可用工具。</text>
+<g fill="none" stroke="#547489" stroke-width="2"><path d="M232 196h29 M261 143v106 M655 143h30v106h-30"/><g marker-end="url(#a)"><path d="M261 143h28"/><path d="M261 249h28"/><path d="M685 196h27"/><path d="M821 248v69"/></g></g>
+<rect x="32" y="319" width="896" height="77" rx="10" fill="#19394f"/><g style="fill:white"><text x="49" y="350" font-size="21" font-weight="bold" style="fill:white">独立子 Run</text><text x="49" y="378" font-size="17" style="fill:white">使用自己的会话记录；需要审批时暂停。父端可查看进度和对话记录、处理审批或取消子任务。</text></g>
+<text x="32" y="434" class="p">路由规则：关闭异步、受计划监督的 Run、scout 角色均走内联；其余任务可在后台运行。</text>
+</svg>

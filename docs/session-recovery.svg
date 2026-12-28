@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="444" viewBox="0 0 960 444" role="img" aria-labelledby="title desc">
+<title id="title">会话持久化与中断恢复</title><desc id="desc">重开会话读取已提交的线程历史。续跑还要读取 Run 的恢复阶段与原执行 Lane，并依据模型决策、工具交接和回执判断下一步。</desc>
+<style>text{font-family:system-ui,'Noto Sans CJK SC',sans-serif;fill:#19334b}.k{font-size:13px;font-weight:bold;letter-spacing:1px;fill:#40627b}.h{font-size:21px;font-weight:bold}.p{font-size:17px}</style>
+<rect width="960" height="444" rx="18" fill="#f2f6f8"/><text x="32" y="35" class="k">SESSION  /  持久化与恢复</text><text x="32" y="74" font-size="29" font-weight="bold">重开会话读历史；续跑先判断上次停在哪里</text>
+<rect x="32" y="99" width="310" height="285" rx="10" fill="#dcefeb"/><text x="51" y="132" class="h">SQLite WAL 中的记录</text>
+<text x="51" y="176" font-size="19" font-weight="bold">Thread → Turn → Item</text><text x="51" y="204" class="p">已提交的对话，不从界面事件重建。</text>
+<text x="51" y="249" font-size="19" font-weight="bold">Run 的恢复阶段与 Lane</text><text x="51" y="277" class="p">续跑使用原执行通道和请求快照。</text>
+<text x="51" y="322" font-size="19" font-weight="bold">模型决策、操作与回执</text><text x="51" y="350" class="p">区分模型已决定、工具已交接和</text><text x="51" y="374" class="p">执行结果已确认这三个时刻。</text>
+<rect x="361" y="99" width="567" height="285" rx="10" fill="#fff" stroke="#bdccd5"/><text x="381" y="132" class="h">中断时的记录</text><text x="629" y="132" class="h">恢复动作</text>
+<path d="M381 149h527 M381 202h527 M381 254h527 M381 308h527" fill="none" stroke="#d3dfe5"/>
+<g class="p"><text x="381" y="182">决策已保存，尚未写入线程</text><text x="629" y="182">提交同一决策，不再调用模型。</text><text x="381" y="235">工具计划已准备，尚未交接</text><text x="629" y="235">从已准备的计划继续执行。</text><text x="381" y="287">已交接，但没有回执</text><text x="629" y="287">核对外部结果，不盲目重试。</text><text x="381" y="347">已有回执，缺工具结果条目</text><text x="629" y="347">用回执补齐条目，不再执行工具。</text></g>
+<text x="32" y="418" class="p">备份单位：SQLite 在线备份 ＋ 该备份引用的所有内容寻址文件。只复制数据库不能还原完整会话制品。</text>
+</svg>

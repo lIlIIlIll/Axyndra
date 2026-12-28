@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="410" viewBox="0 0 960 410" role="img" aria-labelledby="title desc">
+<title id="title">工具审批与进程沙箱</title><desc id="desc">宿主判定调用是否允许，并在执行前复核计划。需要启动受隔离进程时，操作系统另外限制可访问的文件、网络、环境和资源；审批不能替代这些限制。</desc>
+<style>text{font-family:system-ui,'Noto Sans CJK SC',sans-serif;fill:#19334b}.k{font-size:13px;font-weight:bold;letter-spacing:1px;fill:#40627b}.h{font-size:22px;font-weight:bold}.p{font-size:17px}</style>
+<rect width="960" height="410" rx="18" fill="#f2f6f8"/><text x="32" y="35" class="k">SECURITY  /  两道独立的检查</text><text x="32" y="74" font-size="29" font-weight="bold">批准的是一次操作，不是解除进程隔离</text>
+<rect x="32" y="101" width="423" height="215" rx="10" fill="#f7e9d6"/><text x="52" y="136" class="h">宿主策略：这次调用能不能做？</text>
+<g class="p"><text x="52" y="177">策略拒绝 → 不执行。</text><text x="52" y="210">需要审批 → 默认询问用户，可显式启用 AI。</text><text x="52" y="243">收到批准 → 重新核对计划、能力和资源范围。</text><text x="52" y="281">计划已变：原批准不能用于新操作。</text></g>
+<path d="M458 208h42m-7-7 7 7-7 7" fill="none" stroke="#547489" stroke-width="2"/>
+<rect x="505" y="101" width="423" height="215" rx="10" fill="#dcefeb"/><text x="525" y="136" class="h">沙箱：子进程实际能接触什么？</text>
+<g class="p"><text x="525" y="177">文件：限于沙箱计划准许的挂载与读写范围。</text><text x="525" y="210">进程与网络：由命名空间隔离。</text><text x="525" y="243">环境与资源：仅传入允许的变量，施加限额。</text><text x="525" y="281">隔离条件不满足：拒绝启动，不退回裸执行。</text></g>
+<rect x="32" y="337" width="896" height="49" rx="9" fill="#19394f"/><text x="51" y="368" font-size="17" style="fill:white">例如：批准工作区内的写操作，不会让该进程获得整个宿主文件系统的写权限。</text>
+</svg>
