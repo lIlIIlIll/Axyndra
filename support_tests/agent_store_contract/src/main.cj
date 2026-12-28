@@ -138,6 +138,7 @@ main(): Int64 {
         operationCommitContract(database)
         durableThreadCoordinatorContract(database)
         recoveryPlannerContract(database)
+        handedOffEffectRecoveryContract(root + "/handoff-effect.db")
         checkpointStoreContract(database)
         runtimeRecoveryContract(database)
         threadPagingContract(database)
@@ -422,7 +423,7 @@ func v19ToV20ContinuationColumnContract(): Unit {
 }
 
 func v25ToV26TranscriptMigrationContract(): Unit {
-    let root = Directory.createTemp("/tmp").toString()
+    let root = Directory.createTemp(getVariable("TMPDIR").getOrDefault({ => "/tmp" })).toString()
     let path = root + "/v25-transcript.db"
     let seed = SqliteDatabase(path)
     try {
@@ -1859,6 +1860,50 @@ func recoveryPlannerContract(database: SqliteDatabase): Unit {
         "Runtime cannot resume while a durable Operation reconciliation action is pending")
 }
 
+func handedOffEffectRecoveryContract(path: String): Unit {
+    let database = SqliteDatabase(path)
+    try {
+        let threadId = ThreadId("handoff-effect-thread")
+        let turnId = SemanticTurnId("handoff-effect-turn")
+        let runId = RunId("handoff-effect-run")
+        let operationId = OperationId("handoff-effect-operation")
+        let sink = SqliteThreadCommitSink(database)
+        let coordinator = ThreadCoordinator(sink.createThread(threadId, "workspace"), sink)
+        let active = coordinator.startTurn(turnId, runId, ItemId("handoff-effect-user"),
+            ThreadItemContent.UserMessage(textMessageParts("read")), createdAtMillis: 1).value().getOrThrow()
+        let call = commitDurableToolCall(database, coordinator, threadId, turnId, runId, active.activeEpoch,
+            1, ItemId("handoff-effect-call"), "handoff-effect-call", "read", objectValue([]), 2)
+        let plan = NormalizedOperationPlan("read", objectValue([]), [Capability(CapabilityKind.WorkspaceRead)],
+            OperationEffectClass.ReadOnly, OperationRetryDisposition.Safe, "handoff-effect-binding")
+        let store = DurableOperationStore(database)
+        store.prepare(operationId, runId, call, plan).value().getOrThrow()
+        store.markExecuting(operationId, runId, plan, 3, false).value().getOrThrow()
+        store.markExecutionHandoff(operationId, runId, threadId, 4).value().getOrThrow()
+        let planner = OperationRecoveryPlanner(database)
+        expectRecovery(planner.inspect(threadId), RecoveryActionKind.ExecuteByRetryPolicy,
+            "handed-off read-only work without a receipt is subject to retry policy")
+
+        // A newer writer would persist one effect label in both plan copies and the recovery column.
+        database.transaction { transaction =>
+            let id = SqlParameter.Text(operationId.value)
+            let storedPlan = decodeStoredValue(transaction.query(
+                "SELECT normalized_plan FROM operations WHERE id=?", [id]
+            )[0].required(0))
+            let unknownEffect = "future_effect"
+            storedPlan.put("effect", textValue(unknownEffect))
+            let encodedPlan = SqlParameter.Text(encodeStoredValue(storedPlan))
+            transaction.execute("UPDATE operations SET normalized_plan=?,effect_class=? WHERE id=?",
+                [encodedPlan, SqlParameter.Text(unknownEffect), id])
+            transaction.execute("UPDATE operation_effect_records SET normalized_plan=? WHERE operation_id=?",
+                [encodedPlan, id])
+        }
+        expectRecovery(planner.inspect(threadId), RecoveryActionKind.RequireUnknownOutcomeReconciliation,
+            "handed-off work of unrecognized effect without a receipt requires reconciliation")
+    } finally {
+        database.close()
+    }
+}
+
 func expectRecovery(
     actions: Array<RecoveryAction>,
     kind: RecoveryActionKind,
@@ -1872,7 +1917,7 @@ func expectRecovery(
 // path in a separate database, without exporting/copying the private codec or
 // changing the tested coordinator's Item sequence and revision.
 func durableCoordinatorEncodedPlan(external: Bool): String {
-    let root = Directory.createTemp("/tmp").toString()
+    let root = Directory.createTemp(getVariable("TMPDIR").getOrDefault({ => "/tmp" })).toString()
     let database = SqliteDatabase(root + "/plan.db")
     try {
         let sink = SqliteThreadCommitSink(database)
