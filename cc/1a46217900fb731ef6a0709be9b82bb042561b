@@ -1,0 +1,28 @@
+README.md
+  h_d540cebfe137af 10-55
+docs/approval-sandbox.svg
+  h_d540cebfe137af 1-11
+docs/context-compaction.svg
+  h_d540cebfe137af 1-11
+docs/model-call.svg
+  h_d540cebfe137af 1-12
+docs/plugin-tool-execution.svg
+  h_d540cebfe137af 1-17
+docs/runtime-overview.svg
+  h_d540cebfe137af 1-39
+docs/session-recovery.svg
+  h_d540cebfe137af 1-13
+docs/subagent-scheduling.svg
+  h_d540cebfe137af 1-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cc1a46217900fb731ef6a0709be9b82bb042561b",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
