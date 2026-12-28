@@ -163,6 +163,7 @@ main(): Int64 {
 
     let replayCatalog = ToolCatalog()
     let replayCounter = ExecutionCounter()
+    let replayReceiptId = "executor-replay-receipt"
     expect(
         replayCatalog.register(
             ToolDescriptor(
@@ -173,7 +174,7 @@ main(): Int64 {
                 ),
                 Capability(CapabilityKind.WorkspaceRead)
             ),
-            CountingExecutor(replayCounter)
+            CountingExecutor(replayCounter, isError: true, receiptId: replayReceiptId)
         ).isOk(),
         "register committed-result replay fixture"
     )
@@ -192,7 +193,9 @@ main(): Int64 {
         case Result.Ok(_) => throw IllegalStateException("replay fixture did not complete")
         case Result.Err(error) => throw IllegalStateException(error.describe())
     }
-    expect(replayCounter.executions == 1, "replay fixture executes once before durable result")
+    expect(replayCounter.executions == 1 && replayFirst.output.asString() == "done" &&
+        replayFirst.isError && replayFirst.receiptId == replayReceiptId,
+        "first execution returns an error result with the executor's own receipt")
     match (replayOperations.recordCommittedToolResult(
         replayPrepared.operationId, context.runId, replayFirst
     )) {
@@ -201,11 +204,13 @@ main(): Int64 {
     }
     match (replayPipeline.executePrepared(context, replayPrepared)) {
         case Result.Ok(ToolInvocationResult.Completed(value)) => expect(
-            value.callId == replayFirst.callId && replayCounter.executions == 1,
-            "committed result replay bypasses execution transition and executor"
+            value.callId == replayFirst.callId && value.output.asString() == replayFirst.output.asString() &&
+                value.isError == replayFirst.isError && value.receiptId == replayFirst.receiptId,
+            "replay returns the committed call id, output, error status, and receipt"
         )
         case _ => throw IllegalStateException("committed result was not replayed")
     }
+    expect(replayCounter.executions == 1, "replaying the committed result does not execute again")
 
     let sessionPending = match (executePipelineCall(pipeline,
         context,
@@ -1723,10 +1728,12 @@ type MemoryOperations = InMemoryOperationRuntimePort
 class CountingExecutor <: ToolExecutor {
     private let counter: ExecutionCounter
     private let isError: Bool
+    private let receiptId: String
 
-    init(counter: ExecutionCounter, isError!: Bool = false) {
+    init(counter: ExecutionCounter, isError!: Bool = false, receiptId!: String = "") {
         this.counter = counter
         this.isError = isError
+        this.receiptId = receiptId
     }
 
     public func execute(
@@ -1740,7 +1747,7 @@ class CountingExecutor <: ToolExecutor {
             prepared.operationPlan.canonicalArguments
         )
         counter.executions += 1
-        Result.Ok(ToolResult(call.callId, textValue("done"), isError: isError))
+        Result.Ok(ToolResult(call.callId, textValue("done"), isError: isError, receiptId: receiptId))
     }
 }
 

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="458" viewBox="0 0 960 458" role="img" aria-labelledby="title desc">
+<title id="title">上下文投影与压缩</title><desc id="desc">历史条目保持不变。兼容的检查点覆盖旧前缀，近期条目保留原文；输入占用达到高水位时，压缩以较低水位为目标。单次请求的裁剪不会改写历史。</desc>
+<style>text{font-family:system-ui,'Noto Sans CJK SC',sans-serif;fill:#19334b}.k{font-size:13px;font-weight:bold;letter-spacing:1px;fill:#40627b}.h{font-size:21px;font-weight:bold}.p{font-size:17px}</style>
+<rect width="960" height="458" rx="18" fill="#f2f6f8"/><text x="32" y="35" class="k">CONTEXT  /  模型输入预算</text><text x="32" y="72" font-size="29" font-weight="bold">压缩改变模型下一轮读到什么，不改写线程历史</text>
+<text x="32" y="117" class="h">线程历史</text><rect x="164" y="89" width="472" height="47" rx="8" fill="#e4eaf0"/><rect x="644" y="89" width="284" height="47" rx="8" fill="#dcefeb"/><text x="182" y="119" class="p">较早的对话、工具调用及结果</text><text x="662" y="119" class="p">近期条目与仍在使用的工具记录</text>
+<path d="M395 139v24m-5-5 5 5 5-5 M785 139v24m-5-5 5 5 5-5" fill="none" stroke="#547489" stroke-width="2"/>
+<text x="32" y="197" class="h">本轮投影</text><rect x="164" y="168" width="472" height="47" rx="8" fill="#eee8f6"/><rect x="644" y="168" width="284" height="47" rx="8" fill="#dcefeb"/><text x="182" y="198" class="p">兼容的检查点：用摘要覆盖已处理的历史前缀</text><text x="662" y="198" class="p">保留其余条目，调用与结果成对</text>
+<text x="164" y="244" class="p">系统指令、工具目录和动态状态也计入输入估算；输出与协议安全余量另行预留。</text>
+<rect x="32" y="271" width="896" height="112" rx="10" fill="#fff" stroke="#bdccd5"/><text x="50" y="302" class="h">自动压缩的两条水位线</text><text x="50" y="339" class="p">默认输入预算</text><rect x="194" y="325" width="686" height="12" rx="6" fill="#e4eaf0"/><rect x="194" y="325" width="412" height="12" rx="6" fill="#88c4b6"/><path d="M606 317v29 M798 317v29" stroke="#19394b" stroke-width="2"/><text x="606" y="367" class="p" text-anchor="middle">60% 压缩目标</text><text x="798" y="367" class="p" text-anchor="middle">88% 触发</text>
+<rect x="32" y="398" width="896" height="43" rx="9" fill="#19394f"/><text x="49" y="426" font-size="17" style="fill:white">消息数异常也可触发压缩；request_max_messages 只限制本次请求，不是压缩触发器。</text>
+</svg>

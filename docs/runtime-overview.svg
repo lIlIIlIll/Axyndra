@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="976" viewBox="0 0 960 976" role="img" aria-labelledby="title desc">
+<title id="title">Axyndra 运行时架构</title><desc id="desc">客户端和嵌入式宿主共享线程协调器与 AgentCore。模型生成与工具执行分别管理状态，已提交的决策和回执用于恢复。</desc>
+<style>text{font-family:system-ui,'Noto Sans CJK SC',sans-serif;fill:#19334b}.k{font-size:13px;font-weight:700;letter-spacing:1.6px;fill:#40627b}.h{font-size:23px;font-weight:700}.p{font-size:17px}.light{fill:#f5fbff}.wire{fill:none;stroke:#56758b;stroke-width:2}</style>
+<defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#56758b"/></marker></defs>
+<rect width="960" height="976" rx="18" fill="#f2f6f8"/>
+<text x="32" y="37" class="k">AXYNDRA  /  RUNTIME</text><text x="32" y="76" font-size="31" font-weight="700">一次 Agent 运行如何完成</text>
+<g fill="#fff" stroke="#b7cad5"><rect x="32" y="100" width="434" height="75" rx="10"/><rect x="494" y="100" width="434" height="75" rx="10"/></g>
+<text x="52" y="130" class="h">TUI · CLI · JSONL RPC</text><text x="52" y="156" class="p">ApplicationSession → AgentClient</text>
+<text x="514" y="130" class="h">嵌入式宿主</text><text x="514" y="156" class="p">AgentBuilder 组装宿主提供的端口</text>
+<path class="wire" d="M249 175v15h462v-15"/><path class="wire" d="M480 190v20" marker-end="url(#tip)"/>
+<rect x="32" y="210" width="896" height="94" rx="10" fill="#19394f"/><path d="M470 227v60" stroke="#648498"/>
+<g class="h"><text x="52" y="247" class="light">ThreadCoordinator</text><text x="494" y="247" class="light">AgentCore</text></g>
+<g class="p"><text x="52" y="278" class="light">按线程注册运行时，串行提交语义变更</text><text x="494" y="278" class="light">唯一的模型与工具循环；统筹预算和取消</text></g>
+<path class="wire" d="M711 304v14H249v17" marker-end="url(#tip)"/><path class="wire" d="M711 318v17" marker-end="url(#tip)"/>
+<rect x="32" y="338" width="434" height="152" rx="10" fill="#dcefeb"/><rect x="494" y="338" width="434" height="152" rx="10" fill="#f7e9d6"/>
+<text x="52" y="367" class="k">MODEL  /  生成</text><text x="52" y="402" class="h">ContextProjector → ModelPort</text><text x="52" y="437" class="p">从线程记录构造上下文，按协议调用模型。</text><text x="52" y="465" class="p">校验模型决策，再提交为线程条目。</text>
+<text x="514" y="367" class="k">TOOLS  /  执行</text><text x="514" y="402" class="h">ToolPipeline</text><text x="514" y="437" class="p">已提交的调用 → 参数校验 → 策略与审批</text><text x="514" y="465" class="p">复核能力绑定 → 执行 → 回执；MCP 工具同路。</text>
+<rect x="32" y="510" width="896" height="62" rx="10" fill="#fff" stroke="#b7cad5"/><text x="52" y="548" class="h">持久化与恢复</text><text x="238" y="547" class="p">SQLite WAL 保存线程条目、模型尝试与操作回执；大对象单独存储。</text>
+<text x="32" y="611" class="k">RUNTIME INTERNALS</text>
+<text x="32" y="647" font-size="29" font-weight="700">线程历史、模型上下文与跨线程记忆</text>
+<rect x="32" y="672" width="258" height="177" rx="10" fill="#fff" stroke="#b7cad5"/>
+<text x="50" y="702" class="k">THREAD  /  事实</text>
+<text x="50" y="737" class="h">Turn 与 Item</text>
+<g class="p"><text x="50" y="772">协调器串行提交线程事实。</text><text x="50" y="800">压缩上下文不会改写历史。</text></g>
+<rect x="350" y="672" width="260" height="177" rx="10" fill="#dcefeb"/>
+<text x="368" y="702" class="k">CONTEXT  /  本轮输入</text>
+<text x="368" y="737" class="h">可重建的投影</text>
+<g class="p"><text x="368" y="772">检查点 ＋ 近期条目 ＋ 动态状态</text><text x="368" y="800">检查点失效，从线程历史重建。</text><text x="368" y="828">按字节预算纳入相关记忆。</text></g>
+<rect x="670" y="672" width="258" height="177" rx="10" fill="#eee8f6"/>
+<text x="688" y="702" class="k">MEMORY  /  显式保留</text>
+<text x="688" y="737" class="h">Memory v3</text>
+<g class="p"><text x="688" y="772">保留、纠正、删除均追加事件。</text><text x="688" y="800">按工作区和当前会话检索，</text><text x="688" y="828">合并命中，而非注入整库。</text></g>
+<g class="wire" marker-end="url(#tip)"><path d="M290 760h57"/><path d="M670 760h-57"/></g>
+<g class="k" text-anchor="middle"><text x="319" y="748">投影</text><text x="640" y="748">召回</text></g>
+<rect x="32" y="871" width="896" height="81" rx="10" fill="#19394f"/>
+<text x="52" y="905" class="h light">RunLifecycle</text><text x="52" y="931" class="p light">运行如何结束</text>
+<text x="257" y="905" class="p light">进入 join 后不再接收子任务；逐个等待，无法安全回收的子任务转入隔离。</text>
+<text x="257" y="931" class="p light">子任务全部归类后才发布终态，因此收到取消请求不等于运行已经结束。</text>
+</svg>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" viewBox="0 0 960 440" role="img" aria-labelledby="title desc">
+<title id="title">从模型请求到可执行的工具调用</title><desc id="desc">Core 记录请求尝试，适配器按模型声明的协议发送请求。流式片段不是决策；只有取得协议终止证据、通过完整校验并提交为线程条目的工具调用才能交给工具管线。</desc>
+<style>text{font-family:system-ui,'Noto Sans CJK SC',sans-serif;fill:#19334b}.k{font-size:13px;font-weight:bold;letter-spacing:1px;fill:#40627b}.h{font-size:21px;font-weight:bold}.p{font-size:17px}</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#547489"/></marker></defs>
+<rect width="960" height="440" rx="18" fill="#f2f6f8"/><text x="32" y="35" class="k">MODEL GENERATION  /  请求与返回</text><text x="32" y="73" font-size="29" font-weight="bold">模型可以边生成边展示，但不能边生成边执行工具</text>
+<g fill="#fff" stroke="#bdccd5"><rect x="32" y="100" width="270" height="108" rx="10"/><rect x="345" y="100" width="270" height="108" rx="10"/><rect x="658" y="100" width="270" height="108" rx="10"/></g>
+<g fill="#dcefeb"><rect x="658" y="246" width="270" height="105" rx="10"/><rect x="345" y="246" width="270" height="105" rx="10"/><rect x="32" y="246" width="270" height="105" rx="10"/></g>
+<g fill="none" stroke="#547489" stroke-width="2" marker-end="url(#a)"><path d="M303 155h40"/><path d="M616 155h40"/><path d="M793 209v35"/><path d="M657 298h-40"/><path d="M344 298h-40"/></g>
+<g class="h"><text x="49" y="132">01  AgentCore</text><text x="362" y="132">02  选择协议</text><text x="675" y="132">03  调用 Provider</text><text x="675" y="278">04  确认协议终止</text><text x="362" y="278">05  保存 ModelDecision</text><text x="49" y="278">06  提交线程条目</text></g>
+<g class="p"><text x="49" y="165">构造本轮请求；调用前持久化</text><text x="49" y="191">并认领本次 Attempt。</text><text x="362" y="165">Profile 提供端点与凭据来源；</text><text x="362" y="191">模型的 apiId 决定适配器。</text><text x="675" y="165">适配器编码请求，经 HTTP 发送；</text><text x="675" y="191">将 SSE 片段解码为模型事件。</text><text x="675" y="311">收到文本、工具参数片段或 EOF，</text><text x="675" y="336">都不能单独证明生成成功。</text><text x="362" y="311">校验完整输出及工具调用参数，</text><text x="362" y="336">持久化已验证的决策。</text><text x="49" y="311">决策转为线程条目；已提交的</text><text x="49" y="336">工具调用才交给 ToolPipeline。</text></g>
+<rect x="32" y="372" width="896" height="48" rx="9" fill="#19394f"/><text x="50" y="403" font-size="17" style="fill:white">重试是同一语义请求的新 Attempt，不是重放工具。已有持久化决策时，从决策恢复，不重新请求模型。</text>
+</svg>
