@@ -1,0 +1,23 @@
+scripts/release_gate.sh
+  s_431b7776c8585e::t_f2785232285518 96-97,156
+vendor/oros/src/core/src/json/lib_json_fast_reader.cj
+  s_431b7776c8585e::t_27442ab2c1fd32 1-3019
+vendor/oros/src/core/src/json/lib_json_generated_support_v1.cj
+  s_431b7776c8585e::t_09d9b1bcb8a94c 1-3213
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ed487409b97d59cc76bbec68d1cfdb8175df577e",
+  "prompts": {},
+  "sessions": {
+    "s_431b7776c8585e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c49e-cdee-7b20-8686-b72e184c67a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
