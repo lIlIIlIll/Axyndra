@@ -4,6 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.env.*
 import std.fs.*
+import oros.io.{readStreamToEnd, IOErrorKind}
+import oros.io.IOException as OrosIOException
 import oros.json.*
 import json_support.*
 
@@ -624,15 +626,12 @@ public func readHostPluginHttpBoundedText(path: String, maximum: Int64): Result<
         if (FileInfo(path).size > maximum) { return hostPluginHttpConfigError("plugin.http_configuration_limit", "HTTP configuration or credential file exceeds its byte limit") }
         let file = File(path, OpenMode.Read)
         try {
-            let bytes = ArrayList<Byte>()
-            let buffer = Array<Byte>(4096, repeat: 0)
-            while (true) {
-                let count = file.read(buffer)
-                if (count <= 0) { break }
-                if (bytes.size + count > maximum) { return hostPluginHttpConfigError("plugin.http_configuration_limit", "HTTP configuration or credential file exceeds its byte limit") }
-                for (index in 0..count) { bytes.add(buffer[index]) }
-            }
-            Result.Ok(String.fromUtf8(bytes.toArray()))
+            // Probe EOF at the limit even if the file grew after FileInfo.
+            Result.Ok(String.fromUtf8(readStreamToEnd(file, maxBytes: maximum)))
+        } catch (error: OrosIOException) {
+            if (error.kind != IOErrorKind.LimitExceeded) { throw error }
+            hostPluginHttpConfigError<String>("plugin.http_configuration_limit",
+                "HTTP configuration or credential file exceeds its byte limit")
         } finally { file.close() }
     } catch (_: Exception) { hostPluginHttpConfigError("plugin.http_configuration_invalid", "HTTP configuration or credential file cannot be read as bounded UTF-8") }
 }

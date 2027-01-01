@@ -1,5 +1,8 @@
 package mcp4cj
 
+import oros.bytes.ByteView
+import oros.io.{BytesReader, readStreamToEnd, IOErrorKind}
+import oros.io.IOException as OrosIOException
 import oros.json.*
 import json_support.*
 import jsonrpc4cj.*
@@ -938,21 +941,22 @@ public func readMcpHttpBody(
         }
         case None => ()
     }
-    let output = ArrayList<Byte>()
-    let buffer = Array<Byte>(4096, repeat: 0)
     try {
-        while (true) {
-            let count = stream.read(buffer)
-            if (count <= 0) { break }
-            if (output.size + count > maxBytes) {
-                return mcpFailure<String>(McpErrorKind.Protocol, "mcp.http_body_too_large", "MCP HTTP body exceeds configured limit")
-            }
-            for (index in 0..count) { output.add(buffer[index]) }
+        McpResult.Ok(String.fromUtf8(readStreamToEnd(stream, maxBytes: maxBytes)))
+    } catch (error: OrosIOException) {
+        if (error.kind == IOErrorKind.LimitExceeded) {
+            return mcpFailure<String>(McpErrorKind.Protocol, "mcp.http_body_too_large", "MCP HTTP body exceeds configured limit")
         }
-        McpResult.Ok(String.fromUtf8(output.toArray()))
+        McpResult.Err(McpError(McpErrorKind.Transport, "mcp.http_body_read_failed", error.message))
     } catch (error: Exception) {
         McpResult.Err(McpError(McpErrorKind.Transport, "mcp.http_body_read_failed", error.message))
     }
+}
+
+private class McpTextInput <: InputStream {
+    private let reader: BytesReader
+    init(source: String) { reader = BytesReader(ByteView(source)) }
+    public func read(buffer: Array<Byte>): Int64 { reader.read(buffer) }
 }
 
 public func decodeMcpSseResponse(
@@ -960,61 +964,7 @@ public func decodeMcpSseResponse(
     expectedId: JsonRpcId,
     maxEventBytes: Int64
 ): McpResult<JsonRpcResponse> {
-    if (maxEventBytes < 1) {
-        return mcpFailure<JsonRpcResponse>(McpErrorKind.Protocol, "mcp.http_sse_limit_invalid", "MCP SSE event limit must be positive")
-    }
-    var data = ""
-    for (raw in source.replace("\r\n", "\n").replace("\r", "\n").split("\n")) {
-        if (raw == "") {
-            if (data != "") {
-                match (decodeMcpSseData(data, expectedId, maxEventBytes)) {
-                    case McpResult.Ok(Some(response)) => return McpResult.Ok(response)
-                    case McpResult.Ok(None) => ()
-                    case McpResult.Err(error) => return McpResult.Err(error)
-                }
-                data = ""
-            }
-            continue
-        }
-        if (raw.startsWith(":")) { continue }
-        if (raw == "data") {
-            if (data != "") { data += "\n" }
-            continue
-        }
-        if (raw.startsWith("data:")) {
-            var value = raw[5..]
-            if (value.startsWith(" ")) { value = value[1..] }
-            if (data != "") { data += "\n" }
-            data += value
-            if (utf8ByteSize(data) > maxEventBytes) {
-                return mcpFailure<JsonRpcResponse>(McpErrorKind.Protocol, "mcp.http_sse_event_too_large", "MCP SSE data event exceeds configured limit")
-            }
-        }
-    }
-    if (data != "") {
-        match (decodeMcpSseData(data, expectedId, maxEventBytes)) {
-            case McpResult.Ok(Some(response)) => return McpResult.Ok(response)
-            case McpResult.Ok(None) => ()
-            case McpResult.Err(error) => return McpResult.Err(error)
-        }
-    }
-    mcpFailure<JsonRpcResponse>(McpErrorKind.Protocol, "mcp.http_sse_response_missing", "MCP SSE stream ended without the matching JSON-RPC response")
-}
-
-func decodeMcpSseData(data: String, expectedId: JsonRpcId, maxBytes: Int64): McpResult<?JsonRpcResponse> {
-    match (decodeJsonRpc(data, maxBytes: maxBytes)) {
-        case JsonRpcResult.Err(error) => McpResult.Err(McpError(
-            McpErrorKind.Protocol, error.code, error.message, rpcCode: Some(error.rpcCode)
-        ))
-        case JsonRpcResult.Ok(JsonRpcEnvelope.Response(response)) =>
-            if (sameJsonRpcId(response.id, expectedId)) { McpResult.Ok(Some(response)) } else { McpResult.Ok(None) }
-        case JsonRpcResult.Ok(JsonRpcEnvelope.Notification(_)) => McpResult.Ok(None)
-        case JsonRpcResult.Ok(JsonRpcEnvelope.Request(_)) => mcpFailure<?JsonRpcResponse>(
-            McpErrorKind.Protocol,
-            "mcp.http_sse_reverse_request_unsupported",
-            "MCP SSE response contained an unsupported reverse request"
-        )
-    }
+    readMcpSseResponse(McpTextInput(source), expectedId, maxEventBytes)
 }
 
 func utf8ByteSize(value: String): Int64 { unsafe { value.rawData().size } }

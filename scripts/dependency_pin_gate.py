@@ -16,8 +16,8 @@ PACKAGES = {
 }
 # SHA-256 of sorted sha256sum records, with paths relative to the vendor root.
 PINS = {
-    # lIlIIlIll/oros 80f3672163febec4314ac1713a42d0351e4343a3, JSON closure only.
-    'oros': '6462256d326635b7fd72d08cb2df5023c2331d9aef5e775761030ae80c5fbc31',
+    # lIlIIlIll/oros b83a23a23bf33bdbe11d359d63d920e284afa21f + local SSE profile (docs/dependencies.md).
+    'oros': '90fe0bad2758c89719e08954d58a9bd2e2855f4a269e4a995184d62f59af285c',
     # lIlIIlIll/llm4cj fd83641c4f39fc5c299298187028e581e7a8616c, Oros imports and manifest.
     'llm4cj': '48a063a4787a76c9e6dbfd7e75e94b3c6f725d0096933b0c2a1de8e011943d3f',
 }
