@@ -1,0 +1,26 @@
+agent_core/src/context_boundary_progress_test.cj
+  h_d540cebfe137af 229-330
+agent_core/src/core.cj
+  h_d540cebfe137af 2855,3495-3498,3505-3506,3508
+agent_core/src/model_control.cj
+  h_d540cebfe137af 809-811,821-823,866-877,902-904,961-963,967,974,1045-1051
+agent_core/src/runtime_control.cj
+  h_d540cebfe137af 29-30,770,773,777-786
+agent_domain/src/v3_control.cj
+  h_d540cebfe137af 927-928,1180,1387-1395,1449-1453,1474-1594
+agent_runtime/src/thread_runtime.cj
+  h_d540cebfe137af 1787,1789,1802,1804
+support_tests/agent_core_contract/src/main.cj
+  h_d540cebfe137af 4180,4213-4219,4611-4636
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e21071116cf310a30d506b817d12541cd9b1b82e",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
