@@ -924,6 +924,8 @@ public class ResourceLedger {
     private var knownCostMicros: Int64 = 0
     private var hasPricedSample: Bool = false
     private var hasUnknownCost: Bool = false
+    private var unknownCostSampleCount: Int64 = 0
+    private var unknownCostFromNonKeyedSource: Bool = false
     private var recentModelStats: RecentModelStats = RecentModelStats()
     private var reservedChildInputTokens: Int64 = 0
     private var reservedChildOutputTokens: Int64 = 0
@@ -1175,6 +1177,7 @@ public class ResourceLedger {
             settledChildCacheWriteTokens = saturatedBudgetAdd(settledChildCacheWriteTokens, actual.cacheWriteTokens)
             if (actual.hasUnknownCost) {
                 hasUnknownCost = true
+                unknownCostFromNonKeyedSource = true
                 settledChildHasUnknownCost = true
             }
             if (actual.knownCostMicros > 0 || actual.costMicros.isSome()) {
@@ -1381,6 +1384,15 @@ public class ResourceLedger {
                     recordedUsageKeys.add(recordedEntries[index])
                 }
             }
+            var unknownFromEntries: Int64 = 0
+            for (entry in recordedUsageKeys) {
+                if (entry.usage.costMicros.isNone()) {
+                    unknownFromEntries += 1
+                }
+            }
+            unknownCostSampleCount = unknownFromEntries
+            unknownCostFromNonKeyedSource = restored.settledChild.hasUnknownCost ||
+                (restored.hasUnknownCost && unknownFromEntries == 0)
             if (let Some(value) <- stats) {
                 recentModelStats = value
             }
@@ -1434,6 +1446,11 @@ public class ResourceLedger {
                     hasPricedSample = true
                 case None =>
                     hasUnknownCost = true
+                    if (normalizedKey != "") {
+                        unknownCostSampleCount += 1
+                    } else {
+                        unknownCostFromNonKeyedSource = true
+                    }
             }
             if (!isInternal) {
                 recentModelStats = RecentModelStats(
@@ -1449,6 +1466,127 @@ public class ResourceLedger {
                 recordedUsageKeys.add(RecordedModelUsageEntry(normalizedKey, observed))
             }
             Result.Ok(usageLocked())
+        } finally {
+            usageLock.unlock()
+        }
+    }
+
+    // Reconciles an authoritative durably-persisted model usage sample against
+    // the live ledger. Unlike recordObservedUsage (which rejects any differing
+    // report under the same requestKey), this allows a strictly monotonic
+    // partial-to-terminal upgrade (e.g. a timed-out internal call whose partial
+    // stream usage was charged earlier and whose full terminal sample was now
+    // committed to SQLite) while still rejecting non-monotonic conflicts.
+    public func reconcileObservedUsage(
+        observed: ModelUsage,
+        requestKey: String,
+        durationMillis!: Int64 = 0,
+        isInternal!: Bool = false
+    ): Result<ExecutionUsage> {
+        if (durationMillis < 0) {
+            return Result.Err(AgentError(
+                AgentErrorKind.InvalidInput,
+                "budget.invalid_duration",
+                "model request duration must not be negative"
+            ))
+        }
+        let normalizedKey = requestKey.trimAscii()
+        if (normalizedKey == "") {
+            return recordObservedUsage(
+                observed, requestKey: "", durationMillis: durationMillis, isInternal: isInternal
+            )
+        }
+        usageLock.lock()
+        try {
+            var existingIndex: ?Int64 = None
+            for (index in 0..recordedUsageKeys.size) {
+                if (recordedUsageKeys[index].key == normalizedKey) {
+                    existingIndex = Some(index)
+                    break
+                }
+            }
+            match (existingIndex) {
+                case None =>
+                    usedInputTokens = saturatedBudgetAdd(usedInputTokens, observed.inputTokens)
+                    usedOutputTokens = saturatedBudgetAdd(usedOutputTokens, observed.outputTokens)
+                    usedReasoningTokens = saturatedBudgetAdd(usedReasoningTokens, observed.reasoningTokens)
+                    usedCacheReadTokens = saturatedBudgetAdd(usedCacheReadTokens, observed.cacheReadTokens)
+                    usedCacheWriteTokens = saturatedBudgetAdd(usedCacheWriteTokens, observed.cacheWriteTokens)
+                    match (observed.costMicros) {
+                        case Some(value) =>
+                            knownCostMicros = saturatedBudgetAdd(knownCostMicros, value)
+                            hasPricedSample = true
+                        case None =>
+                            hasUnknownCost = true
+                            unknownCostSampleCount += 1
+                    }
+                    if (!isInternal) {
+                        recentModelStats = RecentModelStats(
+                            lastInputTokens: observed.inputTokens,
+                            lastOutputTokens: observed.outputTokens,
+                            lastRequestDurationMillis: durationMillis
+                        )
+                    }
+                    if (recordedUsageKeys.size >= MAX_LEDGER_DEDUP_WINDOW) {
+                        recordedUsageKeys.remove(at: 0)
+                    }
+                    recordedUsageKeys.add(RecordedModelUsageEntry(normalizedKey, observed))
+                    Result.Ok(usageLocked())
+                case Some(index) =>
+                    let prior = recordedUsageKeys[index].usage
+                    if (sameModelUsageFacts(prior, observed)) {
+                        return Result.Ok(usageLocked())
+                    }
+                    let monotonicTokens =
+                        observed.inputTokens >= prior.inputTokens &&
+                        observed.outputTokens >= prior.outputTokens &&
+                        observed.reasoningTokens >= prior.reasoningTokens &&
+                        observed.cacheReadTokens >= prior.cacheReadTokens &&
+                        observed.cacheWriteTokens >= prior.cacheWriteTokens
+                    let monotonicCost = match ((prior.costMicros, observed.costMicros)) {
+                        case (Some(oldCost), Some(newCost)) => newCost >= oldCost
+                        case _ => true
+                    }
+                    if (!monotonicTokens || !monotonicCost) {
+                        return Result.Err(AgentError(
+                            AgentErrorKind.Conflict,
+                            "budget.usage_conflict",
+                            "conflicting model usage reported for the same request identity",
+                            fields: [ErrorField("request_key", normalizedKey)]
+                        ))
+                    }
+                    usedInputTokens = saturatedBudgetAdd(usedInputTokens, observed.inputTokens - prior.inputTokens)
+                    usedOutputTokens = saturatedBudgetAdd(usedOutputTokens, observed.outputTokens - prior.outputTokens)
+                    usedReasoningTokens = saturatedBudgetAdd(usedReasoningTokens, observed.reasoningTokens - prior.reasoningTokens)
+                    usedCacheReadTokens = saturatedBudgetAdd(usedCacheReadTokens, observed.cacheReadTokens - prior.cacheReadTokens)
+                    usedCacheWriteTokens = saturatedBudgetAdd(usedCacheWriteTokens, observed.cacheWriteTokens - prior.cacheWriteTokens)
+                    match ((prior.costMicros, observed.costMicros)) {
+                        case (Some(oldCost), Some(newCost)) =>
+                            knownCostMicros = saturatedBudgetAdd(knownCostMicros, newCost - oldCost)
+                            hasPricedSample = true
+                        case (None, Some(newCost)) =>
+                            knownCostMicros = saturatedBudgetAdd(knownCostMicros, newCost)
+                            hasPricedSample = true
+                            if (unknownCostSampleCount > 0) {
+                                unknownCostSampleCount -= 1
+                            }
+                            hasUnknownCost = unknownCostFromNonKeyedSource || unknownCostSampleCount > 0
+                        case (Some(_), None) =>
+                            hasUnknownCost = true
+                            unknownCostSampleCount += 1
+                        case (None, None) =>
+                            hasUnknownCost = true
+                    }
+                    if (!isInternal) {
+                        recentModelStats = RecentModelStats(
+                            lastInputTokens: observed.inputTokens,
+                            lastOutputTokens: observed.outputTokens,
+                            lastRequestDurationMillis: durationMillis
+                        )
+                    }
+                    recordedUsageKeys[index] = RecordedModelUsageEntry(normalizedKey, observed)
+                    Result.Ok(usageLocked())
+            }
         } finally {
             usageLock.unlock()
         }

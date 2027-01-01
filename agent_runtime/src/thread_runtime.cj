@@ -1784,9 +1784,9 @@ public class AgentThreadRuntime {
                         // or conferring any execution control to the stale epoch.
                         let isInternal = sample.epoch < owned.epoch ||
                             (sample.role != ModelLaneRole.Main && sample.role != ModelLaneRole.Subagent)
-                        let _ = owned.ledger.recordObservedUsage(
+                        let _ = owned.ledger.reconcileObservedUsage(
                             sample.actual,
-                            requestKey: ledgerKey,
+                            ledgerKey,
                             isInternal: isInternal
                         )
                     }
@@ -1799,9 +1799,9 @@ public class AgentThreadRuntime {
                             recordedEntries: spec.recordedUsageEntries
                         )
                         let isInternal = sample.role != ModelLaneRole.Main && sample.role != ModelLaneRole.Subagent
-                        let _ = tempLedger.recordObservedUsage(
+                        let _ = tempLedger.reconcileObservedUsage(
                             sample.actual,
-                            requestKey: ledgerKey,
+                            ledgerKey,
                             isInternal: isInternal
                         )
                         pendingSuspendedSpec = Some(RecoveredRunSpec(

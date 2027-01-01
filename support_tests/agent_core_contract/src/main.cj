@@ -4177,6 +4177,7 @@ class BudgetProbeModel <: ModelPort {
     var calls: Int64 = 0
     var workRequests: Int64 = 0
     var drainWireCalls: Int64 = 0
+    var sawBudgetPressureNotice: Bool = false
     var lastRequestToolsEmpty: Bool = false
     var lastRequestToolChoiceNoTools: Bool = false
     let drainToolCall: Bool
@@ -4209,6 +4210,13 @@ class BudgetProbeModel <: ModelPort {
         events: ModelEventSink
     ): Result<ModelReply> {
         calls += 1
+        for (message in request.messages) {
+            for (block in message.blocks) {
+                if (block.text.contains("[budget pressure]")) {
+                    sawBudgetPressureNotice = true
+                }
+            }
+        }
         lastRequestToolsEmpty = request.tools.isEmpty()
         lastRequestToolChoiceNoTools = match (request.toolChoice) {
             case ModelToolChoice.NoTools => true
@@ -4600,8 +4608,32 @@ func budgetPressureSignalsOnceOnFiniteBudgetOnlyContract(): Unit {
     expect(
         snapshot.status == RunState.Suspended &&
             countBudgetSignals(runs.eventLog, "budget.pressure") == 1 &&
-            countBudgetSignals(runs.eventLog, "budget.draining") == 0,
-        "budget pressure signals once on explicit finite budget and never triggers Drain"
+            countBudgetSignals(runs.eventLog, "budget.draining") == 0 &&
+            model.sawBudgetPressureNotice,
+        "budget pressure signals once on explicit finite budget, injects model guidance, and never triggers Drain"
+    )
+
+    // Usage-triggered pressure crossed after turn 1's reply (860 / 1000 total
+    // tokens >= 80%) must emit budget.pressure once AND still inject the
+    // model-facing [budget pressure] notice before turn 2 dispatches.
+    let tokenRuns = MemoryRuns()
+    let tokenCatalog = ToolCatalog()
+    let tokenModel = BudgetProbeModel(
+        usagePerCall: Some(ModelUsage(inputTokens: 850, outputTokens: 10))
+    )
+    let tokenResult = budgetRunCore(
+        tokenModel, tokenRuns, tokenCatalog,
+        "budget-token-pressure-run", "budget-token-pressure-session",
+        ResourceBudget(maxTotalTokens: Some(1000))
+    )
+    let (tokenSnapshot, _) = suspendedOutcomeOrThrow(tokenResult, "token pressure run suspends cleanly")
+    expect(
+        tokenSnapshot.status == RunState.Suspended &&
+            tokenModel.workRequests == 2 &&
+            countBudgetSignals(tokenRuns.eventLog, "budget.pressure") == 1 &&
+            countBudgetSignals(tokenRuns.eventLog, "budget.draining") == 0 &&
+            tokenModel.sawBudgetPressureNotice,
+        "usage-triggered budget pressure emits one frontend signal and still delivers the model-facing notice on the next turn"
     )
 }
 

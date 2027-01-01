@@ -26,7 +26,8 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
     private let eventLock = Mutex()
     private var settledTerminalState: ?RunState = None
     private var wallStartedAtMillisValue: Int64 = agentUtcMillis()
-    private var pressureAnnouncedValue: Bool = false
+    private var pressureEventEmittedValue: Bool = false
+    private var pressureNoticeCommittedValue: Bool = false
     private var requestCounter: Int64 = 0
     private var turnCounter: Int64 = 0
     private var batchCounter: Int64 = 0
@@ -766,11 +767,21 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
         Result.Ok(transition)
     }
 
-    func markPressureAnnounced(): Bool {
+    func markPressureEventEmitted(): Bool {
         lock.lock()
         try {
-            if (pressureAnnouncedValue) { false } else { pressureAnnouncedValue = true; true }
+            if (pressureEventEmittedValue) { false } else { pressureEventEmittedValue = true; true }
         } finally { lock.unlock() }
+    }
+
+    func isPressureNoticeCommitted(): Bool {
+        lock.lock()
+        try { pressureNoticeCommittedValue } finally { lock.unlock() }
+    }
+
+    func markPressureNoticeCommitted(): Unit {
+        lock.lock()
+        try { pressureNoticeCommittedValue = true } finally { lock.unlock() }
     }
 
     func finish(

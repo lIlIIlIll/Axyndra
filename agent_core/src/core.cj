@@ -2852,7 +2852,7 @@ public class AgentCore <: AgentRunner {
             requestId: Some(requestId)
         )
         if (let Some(signal) <- control.ledger.budgetPressure()) {
-            if (control.markPressureAnnounced()) {
+            if (control.markPressureEventEmitted()) {
                 let _ = emitTyped(
                     context, control, AgentEventPayload.BudgetSignal(signal), sink,
                     turnId: Some(turnId), requestId: Some(requestId)
@@ -3492,15 +3492,20 @@ public class AgentCore <: AgentRunner {
                             case Result.Err(error) => return Result.Err(error)
                         }
                     } else { false }
-                    if (!pressureAlreadyCommitted && control.markPressureAnnounced()) {
+                    if (pressureAlreadyCommitted) {
+                        control.markPressureNoticeCommitted()
+                    }
+                    if (!pressureAlreadyCommitted && control.markPressureEventEmitted()) {
                         let _ = emitTyped(
                             context,
                             control,
                             AgentEventPayload.BudgetSignal(signal),
                             sink
                         )
+                    }
+                    if (!pressureAlreadyCommitted && !control.isPressureNoticeCommitted()) {
                         match (announceBudgetPressure(currentRequest, context, control, sink)) {
-                            case Result.Ok(_) => ()
+                            case Result.Ok(_) => control.markPressureNoticeCommitted()
                             case Result.Err(error) => return fail(
                                 currentRequest, context, control, error, sink
                             )

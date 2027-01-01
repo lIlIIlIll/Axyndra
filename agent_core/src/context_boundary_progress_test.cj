@@ -226,4 +226,106 @@ class ContextBoundaryStateCarrierTests {
         @Expect(runtime.activeStateFor(runId, expectedEpoch: Some(2)) == Some(RunState.Running))
         control1.close()
     }
+
+    @TestCase
+    func partialInternalUsageReconcilesMonotonicallyOnLateTerminalSample(): Unit {
+        let threadId = ThreadId("partial-reconcile-thread")
+        let runId = RunId("partial-reconcile-run")
+        let turnId = SemanticTurnId("partial-reconcile-turn")
+        let runtime = AgentThreadRuntime(
+            ThreadCoordinator(threadId, "reconcile-ws", InMemoryThreadCommitSink()),
+            ContextProjector("reconcile-proj", ConservativeThreadTokenEstimator()),
+            { => 1000 }
+        )
+        let lane = ModelLane(
+            ModelLaneRole.Main, "test-model", "test-provider", "test-wire",
+            ModelLaneCapabilitiesSnapshot(), 8192, 1024, 128, "prompt-v1", "auto", "off",
+            ToolSetSnapshot("tools-v1", []), "policy-v1"
+        )
+        let budget = ResourceBudget(maxInputTokens: Some(500), maxOutputTokens: Some(200), maxCostMicros: Some(1000))
+        let control = CoreRunControl(runId, budget, runtime)
+        let started = runtime.startTurn(
+            turnId, runId, ItemId("user-reconcile-1"),
+            ThreadItemContent.UserMessage(textMessageParts("hello")),
+            lane, InvocationContextProjection(),
+            createdAtMillis: 1000, budget: budget, ledger: Some(control.ledger)
+        ).value().getOrThrow()
+        control.bindEpoch(started.epoch)
+
+        // Simulate timeout path charging partial internal usage under attempt key.
+        let key = "internal-" + runId.value + "-1"
+        let partial = ModelUsage(inputTokens: 100, outputTokens: 20, costMicros: Some(200))
+        let _ = control.ledger.recordObservedUsage(partial, requestKey: key, isInternal: true).value().getOrThrow()
+        @Expect(control.ledger.snapshot().inputTokens, 100)
+        @Expect(control.ledger.snapshot().outputTokens, 20)
+        @Expect(control.ledger.snapshot().knownCostMicros, 200)
+
+        // Strict recordObservedUsage still rejects differing usage under the same key.
+        let terminal = ModelUsage(inputTokens: 100, outputTokens: 80, costMicros: Some(500))
+        let conflict = control.ledger.recordObservedUsage(terminal, requestKey: key, isInternal: true)
+        @Expect(conflict.isError())
+        @Expect(conflict.error().getOrThrow().code, "budget.usage_conflict")
+
+        // Authoritative durable sample persisted through AgentThreadRuntime.recordModelUsage
+        // monotonically reconciles partial -> terminal (adding only the delta) in the live ledger.
+        let sample = RunModelUsageSample(
+            threadId, turnId, runId, 1, 1, ModelLaneRole.Reviewer, 0,
+            terminal, 1100, attemptId: key
+        )
+        @Expect(runtime.recordModelUsage(sample).isOk())
+        let reconciled = control.ledger.snapshot()
+        @Expect(reconciled.inputTokens, 100)
+        @Expect(reconciled.outputTokens, 80)
+        @Expect(reconciled.knownCostMicros, 500)
+
+        // Idempotent replay of the reconciled terminal sample is a no-op.
+        @Expect(runtime.recordModelUsage(sample).isOk())
+        @Expect(control.ledger.snapshot().outputTokens, 80)
+        @Expect(control.ledger.snapshot().knownCostMicros, 500)
+
+        // Non-monotonic downgrade under the same key is still rejected as conflict.
+        let regressed = ModelUsage(inputTokens: 90, outputTokens: 80, costMicros: Some(500))
+        let downgrade = control.ledger.reconcileObservedUsage(regressed, key, isInternal: true)
+        @Expect(downgrade.isError())
+        @Expect(downgrade.error().getOrThrow().code, "budget.usage_conflict")
+
+        // Suspended path: unpriced partial stream chunk charged before suspend,
+        // then priced terminal sample arrives while Suspended and clears
+        // unknown-cost status cleanly.
+        let key2 = "internal-" + runId.value + "-2"
+        let partial2 = ModelUsage(inputTokens: 50, outputTokens: 10, costMicros: None)
+        let _ = control.ledger.recordObservedUsage(partial2, requestKey: key2, isInternal: true).value().getOrThrow()
+        @Expect(control.ledger.snapshot().hasUnknownCost, true)
+        let _ = control.suspend(SuspensionReason.UserRequested("pause")).value().getOrThrow()
+        let terminal2 = ModelUsage(inputTokens: 50, outputTokens: 40, costMicros: Some(250))
+        @Expect(runtime.recordModelUsage(RunModelUsageSample(
+            threadId, turnId, runId, 1, 2, ModelLaneRole.Reviewer, 0,
+            terminal2, 1200, attemptId: key2
+        )).isOk())
+        let suspendedSnap = runtime.activeUsageSnapshot()
+        @Expect(suspendedSnap.inputTokens, 150)
+        @Expect(suspendedSnap.outputTokens, 120)
+        @Expect(suspendedSnap.knownCostMicros, 750)
+        @Expect(suspendedSnap.hasUnknownCost, false)
+        @Expect(suspendedSnap.costMicros, Some(750))
+        control.close()
+    }
+
+    @TestCase
+    func pressureEventAndModelNoticeMarkersAreIndependent(): Unit {
+        let runtime = AgentThreadRuntime(
+            ThreadCoordinator(ThreadId("pressure-marker-thread"), "pressure-ws", InMemoryThreadCommitSink()),
+            ContextProjector("pressure-proj", ConservativeThreadTokenEstimator()),
+            { => 1000 }
+        )
+        let control = CoreRunControl(RunId("pressure-marker-run"), ResourceBudget(maxTotalTokens: Some(1000)), runtime)
+        // Emitting the frontend BudgetSignal after a reply must not consume
+        // the model-facing notice marker.
+        @Expect(control.markPressureEventEmitted(), true)
+        @Expect(control.markPressureEventEmitted(), false)
+        @Expect(control.isPressureNoticeCommitted(), false)
+        control.markPressureNoticeCommitted()
+        @Expect(control.isPressureNoticeCommitted(), true)
+        control.close()
+    }
 }

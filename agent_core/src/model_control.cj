@@ -806,7 +806,9 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
         usage: ?ModelUsage,
         started: MonoTime,
         standalone: ?StandaloneInternalLedger,
-        budgetController: ?InternalModelBudgetController
+        budgetController: ?InternalModelBudgetController,
+        attemptKeyOverride!: ?String = None,
+        skipLedgerCharge!: Bool = false
     ): Result<Unit> {
         match (usage) {
             case Some(value) => match (standalone) {
@@ -816,7 +818,9 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
                     modelRequest,
                     value,
                     started,
-                    budgetController.getOrThrow()
+                    budgetController.getOrThrow(),
+                    attemptKeyOverride: attemptKeyOverride,
+                    skipLedgerCharge: skipLedgerCharge
                 )
             }
             case None => Result.Ok(())
@@ -849,9 +853,6 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
                 case Some(port) => port.hasRecordedUsage(modelRequest.requestId)
                 case None => false
             }
-            if (alreadyPersistedByPort) {
-                return
-            }
             let completedUsage = usageFromCompletedCall(Some(completed), parent)
             let terminalUsage = match (completedUsage) {
                 case Some(value) => Some(value)
@@ -862,11 +863,18 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
                     // Always record physical late consumption durably against the
                     // originating Run/epoch (even if Suspended, Terminal, or resumed
                     // to epoch + 1), while strictly fencing snapshot/event/control
-                    // mutations to the original non-settled epoch.
-                    match ((accountingParent, budgetController)) {
-                        case (Some(req), Some(controller)) =>
-                            controller.recordLateInternalModelUsage(req, originBinding, delta, lateAttemptKey)
-                        case _ => ()
+                    // mutations to the original non-settled epoch. When
+                    // CoreInternalAttemptPort already persisted the full terminal
+                    // sample, AgentThreadRuntime.recordModelUsage has already
+                    // durably stored it and monotonically reconciled the live
+                    // ResourceLedger; only sync the active RunRepository snapshot
+                    // delta without double-recording into run_model_usage or ledger.
+                    if (!alreadyPersistedByPort) {
+                        match ((accountingParent, budgetController)) {
+                            case (Some(req), Some(controller)) =>
+                                controller.recordLateInternalModelUsage(req, originBinding, delta, lateAttemptKey)
+                            case _ => ()
+                        }
                     }
                     let sameActiveEpoch = match ((accountingParent, budgetController, originBinding)) {
                         case (Some(req), Some(controller), Some(orig)) =>
@@ -891,7 +899,9 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
                             Some(delta),
                             started,
                             standalone,
-                            budgetController
+                            budgetController,
+                            attemptKeyOverride: Some(lateAttemptKey),
+                            skipLedgerCharge: alreadyPersistedByPort
                         )
                     }
                 case None => ()
@@ -948,18 +958,20 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
         modelRequest: ModelRequest,
         usage: ModelUsage,
         started: MonoTime,
-        budgetController: InternalModelBudgetController
+        budgetController: InternalModelBudgetController,
+        attemptKeyOverride!: ?String = None,
+        skipLedgerCharge!: Bool = false
     ): Result<Unit> {
         let inputExceeded = usage.inputTokens > request.budget.maxRequestInputTokens
         let outputExceeded = usage.outputTokens > request.budget.maxRequestOutputTokens
-        let attemptKey = [""]
+        let attemptKey = [match (attemptKeyOverride) { case Some(v) => v; case None => "" }]
         let durable = match (runs) {
             case Some(repository) => withBudgetLock({=>
                 let snapshot = match (repository.find(request.runId)) {
                     case Result.Ok(value) => value
                     case Result.Err(error) => return Result<Unit>.Err(error)
                 }
-                if (snapshot.modelRequests >= 1) {
+                if (attemptKey[0] == "" && snapshot.modelRequests >= 1) {
                     attemptKey[0] = "internal-" + request.runId.value + "-" + snapshot.modelRequests.toString()
                 }
                 let totalInput = saturatedModelUsageAdd(
@@ -1030,9 +1042,13 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
             case Result.Err(error) => return Result.Err(error)
             case Result.Ok(_) => ()
         }
-        let budgetResult = budgetController.accountInternalModelUsage(
-            request, usage, attemptKey[0]
-        )
+        let budgetResult = if (skipLedgerCharge) {
+            Result<Unit>.Ok(())
+        } else {
+            budgetController.accountInternalModelUsage(
+                request, usage, attemptKey[0]
+            )
+        }
         if (inputExceeded) { return internalBudgetError<Unit>("input_tokens") }
         if (outputExceeded) { return internalBudgetError<Unit>("output_tokens") }
         budgetResult
