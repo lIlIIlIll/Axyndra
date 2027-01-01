@@ -2,8 +2,8 @@ package agent_minimal
 
 import agent_domain.*
 import agent_plugin_registry.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 
 // Only this synchronous CLI frame sees copied text/DOM. Every allocation is

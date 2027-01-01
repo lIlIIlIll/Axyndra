@@ -2,8 +2,8 @@ package agent_host_runtime
 
 import agent_domain.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hostFreezeProcessObservation197(host: HostJavaScriptPluginHost, configuration: HostPrimitiveConfiguration111,
     context: ToolInvocationContext, intents: AgentValue, meter: ?HostPaidValueProjection151): Result<AgentValue> {

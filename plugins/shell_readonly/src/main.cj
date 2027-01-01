@@ -2,8 +2,8 @@ package shell_readonly_plugin
 
 import agent_domain.*
 import std.env.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 main(): Int64 {
     let arguments = getCommandLine()

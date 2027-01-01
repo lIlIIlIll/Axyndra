@@ -12,8 +12,8 @@ import std.convert.*
 import std.fs.*
 import std.sync.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 type ProductServiceArtifactWriter = agent_host_runtime.HostServiceArtifactWriter
 

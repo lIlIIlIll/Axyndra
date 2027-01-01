@@ -5,8 +5,8 @@ import agent_ports.*
 import agent_runtime.*
 import agent_store.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ApprovalContinuationFixture {
     let cut = ModelLaneCutFixture()
@@ -17,7 +17,8 @@ class ApprovalContinuationFixture {
     let laterPlan: NormalizedOperationPlan
     let plan: NormalizedOperationPlan
     let store: DurableOperationStore
-    let request: AgentValue
+    let request: RunRequestSnapshot
+    let approvalRequest: ApprovalRequest
     let decision: AgentValue
     init(rejected!: Bool = false) {
         plan = NormalizedOperationPlan(call.name, objectValue([ValueField("normalized", textValue("input"))]),
@@ -26,20 +27,25 @@ class ApprovalContinuationFixture {
         laterPlan = NormalizedOperationPlan(laterCall.name, laterCall.arguments, [Capability(CapabilityKind.WorkspaceRead)],
             OperationEffectClass.ReadOnly, OperationRetryDisposition.Never, "later-binding")
         store = DurableOperationStore(cut.database)
-        let approval = ApprovalRequest(operation, call.callId, call.name, Capability(CapabilityKind.WorkspaceRead),
+        approvalRequest = ApprovalRequest(operation, call.callId, call.name, Capability(CapabilityKind.WorkspaceRead),
             preview: plan.canonicalArguments, sessionId: cut.thread.value, argumentHash: "original-call-and-capabilities-hash")
-        let continuation = RunContinuation(cut.run, SessionId(cut.thread.value), "fixture", "refresh catalog", approval,
-            contextSnapshotPayload: contextSnapshotValue(InvocationContextProjection()))
-        request = objectValue([ValueField("kind", textValue("waiting_approval")), ValueField("run_id", textValue(cut.run.value)),
-            ValueField("session_id", textValue(cut.thread.value)), ValueField("prompt", textValue("preserved request")),
-            ValueField("skill_stack", contextSnapshotValue(InvocationContextProjection())),
-            ValueField("approval", objectValue([ValueField("operation_id", textValue(operation.value)),
-                ValueField("call_id", textValue(call.callId)), ValueField("tool_name", textValue(call.name)),
-                ValueField("session_id", textValue(cut.thread.value)), ValueField("preview", plan.canonicalArguments),
-                ValueField("argument_hash", textValue(approval.argumentHash))]))])
+        request = RunRequestSnapshot(
+            "fixture",
+            "preserved request",
+            contextSnapshotPayload: contextSnapshotValue(InvocationContextProjection())
+        )
+        let current = cut.continuation()
+        let continuation = sealRunContinuation(RunContinuation(
+            cut.run, current.laneId, cut.turn, current.stepOrdinal,
+            RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+                ApprovalId("approval-" + operation.value), approvalRequest
+            )),
+            current.compositionSnapshotId, current.modelLaneSnapshotId,
+            request: Some(request)
+        ))
         decision = objectValue([ValueField("version", integerValue(1)), ValueField("operation_id", textValue(operation.value)),
             ValueField("run_id", textValue(cut.run.value)), ValueField("session_id", textValue(cut.thread.value)),
-            ValueField("call_id", textValue(call.callId)), ValueField("argument_hash", textValue(approval.argumentHash)),
+            ValueField("call_id", textValue(call.callId)), ValueField("argument_hash", textValue(approvalRequest.argumentHash)),
             ValueField("decision", objectValue([ValueField("kind", textValue(if (rejected) { "reject" } else { "approve" }))]))])
         let source = commitCall(operation, call)
         store.prepareDirectOperation(source, plan).value().getOrThrow()
@@ -47,7 +53,9 @@ class ApprovalContinuationFixture {
         store.prepareDirectOperation(laterSource, laterPlan).value().getOrThrow()
         store.waitForApproval(operation, cut.run).value().getOrThrow()
         cut.runtime.pauseForApproval().value().getOrThrow()
-        cut.database.transaction { tx => writeRunContinuationSnapshotProjection(tx, continuation, request) }
+        cut.database.transaction { tx =>
+            let _ = persistContinuation(tx, cut.thread, None, continuation, 21)
+        }
         // Real Store approval API performs the waiting-state -> prepared/rejected
         // transition. The UI adapter's independent durable decision uses its
         // exact existing JSON codec shape; Core tests exercise its real writer.
@@ -69,20 +77,21 @@ class ApprovalContinuationFixture {
                 ItemProvenance("direct_tool", runId: Some(cut.run), operationId: Some(op)))))), "fixture owns the actual canonical Direct call")
         cut.runtime.attestDirectToolCall(id, op, cut.run, active.epoch).value().getOrThrow()
     }
-    func save(debt: WorkDebtSnapshot, batch!: ?ToolBatchContinuation = None, projection!: ?AgentValue = None): Unit {
+    func save(debt: WorkDebtSnapshot, batch!: ?ToolBatchContinuation = None, phaseOverride!: ?RunExecutionPhase = None): Unit {
         let current = cut.continuation()
-        let next = withRunRequestSnapshotProjection(sealDurableRunContinuation(DurableRunContinuationV1(current.runId,
-            current.laneId, current.turnId, current.stepOrdinal, current.phase, current.compositionSnapshotId,
-            current.modelLaneSnapshotId, pendingOperationId: current.pendingOperationId, pendingApprovalId: current.pendingApprovalId,
-            toolBatch: batch, workDebt: debt)), match (projection) { case Some(value) => value; case None => request })
-        SqliteSemanticStore(cut.database).transact(TransactionPreconditions(cut.thread, cut.runtime.threadSnapshot().thread.revision,
-            cut.run, cut.database.scalarInt("SELECT revision FROM run_continuations WHERE run_id='cut-run'")),
-            DurableWriteSet(continuation: Some(next))).value().getOrThrow()
-        // SemanticStore advances the Thread revision; reload the real runtime.
-        // All source admissions happened above, so recovery never mints Direct.
-        cut.reload()
+        let next = sealRunContinuation(RunContinuation(current.runId,
+            current.laneId, current.turnId, current.stepOrdinal,
+            phaseOverride.getOrDefault({ => current.phase }),
+            current.compositionSnapshotId, current.modelLaneSnapshotId,
+            request: Some(request), contextManifestId: current.contextManifestId,
+            toolBatch: batch, toolLoopState: current.toolLoopState, workDebt: debt,
+            recoveryPolicyVersion: current.recoveryPolicyVersion))
+        let rev = cut.database.scalarInt("SELECT revision FROM run_continuations WHERE run_id='cut-run'")
+        cut.database.transaction { tx =>
+            let _ = persistContinuation(tx, cut.thread, Some(rev), next, 24, enforceForegroundGuard: false)
+        }
     }
-    func resolve(mode: String): RuntimeOperationResolution {
+    func resolve(mode: String): Result<OperationResolutionOutcome> {
         let result: Result<ToolInvocationResult> = match (mode) {
             case "unknown" => Result.Err(AgentError(AgentErrorKind.RecoveryRequired, "fixture.unknown", "observed uncertain effect"))
             case "failed" => Result.Err(AgentError(AgentErrorKind.InvalidInput, "fixture.failed", "known failure"))
@@ -92,7 +101,7 @@ class ApprovalContinuationFixture {
         }
         cut.runtime.resolveOperation(ItemId("result-approval"), operation, CanonicalToolCallId(call.callId), plan,
             if (mode == "rejected") { OperationAttemptStage.Prepared } else { OperationAttemptStage.Executing },
-            result, "receipt-approval", 25).value().getOrThrow()
+            result, "receipt-approval", 25)
     }
     func extra(): Unit {
         let op = laterOperation; let value = laterCall; let other = laterPlan
@@ -101,7 +110,7 @@ class ApprovalContinuationFixture {
         let outcome = cut.runtime.resolveOperation(ItemId("result-later"), op, CanonicalToolCallId(value.callId), other,
             OperationAttemptStage.Executing, Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(value.callId, objectValue([])))),
             "receipt-later", 32).value().getOrThrow()
-        expect(outcome.semanticCommit.isSome() && isStoreCommitted(outcome.semanticCommit.getOrThrow()), "later unrelated operation still commits")
+        expect(isStoreResolutionCommitted(outcome), "later unrelated operation still commits")
     }
     func close(): Unit { cut.close() }
 }
@@ -114,7 +123,7 @@ func approvalContinuationSettlementContracts(): Unit {
             if (mode == "background") {
                 f.save(WorkDebtSnapshot(unclaimedInputs: [InboxEntryId("unclaimed")], activeAttempts: [ModelAttemptId("other-attempt")],
                     uncommittedDecisions: [ModelDecisionId("other-decision")], unsettledOperations: [f.operation, OperationId("other-operation")],
-                    pendingApprovals: [ApprovalId("legacy-approval-" + f.operation.value), ApprovalId("other-approval")],
+                    pendingApprovals: [ApprovalId("approval-" + f.operation.value), ApprovalId("other-approval")],
                     waitingExternal: [ExternalHandleId("other-external")], activeChildRuns: [RunId("child")],
                     ownedTasks: [OwnedTaskId("task")], deferredContexts: [DeferredContextId("deferred")]))
             }
@@ -126,9 +135,13 @@ func approvalContinuationSettlementContracts(): Unit {
             if (mode == "decision-missing") { f.cut.database.execute("DELETE FROM approval_decisions") }
             if (mode == "approval-digest") { f.cut.database.execute("UPDATE approvals SET operation_digest='other'") }
             if (mode == "request-preview") {
-                let changed = parseUnifiedJson(stringifyUnifiedJson(f.request))
-                changed.field("approval").getOrThrow().put("preview", objectValue([ValueField("changed", boolValue(true))]))
-                f.save(f.cut.continuation().workDebt, projection: Some(changed))
+                let changedApproval = ApprovalRequest(f.operation, f.call.callId, f.call.name,
+                    Capability(CapabilityKind.WorkspaceRead),
+                    preview: objectValue([ValueField("changed", boolValue(true))]),
+                    sessionId: f.cut.thread.value, argumentHash: f.approvalRequest.argumentHash)
+                f.save(f.cut.continuation().workDebt, phaseOverride: Some(RunExecutionPhase.WaitingApproval(
+                    ApprovalCheckpoint(ApprovalId("approval-" + f.operation.value), changedApproval)
+                )))
             }
             if (mode == "batch-cursor" || mode == "batch-missing") {
                 f.save(f.cut.continuation().workDebt, batch: Some(ToolBatchContinuation(ToolBatchId("actual-batch"),
@@ -140,7 +153,7 @@ func approvalContinuationSettlementContracts(): Unit {
             }
             if (mode == "rollback") { f.cut.database.execute("CREATE TRIGGER reject_approval_checkpoint BEFORE INSERT ON audit_events " +
                 "WHEN NEW.kind='approval_continuation_settled' BEGIN SELECT RAISE(ABORT,'approval checkpoint fault'); END") }
-            var before = f.cut.continuation(); let original = optionalRunRequestSnapshotFromDurableContinuation(before).getOrThrow()
+            var before = f.cut.continuation()
             let outcome = f.resolve(mode)
             if (mode == "missing-receipt") {
                 // A completed-looking operation alone cannot settle a delayed
@@ -155,10 +168,10 @@ func approvalContinuationSettlementContracts(): Unit {
             expect(f.cut.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='approval_continuation_settled'") ==
                 (if (settles) { 1 } else { 0 }), "only proved known approval completion settles its debt: " + mode)
             if (settles) {
-                expect(outcome.semanticCommit.isSome() && isStoreCommitted(outcome.semanticCommit.getOrThrow()) &&
-                    runExecutionPhaseName(after.phase) == "checkpoint" && after.pendingOperationId.isNone() && after.pendingApprovalId.isNone() &&
+                expect(outcome.isOk() && isStoreResolutionCommitted(outcome.value().getOrThrow()) &&
+                    runExecutionPhaseName(after.phase) == "checkpoint" && after.pendingOperationId().isNone() && after.pendingApprovalId().isNone() &&
                     after.modelLaneSnapshotId.value == before.modelLaneSnapshotId.value && after.compositionSnapshotId.value == before.compositionSnapshotId.value &&
-                    encodeStoredValue(optionalRunRequestSnapshotFromDurableContinuation(after).getOrThrow()) == encodeStoredValue(original),
+                    after.request.getOrThrow().prompt == before.request.getOrThrow().prompt && after.request.getOrThrow().model == before.request.getOrThrow().model,
                     "the same canonical result transaction preserves exact request and lane: " + mode)
                 if (mode == "background") {
                     let debt = after.workDebt
@@ -177,8 +190,8 @@ func approvalContinuationSettlementContracts(): Unit {
                     expect(f.cut.cut().isOk(), "proved approval completion permits the unchanged strict catalog cut")
                 }
             } else {
-                expect(after.digest == before.digest && after.pendingOperationId.getOrThrow().value == f.operation.value &&
-                    !after.workDebt.pendingApprovals.isEmpty(), "negative evidence never clears the actual approval continuation: " + mode)
+                expect(after.digest == before.digest && after.pendingOperationId().getOrThrow().value == f.operation.value &&
+                    after.pendingApprovalId().isSome(), "negative evidence never clears the actual approval continuation: " + mode)
                 expect(f.cut.cut().isError(), "the original strict safe-cut fence remains active: " + mode)
                 if (mode == "unknown") {
                     expect(f.cut.database.query("SELECT outcome FROM operation_receipts WHERE id='receipt-approval'")[0].required(0) == "unknown" &&
@@ -186,7 +199,7 @@ func approvalContinuationSettlementContracts(): Unit {
                         "Unknown physical effects remain durable and cannot be converted to settled known work")
                 }
                 if (mode == "rollback") {
-                    expect(outcome.semanticCommit.isSome() && !isStoreCommitted(outcome.semanticCommit.getOrThrow()) &&
+                    expect(outcome.isError() &&
                         f.cut.database.scalarInt("SELECT COUNT(*) FROM items WHERE id='result-approval'") == 0,
                         "late checkpoint write failure cannot half-commit a canonical result without its continuation")
                 }

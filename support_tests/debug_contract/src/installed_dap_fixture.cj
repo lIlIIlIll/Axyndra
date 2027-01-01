@@ -7,8 +7,8 @@ import std.fs.*
 import std.time.*
 import std.sync.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This fixture installs the real artifact and calls the public canonical
 // entry. Its input strings describe the user's request; they are not a Root,
@@ -19,11 +19,10 @@ class DebugInstalledContract {
     private let thread = SessionId("debug-contract")
     private var closed = false
 
-    init(root: String, adapter: String) {
-        let settings = root + "/settings"
+    init(root: String, settings: String, state: String, adapter: String) {
         Directory.create(settings + "/plugins", recursive: true)
         product = match (openProduct(config: ProductConfig(workspaceRoot: root,
-            settingsRoot: settings, stateRoot: root + "/state", fixture: true,
+            settingsRoot: settings, stateRoot: state, fixture: true,
             approvalMode: ApprovalMode.Yolo, asyncEnabled: false))) {
             case Result.Ok(value) => value
             case Result.Err(error) => throw IllegalStateException(error.describe())
@@ -84,7 +83,7 @@ class DebugInstalledContract {
             File.writeTo(settings + "/plugins/lifecycle.json", stringifyUnifiedJson(configuration).toArray())
             match (product.startPluginService(thread, namespace, "stdio", "session",
                 approvalDecision: ApprovalDecision.Approve,
-                budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))) {
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))) {
                 case Result.Ok(ToolInvocationResult.Completed(value)) =>
                     if (value.isError) { throw IllegalStateException("actual DAP service startup failed") }
                 case Result.Ok(_) => throw IllegalStateException("actual DAP service startup did not complete")
@@ -104,8 +103,8 @@ class DebugInstalledContract {
     func name(): String { "plugin." + namespace + ".service.stdio.debug" }
     func execute(context: ToolInvocationContext, call: ToolCall): Result<ToolInvocationResult> {
         product.vnext.executeCanonicalTool(context.sessionId, context.capabilities,
-            ToolCall(call.callId, name(), call.arguments), runId: Some(context.runId),
-            budget: ExecutionBudget(maxToolCalls: 32, maxConcurrentTools: 1))
+            ToolCall(call.callId, name(), call.arguments),
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(32), maxConcurrentTools: 1)))
     }
     func close(): Unit {
         if (closed) { return }

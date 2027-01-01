@@ -1,8 +1,8 @@
 package agent_store
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.collection.*
 import std.convert.*
@@ -35,6 +35,13 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
     public func loadThread(threadId: ThreadId): AgentThreadSnapshot {
         // Header, Turns, Items and active Run must describe one durable revision.
         database.readTransaction { transaction => loadThreadSnapshot(transaction, threadId) }
+    }
+
+    public func loadThreadInTransaction(
+        transaction: SqliteTransaction,
+        threadId: ThreadId
+    ): AgentThreadSnapshot {
+        loadThreadSnapshot(transaction, threadId)
     }
 
     private func loadThreadSnapshot(
@@ -133,7 +140,7 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
 
     public func commit(transition: ThreadTransition): Result<Unit> {
         try {
-            database.transaction { transaction => commitTransition(transaction, transition) }
+            database.transaction<Unit> { transaction: SqliteTransaction => commitTransition(transaction, transition) }
             Result.Ok(())
         } catch (error: Exception) {
             Result.Err(AgentError(
@@ -150,13 +157,13 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
 
     public func recordOperationReceipt(
         runId: RunId,
-        receipt: VNextOperationReceipt
+        receipt: OperationReceipt
     ): Result<Unit> {
         try {
-            database.transaction { transaction =>
+            database.transaction<Unit> { transaction: SqliteTransaction =>
                 let rows = transaction.query(
-                    "SELECT run_id,state FROM operations WHERE id=" +
-                        sqliteText(receipt.operationId.value)
+                    "SELECT run_id,state FROM operations WHERE id=?",
+                    [SqlParameter.Text(receipt.operationId.value)]
                 )
                 if (rows.size != 1 || rows[0].required(0) != runId.value ||
                     (rows[0].required(1) != "executing" &&
@@ -165,28 +172,19 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
                         "Operation is not the expected executing or rejected operation"
                     )
                 }
-                insertOperationReceipt(transaction, receipt)
+                insertOperationReceiptWithGuards(transaction, receipt)
                 let state = rows[0].required(1)
                 if (state == "executing") {
-                    let nextState = if (receipt.outcome == OperationOutcome.Unknown) {
-                        "recovery_required"
-                    } else {
-                        "failed"
+                    let nextState = match (receipt.outcome) {
+                        case OperationOutcome.Unknown => OperationState.RecoveryRequired
+                        case OperationOutcome.Cancelled => OperationState.Cancelled
+                        case OperationOutcome.TimedOut => OperationState.TimedOut
+                        case OperationOutcome.Rejected => OperationState.Rejected
+                        case _ => OperationState.Failed
                     }
-                    transaction.execute(
-                        "UPDATE operations SET state=" + sqliteText(nextState) +
-                            ",revision=revision+1 WHERE id=" + sqliteText(receipt.operationId.value) +
-                            " AND state='executing'"
-                    )
-                    requireStoreChanged(transaction, "Operation receipt lost its executing owner")
-                    mirrorOperationState(transaction, receipt.operationId, nextState)
+                    let _ = updateOperationState(transaction, receipt.operationId, OperationState.Executing, nextState)
                 } else {
-                    transaction.execute(
-                        "UPDATE operations SET revision=revision+1 WHERE id=" +
-                            sqliteText(receipt.operationId.value) + " AND state='rejected'"
-                    )
-                    requireStoreChanged(transaction, "Rejected Operation receipt lost its owner")
-                    mirrorOperationState(transaction, receipt.operationId, "rejected")
+                    let _ = updateOperationState(transaction, receipt.operationId, OperationState.Rejected, OperationState.Rejected)
                 }
             }
             Result.Ok(())
@@ -219,18 +217,20 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
             ))
         }
         try {
-            database.transaction { transaction =>
+            database.transaction<Unit> { transaction: SqliteTransaction =>
                 let rows = transaction.query(
-                    "SELECT state FROM runs WHERE id=" + sqliteText(runId.value) +
-                        " AND thread_id=" + sqliteText(threadId.value) +
-                        " AND turn_id=" + sqliteText(turnId.value) +
-                        " AND epoch=" + epoch.toString()
+                    "SELECT state FROM runs WHERE id=? AND thread_id=? AND turn_id=? AND epoch=?",
+                    [SqlParameter.Text(runId.value), SqlParameter.Text(threadId.value),
+                     SqlParameter.Text(turnId.value), SqlParameter.Int64Value(epoch)]
                 )
                 if (rows.size != 1) {
                     throw IllegalStateException("durable Run ownership does not match transition")
                 }
                 let from = runStateName(transition.from)
                 let to = runStateName(transition.to)
+                if (!legalRunTransition(transition.from, transition.to)) {
+                    throw IllegalStateException("illegal Run lifecycle transition: " + from + " -> " + to)
+                }
                 let current = rows[0].required(0)
                 if (from == "waiting_approval" && to == "running" &&
                     !transaction.query("SELECT id FROM model_attempts WHERE run_id=? AND lifecycle IN ('created','streaming') " +
@@ -239,34 +239,24 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
                     throw IllegalStateException("approval cannot resume while its internal model Attempt is unsettled")
                 }
                 if (current == from) {
-                    transaction.execute(
-                        "UPDATE runs SET state=" + sqliteText(to) + " WHERE id=" +
-                            sqliteText(runId.value) + " AND state=" + sqliteText(from)
+                    let binding = RunBinding(threadId, turnId, runId, epoch)
+                    persistRunTransition(transaction, binding, transition, observedAtMillis)
+                } else if (current == to) {
+                    let existingJournal = transaction.query(
+                        "SELECT kind,payload FROM run_journal WHERE run_id=? AND sequence=?",
+                        [SqlParameter.Text(runId.value), SqlParameter.Int64Value(transition.sequence)]
                     )
-                    requireStoreChanged(transaction, "Run transition lost its owner")
-                } else if (current != to) {
+                    let expectedPayload = encodeStoredValue(objectValue([
+                        ValueField("from", textValue(from)),
+                        ValueField("to", textValue(to)),
+                        ValueField("reason", textValue(transition.reason))
+                    ]))
+                    if (existingJournal.size != 1 || existingJournal[0].required(0) != "state_transition" ||
+                        existingJournal[0].required(1) != expectedPayload) {
+                        throw IllegalStateException("durable Run is already in state " + to + " without matching transition evidence")
+                    }
+                } else {
                     throw IllegalStateException("durable Run state does not match transition")
-                }
-                let existing = transaction.query(
-                    "SELECT kind,payload FROM run_journal WHERE run_id=" +
-                        sqliteText(runId.value) + " AND sequence=" + transition.sequence.toString()
-                )
-                let payload = encodeStoredValue(objectValue([
-                    ValueField("from", textValue(from)),
-                    ValueField("to", textValue(to)),
-                    ValueField("reason", textValue(transition.reason))
-                ]))
-                if (existing.isEmpty()) {
-                    transaction.execute(
-                        "INSERT INTO run_journal " +
-                            "(run_id,sequence,kind,payload,created_at_millis) VALUES (" +
-                            sqliteText(runId.value) + "," + transition.sequence.toString() +
-                            ",'state_transition'," + sqliteText(payload) + "," +
-                            observedAtMillis.toString() + ")"
-                    )
-                } else if (existing.size != 1 || existing[0].required(0) != "state_transition" ||
-                    existing[0].required(1) != payload) {
-                    throw IllegalStateException("Run transition sequence already has different evidence")
                 }
             }
             Result.Ok(())
@@ -282,98 +272,25 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
 
     public func recordModelUsage(sample: RunModelUsageSample): Result<Unit> {
         try {
-            database.transaction { transaction =>
-                requireStoreRow(
-                    transaction,
-                    "SELECT thread_id,turn_id,epoch FROM runs WHERE id=" +
-                        sqliteText(sample.runId.value),
-                    [
-                        sample.threadId.value, sample.turnId.value, sample.epoch.toString()
-                    ],
-                    "model usage does not belong to the durable Run"
+            database.transaction<Unit> { transaction: SqliteTransaction =>
+                let rows = transaction.query(
+                    "SELECT thread_id,turn_id,epoch FROM runs WHERE id=?",
+                    [SqlParameter.Text(sample.runId.value)]
                 )
-                let cost = match (sample.actual.costMicros) {
-                    case Some(value) => value.toString()
-                    case None => "NULL"
+                if (rows.size != 1) {
+                    throw IllegalStateException("model usage does not belong to the durable Run")
                 }
-                let existing = transaction.query(
-                    "SELECT role,estimated_input_tokens,actual_input_tokens,output_tokens," +
-                        "reasoning_tokens,cache_read_tokens,cache_write_tokens," +
-                        "COALESCE(cost_micros,-1),created_at_millis FROM run_model_usage WHERE run_id=" +
-                        sqliteText(sample.runId.value) + " AND request_sequence=" +
-                        sample.requestSequence.toString()
-                )
-                let expected = [
-                    modelLaneRoleName(sample.role), sample.estimatedInputTokens.toString(),
-                    sample.actual.inputTokens.toString(), sample.actual.outputTokens.toString(),
-                    sample.actual.reasoningTokens.toString(),
-                    sample.actual.cacheReadTokens.toString(),
-                    sample.actual.cacheWriteTokens.toString(),
-                    match (sample.actual.costMicros) {
-                        case Some(value) => value.toString()
-                        case None => "-1"
-                    },
-                    sample.observedAtMillis.toString()
-                ]
-                if (existing.isEmpty()) {
-                    transaction.execute(
-                        "INSERT INTO run_model_usage " +
-                            "(run_id,request_sequence,role,estimated_input_tokens," +
-                            "actual_input_tokens,output_tokens,reasoning_tokens,cache_read_tokens," +
-                            "cache_write_tokens,cost_micros,created_at_millis) VALUES (" +
-                            sqliteText(sample.runId.value) + "," +
-                            sample.requestSequence.toString() + "," +
-                            sqliteText(modelLaneRoleName(sample.role)) + "," +
-                            sample.estimatedInputTokens.toString() + "," +
-                            sample.actual.inputTokens.toString() + "," +
-                            sample.actual.outputTokens.toString() + "," +
-                            sample.actual.reasoningTokens.toString() + "," +
-                            sample.actual.cacheReadTokens.toString() + "," +
-                            sample.actual.cacheWriteTokens.toString() + "," + cost + "," +
-                            sample.observedAtMillis.toString() + ")"
-                    )
-                } else {
-                    if (existing.size != 1 || existing[0].size != expected.size) {
-                        throw IllegalStateException("model usage sample identity is ambiguous")
-                    }
-                    for (index in 0..expected.size where
-                        existing[0].required(index) != expected[index]) {
-                        throw IllegalStateException("model usage sequence already has different evidence")
-                    }
+                let storedThread = rows[0].required(0)
+                let storedTurn = rows[0].required(1)
+                let storedEpoch = Int64.parse(rows[0].required(2))
+                // Historical epochs (1..=storedEpoch) may deliver late physical
+                // consumption after suspend/resume bumped runs.epoch; future
+                // forged epochs or mismatched thread/turn are rejected.
+                if (storedThread != sample.threadId.value || storedTurn != sample.turnId.value ||
+                    sample.epoch < 1 || sample.epoch > storedEpoch) {
+                    throw IllegalStateException("model usage does not belong to the durable Run")
                 }
-                let aggregate = transaction.query(
-                    "SELECT COALESCE(SUM(actual_input_tokens),0)," +
-                        "COALESCE(SUM(output_tokens),0),COALESCE(SUM(reasoning_tokens),0)," +
-                        "COALESCE(SUM(cache_read_tokens),0),COALESCE(SUM(cache_write_tokens),0)," +
-                        "CASE WHEN COUNT(cost_micros)=COUNT(*) THEN SUM(cost_micros) ELSE NULL END " +
-                        "FROM run_model_usage WHERE run_id=" + sqliteText(sample.runId.value)
-                )[0]
-                let usage = objectValue([
-                    ValueField("input_tokens", integerValue(parseStoreInt(
-                        aggregate.required(0), "aggregate input tokens"
-                    ))),
-                    ValueField("output_tokens", integerValue(parseStoreInt(
-                        aggregate.required(1), "aggregate output tokens"
-                    ))),
-                    ValueField("reasoning_tokens", integerValue(parseStoreInt(
-                        aggregate.required(2), "aggregate reasoning tokens"
-                    ))),
-                    ValueField("cache_read_tokens", integerValue(parseStoreInt(
-                        aggregate.required(3), "aggregate cache read tokens"
-                    ))),
-                    ValueField("cache_write_tokens", integerValue(parseStoreInt(
-                        aggregate.required(4), "aggregate cache write tokens"
-                    ))),
-                    ValueField("cost_micros", match (aggregate[5]) {
-                        case Some(value) => integerValue(parseStoreInt(value, "aggregate cost"))
-                        case None => nullValue()
-                    })
-                ])
-                transaction.execute(
-                    "UPDATE runs SET usage=" + sqliteText(encodeStoredValue(usage)) +
-                        " WHERE id=" + sqliteText(sample.runId.value)
-                )
-                requireStoreChanged(transaction, "model usage lost its Run owner")
+                let _ = recordModelUsageSampleInTransaction(transaction, sample)
             }
             Result.Ok(())
         } catch (error: Exception) {
@@ -396,6 +313,19 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
             case ThreadTransitionKind.ExternalInputCommitted =>
                 commitExternalInput(transaction, transition)
             case ThreadTransitionKind.ItemCommitted =>
+                if (let Some(activeRunId) <- transition.before.activeRunId) {
+                    let runRows = transaction.query(
+                        "SELECT state FROM runs WHERE id=? AND thread_id=? AND epoch=?",
+                        [
+                            SqlParameter.Text(activeRunId.value),
+                            SqlParameter.Text(transition.before.thread.id.value),
+                            SqlParameter.Int64Value(transition.before.activeEpoch)
+                        ]
+                    )
+                    if (runRows.size == 1 && runRows[0].required(0) == "suspended") {
+                        throw IllegalStateException("suspended Run cannot commit new semantic Items before resumption")
+                    }
+                }
                 for (item in transition.committedItems) {
                     insertThreadItem(transaction, item)
                 }
@@ -412,7 +342,112 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
                 commitSettlement(transaction, transition, "failed", "recovery_required")
             case ThreadTransitionKind.RunCancelled =>
                 commitSettlement(transaction, transition, "cancelled", "cancelled")
+            case ThreadTransitionKind.RunSuspended =>
+                commitRunSuspension(transaction, transition)
+            case ThreadTransitionKind.RunResumed =>
+                commitRunResumption(transaction, transition)
         }
+    }
+
+    private func commitRunSuspension(
+        transaction: SqliteTransaction,
+        transition: ThreadTransition
+    ): Unit {
+        let binding = RunBinding(
+            transition.before.thread.id,
+            transition.before.thread.activeTurnId.getOrThrow(),
+            transition.before.activeRunId.getOrThrow(),
+            transition.before.activeEpoch
+        )
+        let runTr = transition.runTransition.getOrThrow()
+        let observedAt = transition.runTransitionObservedAtMillis
+        // Reject suspending while a model attempt is already dispatch-claimed in flight.
+        if (!transaction.query(
+            "SELECT id FROM model_attempts WHERE run_id=? AND lifecycle IN ('created','streaming') AND dispatch_state='dispatch_claimed'",
+            [SqlParameter.Text(binding.runId.value)]
+        ).isEmpty()) {
+            throw IllegalStateException("cannot suspend Run while a dispatch-claimed model Attempt is unsettled")
+        }
+        // Abandon any un-dispatched (prepared) model_attempts atomically so suspending
+        // before provider dispatch never strands a created attempt that blocks later completion.
+        transaction.execute(
+            "UPDATE model_attempts SET lifecycle='abandoned',failure_kind='suspended_before_dispatch'," +
+                "completed_at_millis=?,last_activity_at_millis=? " +
+                "WHERE run_id=? AND lifecycle='created' AND dispatch_state='prepared'",
+            [
+                SqlParameter.Int64Value(observedAt),
+                SqlParameter.Int64Value(observedAt),
+                SqlParameter.Text(binding.runId.value)
+            ]
+        )
+        persistRunTransition(transaction, binding, runTr, observedAt, finalUsage: transition.finalUsage)
+        if (let Some(reason) <- transition.suspensionReason) {
+            if (let Some(current) <- loadRunContinuation(transaction, binding.runId)) {
+                let suspended = sealRunContinuation(RunContinuation(
+                    current.runId, current.laneId, current.turnId, current.stepOrdinal,
+                    RunExecutionPhase.Suspended(reason),
+                    current.compositionSnapshotId, current.modelLaneSnapshotId,
+                    request: current.request,
+                    contextManifestId: current.contextManifestId,
+                    toolBatch: current.toolBatch,
+                    toolLoopState: current.toolLoopState,
+                    workDebt: current.workDebt,
+                    recoveryPolicyVersion: current.recoveryPolicyVersion
+                ))
+                let _ = persistContinuation(transaction, binding.threadId, None, suspended, observedAt)
+            }
+        }
+        updateThreadRecord(transaction, transition.before, transition.after)
+    }
+
+    private func commitRunResumption(
+        transaction: SqliteTransaction,
+        transition: ThreadTransition
+    ): Unit {
+        let turnId = transition.before.thread.activeTurnId.getOrThrow()
+        let runId = transition.before.activeRunId.getOrThrow()
+        let runTr = transition.runTransition.getOrThrow()
+        if (runTr.from != RunState.Suspended || runTr.to != RunState.Running) {
+            throw IllegalStateException("Run resumption requires Suspended -> Running transition")
+        }
+        let observedAt = transition.runTransitionObservedAtMillis
+        // Resumption advances the fencing epoch on the same Run and optionally
+        // persists the expanded effective budget atomically with Suspended -> Running.
+        transaction.execute(
+            "UPDATE runs SET epoch=?,state='running',budget=CASE WHEN ?<>'' THEN ? ELSE budget END " +
+                "WHERE id=? AND thread_id=? AND turn_id=? AND epoch=? AND state='suspended'",
+            [
+                SqlParameter.Int64Value(transition.after.activeEpoch),
+                SqlParameter.Text(if (transition.runBudgetSnapshot.unifiedKind == ValueKind.Object &&
+                    !transition.runBudgetSnapshot.fields.isEmpty()) { "1" } else { "" }),
+                SqlParameter.Text(encodeStoredValue(transition.runBudgetSnapshot)),
+                SqlParameter.Text(runId.value),
+                SqlParameter.Text(transition.before.thread.id.value),
+                SqlParameter.Text(turnId.value),
+                SqlParameter.Int64Value(transition.before.activeEpoch)
+            ]
+        )
+        requireStoreChanged(transaction, "Run resume CAS failed")
+        insertRunJournalEntry(transaction, runId, runTr, observedAt)
+        if (let Some(current) <- loadRunContinuation(transaction, runId)) {
+            match (current.phase) {
+                case RunExecutionPhase.Suspended(_) =>
+                    let resumed = sealRunContinuation(RunContinuation(
+                        current.runId, current.laneId, current.turnId, current.stepOrdinal,
+                        RunExecutionPhase.Checkpoint(CheckpointPhaseData()),
+                        current.compositionSnapshotId, current.modelLaneSnapshotId,
+                        request: current.request,
+                        contextManifestId: current.contextManifestId,
+                        toolBatch: current.toolBatch,
+                        toolLoopState: current.toolLoopState,
+                        workDebt: current.workDebt,
+                        recoveryPolicyVersion: current.recoveryPolicyVersion
+                    ))
+                    let _ = persistContinuation(transaction, transition.before.thread.id, None, resumed, observedAt)
+                case _ => ()
+            }
+        }
+        updateThreadRecord(transaction, transition.before, transition.after)
     }
 
     private func commitExternalInput(
@@ -462,17 +497,33 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
                 sqliteText(runId.value) + ")"
         )
         insertThreadItem(transaction, item)
-        let empty = encodeStoredValue(objectValue([]))
+        let initialRunTransition = transition.runTransition.getOrThrow()
+        if (initialRunTransition.from != RunState.Created ||
+            !legalRunTransition(initialRunTransition.from, initialRunTransition.to)) {
+            throw IllegalStateException("Turn start requires a legal initial RunTransition from Created")
+        }
+        let initialState = runStateName(initialRunTransition.to)
+        let initialUsage = encodeStoredValue(encodeExecutionUsageValue(ExecutionUsage()))
         transaction.execute(
             "INSERT INTO runs (id,thread_id,turn_id,epoch,state,lane_snapshot,skill_snapshot,budget,usage," +
-                "started_at_millis,finished_at_millis,cancellation_reason) VALUES (" +
-                sqliteText(runId.value) + "," + sqliteText(turn.threadId.value) + "," +
-                sqliteText(turn.id.value) + "," + transition.after.activeEpoch.toString() +
-                ",'running'," + sqliteText(encodeStoredValue(transition.runLaneSnapshot)) + "," +
-                sqliteText(encodeStoredValue(transition.runContextSnapshot)) + "," +
-                sqliteText(encodeStoredValue(transition.runBudgetSnapshot)) + "," +
-                sqliteText(empty) + "," + item.createdAtMillis.toString() + ",NULL,NULL)"
+                "started_at_millis,finished_at_millis,cancellation_reason) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,NULL)",
+            [
+                SqlParameter.Text(runId.value), SqlParameter.Text(turn.threadId.value),
+                SqlParameter.Text(turn.id.value), SqlParameter.Int64Value(transition.after.activeEpoch),
+                SqlParameter.Text(initialState),
+                SqlParameter.Text(encodeStoredValue(transition.runLaneSnapshot)),
+                SqlParameter.Text(encodeStoredValue(transition.runContextSnapshot)),
+                SqlParameter.Text(encodeStoredValue(transition.runBudgetSnapshot)),
+                SqlParameter.Text(initialUsage),
+                SqlParameter.Int64Value(item.createdAtMillis)
+            ]
         )
+        let observedAt = if (transition.runTransitionObservedAtMillis > 0) {
+            transition.runTransitionObservedAtMillis
+        } else {
+            item.createdAtMillis
+        }
+        insertRunJournalEntry(transaction, runId, initialRunTransition, observedAt)
         commitVnextRunAdmission(transaction, transition, turn, item, runId)
         updateThreadRecord(transaction, transition.before, transition.after)
         // Run/Turn/Item/composition/claim/revision writes are still inside the
@@ -570,42 +621,23 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
                 "Operation state cannot commit the observed execution outcome"
             )
         }
-        insertOperationReceipt(transaction, receipt)
-        transaction.execute(
-            "UPDATE operations SET state=" + sqliteText(
-                if (receipt.outcome == OperationOutcome.Unknown) {
-                    "recovery_required"
-                } else {
-                    "committed"
-                }
-            ) + ",revision=revision+1 WHERE id=" +
-                sqliteText(receipt.operationId.value) + " AND state=" +
-                sqliteText(observedState)
-        )
-        requireStoreChanged(transaction, "Operation commit lost its owner")
-        mirrorOperationState(
-            transaction,
-            receipt.operationId,
-            if (receipt.outcome == OperationOutcome.Unknown) {
-                "recovery_required"
-            } else {
-                "committed"
-            }
+        insertOperationReceiptWithGuards(transaction, receipt)
+        let targetOpState = if (receipt.outcome == OperationOutcome.Unknown) {
+            OperationState.RecoveryRequired
+        } else {
+            OperationState.Committed
+        }
+        let _ = updateOperationState(
+            transaction, receipt.operationId, operationStateFromName(observedState), targetOpState
         )
         insertThreadItem(transaction, item)
         settleCanonicalApprovalContinuation(transaction, transition, item, receipt, observedState, appended: appended)
-        transaction.execute(
-            "UPDATE runs SET state=" + sqliteText(transition.nextRunState) +
-                " WHERE id=" + sqliteText(runId.value) + " AND thread_id=" +
-                sqliteText(item.threadId.value) + " AND turn_id=" + sqliteText(item.turnId.value)
-        )
-        requireStoreChanged(transaction, "Run transition lost its owner")
         updateThreadRecord(transaction, transition.before, transition.after)
     }
 
-    private func insertOperationReceipt(
+    private func insertOperationReceiptWithGuards(
         transaction: SqliteTransaction,
-        receipt: VNextOperationReceipt
+        receipt: OperationReceipt
     ): Unit {
         if (receipt.outcome == OperationOutcome.Failed && receipt.detail.unifiedKind == ValueKind.Object &&
             httpIntentText(receipt.detail, "error") == "hub.process_broker_persist_required") {
@@ -646,15 +678,7 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
                  SqlParameter.Text(encodeStoredValue(objectValue([ValueField("stage", textValue("before_spawn"))])))],
                 "reverse quota failure is not the actual final child")
         }
-        transaction.execute(
-            "INSERT INTO operation_receipts " +
-                "(id,operation_id,outcome,detail,verification,created_at_millis) VALUES (" +
-                sqliteText(receipt.receiptId) + "," + sqliteText(receipt.operationId.value) + "," +
-                sqliteText(operationOutcomeName(receipt.outcome)) + "," +
-                sqliteText(encodeStoredValue(receipt.detail)) + "," +
-                sqliteText(encodeStoredValue(receipt.verification)) + "," +
-                receipt.observedAtMillis.toString() + ")"
-        )
+        insertOperationReceipt(transaction, receipt)
     }
 
     private func commitSettlement(
@@ -665,45 +689,138 @@ public class SqliteThreadCommitSink <: ThreadCommitSink & ReturningModelLaneComm
     ): Unit {
         let turnId = transition.before.thread.activeTurnId.getOrThrow()
         let runId = transition.before.activeRunId.getOrThrow()
+        let terminalRunTransition = transition.runTransition.getOrThrow()
+        if (!legalRunTransition(terminalRunTransition.from, terminalRunTransition.to) ||
+            runStateName(terminalRunTransition.to) != runState) {
+            throw IllegalStateException("Run settlement requires a legal terminal RunTransition")
+        }
         if (runState == "completed") {
+            let unknownOps = transaction.query(
+                "SELECT o.id FROM operations o LEFT JOIN operation_receipts r ON r.operation_id=o.id " +
+                    "WHERE o.run_id=? AND (o.state='recovery_required' OR r.outcome='unknown') LIMIT 1",
+                [SqlParameter.Text(runId.value)]
+            )
+            if (!unknownOps.isEmpty()) {
+                throw IllegalStateException(
+                    "Run with recovery_required Operation or unknown Receipt cannot settle as completed"
+                )
+            }
             requireCompletedRunHasNoWorkDebt(transaction, runId, knownParentAllocation)
             sealApprovedPlanCompletion(transaction, runId, knownParentAllocation)
         }
         transaction.execute(
-            "UPDATE turns SET state=" + sqliteText(turnState) + ",active_run_id=NULL WHERE id=" +
-                sqliteText(turnId.value) + " AND thread_id=" +
-                sqliteText(transition.before.thread.id.value) + " AND active_run_id=" +
-                sqliteText(runId.value)
+            "UPDATE turns SET state=?,active_run_id=NULL WHERE id=? AND thread_id=? AND active_run_id=?",
+            [SqlParameter.Text(turnState), SqlParameter.Text(turnId.value),
+             SqlParameter.Text(transition.before.thread.id.value), SqlParameter.Text(runId.value)]
         )
         requireStoreChanged(transaction, "Turn settlement lost its owner")
-        transaction.execute(
-            "UPDATE runs SET state=" + sqliteText(runState) +
-                ",finished_at_millis=COALESCE(finished_at_millis," +
-                match (transition.finishedAtMillis) {
-                    case Some(value) => value.toString()
-                    case None => "started_at_millis"
-                } + "),cancellation_reason=" + match (transition.cancellationReason) {
-                    case Some(value) => sqliteText(value)
-                    case None => "cancellation_reason"
-                } + " WHERE id=" +
-                sqliteText(runId.value) + " AND thread_id=" +
-                sqliteText(transition.before.thread.id.value) + " AND turn_id=" +
-                sqliteText(turnId.value)
+        let observedAt = if (transition.runTransitionObservedAtMillis > 0) {
+            transition.runTransitionObservedAtMillis
+        } else {
+            transition.finishedAtMillis.getOrDefault({ => 0 })
+        }
+        let finishedAt = match (transition.finishedAtMillis) {
+            case Some(value) => value
+            case None => observedAt
+        }
+        let binding = RunBinding(
+            transition.before.thread.id,
+            turnId,
+            runId,
+            transition.before.activeEpoch
         )
-        requireStoreChanged(transaction, "Run settlement lost its owner")
+        if (terminalRunTransition.sequence == 0 && transition.kind == ThreadTransitionKind.RunCancelled) {
+            let stateRows = transaction.query(
+                "SELECT state FROM runs WHERE id=? AND thread_id=? AND turn_id=? AND epoch=?",
+                [
+                    SqlParameter.Text(runId.value),
+                    SqlParameter.Text(transition.before.thread.id.value),
+                    SqlParameter.Text(turnId.value),
+                    SqlParameter.Int64Value(transition.before.activeEpoch)
+                ]
+            )
+            if (stateRows.size != 1) {
+                throw IllegalStateException("Run cancellation lost its durable Run binding")
+            }
+            let currentState = runStateFromName(stateRows[0].required(0))
+            let nextSeq = Int64.parse(transaction.query(
+                "SELECT COALESCE(MAX(sequence),0)+1 FROM run_journal WHERE run_id=?",
+                [SqlParameter.Text(runId.value)]
+            )[0].required(0))
+            if (currentState == RunState.Cancelling || currentState == RunState.Suspended) {
+                persistRunTransition(
+                    transaction,
+                    binding,
+                    RunTransition(nextSeq, currentState, RunState.Cancelled, terminalRunTransition.reason),
+                    observedAt,
+                    cancellationReason: transition.cancellationReason,
+                    finishedAtMillis: Some(finishedAt),
+                    finalUsage: transition.finalUsage
+                )
+            } else {
+                persistRunTransition(
+                    transaction,
+                    binding,
+                    RunTransition(nextSeq, currentState, RunState.Cancelling, terminalRunTransition.reason),
+                    observedAt
+                )
+                persistRunTransition(
+                    transaction,
+                    binding,
+                    RunTransition(nextSeq + 1, RunState.Cancelling, RunState.Cancelled, terminalRunTransition.reason),
+                    observedAt,
+                    cancellationReason: transition.cancellationReason,
+                    finishedAtMillis: Some(finishedAt),
+                    finalUsage: transition.finalUsage
+                )
+            }
+        } else {
+            let journalTransition = if (terminalRunTransition.sequence > 0) {
+                terminalRunTransition
+            } else {
+                let nextSeq = Int64.parse(transaction.query(
+                    "SELECT COALESCE(MAX(sequence),0)+1 FROM run_journal WHERE run_id=?",
+                    [SqlParameter.Text(runId.value)]
+                )[0].required(0))
+                RunTransition(nextSeq, terminalRunTransition.from, terminalRunTransition.to, terminalRunTransition.reason)
+            }
+            persistRunTransition(
+                transaction,
+                binding,
+                journalTransition,
+                observedAt,
+                cancellationReason: transition.cancellationReason,
+                finishedAtMillis: Some(finishedAt),
+                finalUsage: transition.finalUsage
+            )
+        }
+        // Tombstone and remove any live continuation pointer on terminal settlement
+        // so completed/failed/cancelled/recovery_required Runs never retain an
+        // executable continuation in run_continuations across restarts.
+        if (!transaction.query(
+            "SELECT 1 FROM run_continuations WHERE run_id=?",
+            [SqlParameter.Text(runId.value)]
+        ).isEmpty()) {
+            let _ = removeContinuation(
+                transaction,
+                transition.before.thread.id,
+                runId,
+                None,
+                observedAt
+            )
+        }
         transaction.execute(
-            "UPDATE step_records SET status=" + sqliteText(stepStatusForRun(runState)) +
-                ",settled_at_millis=COALESCE(settled_at_millis," +
+            "UPDATE step_records SET status=?,settled_at_millis=COALESCE(settled_at_millis," +
                 match (transition.finishedAtMillis) {
                     case Some(value) => value.toString()
                     case None => "opened_at_millis"
-                } + "),revision=revision+1 WHERE run_id=" + sqliteText(runId.value) +
-                " AND status='open'"
+                } + "),revision=revision+1 WHERE run_id=? AND status='open'",
+            [SqlParameter.Text(stepStatusForRun(runState)), SqlParameter.Text(runId.value)]
         )
         transaction.execute(
             "UPDATE lane_inbox_entries SET status='applied',revision=revision+1 " +
-                "WHERE claimed_step_id IN (SELECT id FROM step_records WHERE run_id=" +
-                sqliteText(runId.value) + ") AND status='claimed'"
+                "WHERE claimed_step_id IN (SELECT id FROM step_records WHERE run_id=?) AND status='claimed'",
+            [SqlParameter.Text(runId.value)]
         )
         updateThreadRecord(transaction, transition.before, transition.after)
     }
@@ -986,19 +1103,22 @@ func commitVnextRunAdmission(
         [SqlParameter.Text(runId.value), SqlParameter.Text(composition.id.value)]
     )
 
-    let accepted = sealDurableRunContinuation(DurableRunContinuationV1(
+    let initiatorKind = if (isHostServiceInitiator(item)) { "host_service" }
+        else if (isExternalInitiator(item)) { "external" }
+        else if (isInternalModelMaintenanceInitiator(item)) { "model_maintenance" }
+        else if (isContinuationInitiatorDescription(item)) { "continuation" }
+        else if (isManagedJobInitiator(item)) { "managed_job" }
+        else { "user" }
+    let accepted = sealRunContinuation(RunContinuation(
         runId,
         laneId,
         turn.id,
         0,
-        RunExecutionPhase.Accepted(DurablePhaseState(objectValue([
-            ValueField("inbox_entry_id", textValue(entryId.value)),
-            ValueField("accepted_item_id", textValue(item.id.value))
-        ]))),
+        RunExecutionPhase.Accepted(AcceptedPhaseData(initiatorKind: initiatorKind, reason: "turn_started")),
         compositionId,
         laneSnapshotId
     ))
-    putClaimContinuation(transaction, threadId, accepted, 0, item.createdAtMillis)
+    let _ = persistContinuation(transaction, threadId, Some(0), accepted, item.createdAtMillis)
 }
 
 func stepStatusForRun(runState: String): String {
@@ -1010,35 +1130,14 @@ func stepStatusForRun(runState: String): String {
     }
 }
 
-// The continuation is the authoritative inventory of non-table work (child
-// Runs, owned tasks, approvals and deferred context). Operation rows remain an
-// independent durable invariant because their Receipt cardinality is enforced
-// by the database and must converge before a successful Run can publish.
 func requireCompletedRunHasNoWorkDebt(
     transaction: SqliteTransaction,
     runId: RunId,
     allocate: ?(Int64)->LogicalJsonOwnerReservation
 ): Unit {
-    let continuationRows = transaction.query(
-        "SELECT payload,digest FROM run_continuations WHERE run_id=?",
-        [SqlParameter.Text(runId.value)]
-    )
-    if (continuationRows.size > 1) {
-        throw IllegalStateException("Run has ambiguous durable continuation")
-    }
-    if (continuationRows.size == 1) {
-        let continuation = decodeDurableRunContinuation(
-            continuationRows[0].required(0)
-        )
-        if (!continuation.isSealed() ||
-            continuation.digest != continuationRows[0].required(1) ||
-            !continuation.workDebt.isEmpty() ||
-            continuation.pendingOperationId.isSome() ||
-            continuation.pendingApprovalId.isSome() ||
-            continuation.waitingExternal.isSome()) {
-            throw IllegalStateException(
-                "completed Run still owns durable WorkDebt"
-            )
+    if (let Some(continuation) <- loadRunContinuation(transaction, runId)) {
+        if (!continuation.isSealed() || continuation.hasPendingWork()) {
+            throw IllegalStateException("completed Run still owns durable WorkDebt")
         }
     }
     if (!transaction.query("SELECT id FROM model_attempts WHERE run_id=? AND lifecycle IN ('created','streaming')",
@@ -1135,25 +1234,12 @@ func storedItemKind(kind: ItemKind): String {
     }
 }
 
-func parseStoreInt(value: String, field: String): Int64 {
-    try {
-        Int64.parse(value)
-    } catch (_: Exception) {
-        throw IllegalStateException(field + " is not an integer")
-    }
-}
-
-// This marker is a candidate from the Core admission boundary, never evidence
-// by itself. A commit-ambiguous admission cannot turn an Executing operation
-// into a not-started rejection: all facts are checked in this same transaction.
 func requireCanonicalUnstartedExecution204(transaction: SqliteTransaction,
-    transition: ThreadTransition, item: ThreadItem, receipt: VNextOperationReceipt,
+    transition: ThreadTransition, item: ThreadItem, receipt: OperationReceipt,
     allocate: ?(Int64)->LogicalJsonOwnerReservation): Unit {
     let code = receipt.detail.field("code")
     if (code.isNone() || code.getOrThrow().unifiedKind != ValueKind.Text ||
         code.getOrThrow().text != "tool.execution_not_admitted") { return }
-    // The original sink bank pays only the extra cells this guard consumes.
-    // Its full raw/DOM guard frame must return before physical retirement.
     let originalBank = match (allocate) {
         case Some(value) => value
         case None => throw IllegalStateException("unstarted canonical settlement requires its original sink bank") }
@@ -1162,7 +1248,7 @@ func requireCanonicalUnstartedExecution204(transaction: SqliteTransaction,
     finally { payment.close() }
 }
 func requireCanonicalUnstartedExecutionFrame204(transaction: SqliteTransaction,
-    transition: ThreadTransition, item: ThreadItem, receipt: VNextOperationReceipt,
+    transition: ThreadTransition, item: ThreadItem, receipt: OperationReceipt,
     payment: LogicalJsonOwnerReservation): Unit {
     let fields = receipt.detail.field("fields").getOrThrow()
     var started = ""
@@ -1201,7 +1287,6 @@ func requireCanonicalUnstartedExecutionFrame204(transaction: SqliteTransaction,
         "JOIN canonical_decision_items c ON c.decision_id=d.id AND c.decision_block_id=b.id AND c.item_id=call.id " +
         "JOIN operation_effect_records effect ON effect.operation_id=o.id AND effect.run_id=o.run_id " +
         "AND effect.tool_call_item_id=o.tool_call_item_id AND effect.normalized_plan=o.normalized_plan " +
-        "JOIN operation_state_registers register ON register.operation_id=o.id AND register.state=o.state " +
         "WHERE o.id=? AND r.id=? AND r.thread_id=? AND r.turn_id=? AND r.epoch=? " +
         "AND r.state IN ('running','waiting_external','waiting_approval') AND r.finished_at_millis IS NULL " +
         "AND o.state IN ('prepared','waiting_approval') AND call.kind='tool_call' " +

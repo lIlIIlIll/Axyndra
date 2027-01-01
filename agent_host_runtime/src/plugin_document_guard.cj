@@ -8,8 +8,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Not public, serializable, returned to IPC, or a separate authority registry.
 // Every guard belongs to one actual prepared invocation held by its executor.
@@ -88,7 +88,7 @@ public class HostPluginDocumentGuard {
             return hostPluginResourceError("plugin.document_rights_denied", "operator did not grant this exact contribution and document action") }
         Result.Ok(())
     }
-    private func commitWindow(operations:OperationRuntimePort,child:PreparedToolInvocation,receipt:VNextOperationReceipt,
+    private func commitWindow(operations:OperationRuntimePort,child:PreparedToolInvocation,receipt:OperationReceipt,
         participant:?PluginDocumentCommitParticipant):Result<Unit>{
         let intent=parsePluginDocumentRowJournalIntent(child.operationPlan.canonicalArguments).value().getOrThrow()
         if(!intent.append && participant.isSome()){
@@ -103,7 +103,7 @@ public class HostPluginDocumentGuard {
             operations.settlePluginRowJournalOperation(context.runId,root.operationId,receipt,{=>currentData()})})
         }finally{match(reader){case Some(actual)=>let _=actual.close();case None=>()}}
     }
-    public func commit(operations: OperationRuntimePort, child: PreparedToolInvocation, receipt: VNextOperationReceipt,
+    public func commit(operations: OperationRuntimePort, child: PreparedToolInvocation, receipt: OperationReceipt,
         participant!: ?PluginDocumentCommitParticipant = None): Result<Unit> {
         match (accepts(child.operationPlan)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         if (child.source.kind != PreparedInvocationSourceKind.Derived || child.source.parentOperationId.isNone() ||

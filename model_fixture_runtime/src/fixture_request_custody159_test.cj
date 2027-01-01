@@ -3,8 +3,8 @@ package model_fixture_runtime
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These are actual DATA allocations; the funding/loan objects carry no Run,
 // Tool, Source, permission or physical task-return evidence.

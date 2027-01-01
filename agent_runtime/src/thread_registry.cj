@@ -1,8 +1,8 @@
 package agent_runtime
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.collection.*
 import std.sync.*
@@ -87,11 +87,11 @@ public class InMemoryThreadRuntimeRegistry <: ThreadRuntimeRegistry {
             var index: Int64 = 0
             while (index < entries.size) {
                 if (entries[index].threadId.value == threadId.value) {
-                    if (entries[index].runtime.hasActiveRun159()) {
+                    if (entries[index].runtime.hasActiveRun159() || entries[index].runtime.hasSuspendedRun()) {
                         return Result.Err(AgentError(
                             AgentErrorKind.Conflict,
                             "thread.registry_discard_active",
-                            "cannot discard a Thread with an active Run",
+                            "cannot discard a Thread with an active or suspended Run",
                             fields: [ErrorField("thread_id", threadId.value)]
                         ))
                     }

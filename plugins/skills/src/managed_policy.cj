@@ -2,8 +2,8 @@ package skills_plugin
 
 import skill_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure policy. This process sees only copied input and observed booleans. It
 // cannot read host paths, approve a change, issue a receipt or mutate a file.

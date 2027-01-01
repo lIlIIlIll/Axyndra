@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An immutable description of the facts used by one actual live admission.
 // This object, its JSON codec and persisted copies carry no admission power.

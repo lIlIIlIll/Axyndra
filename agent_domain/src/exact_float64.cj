@@ -2,8 +2,8 @@ package agent_domain
 
 import std.convert.*
 import std.io.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Data codec only. JSON numbers cannot represent infinities or NaNs and a
 // decimal formatter need not preserve every binary64 bit. No arithmetic,

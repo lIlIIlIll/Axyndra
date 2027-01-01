@@ -1,7 +1,7 @@
 package testkit_consumer
 import agent_sdk.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import axyndra_agent_testkit.*
 import std.unittest.*
 import std.unittest.testmacro.*

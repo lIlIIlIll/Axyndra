@@ -1,8 +1,8 @@
 package agent_host_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Neutral publication state; prepaid by the actual admission before creation.
 // The existing Core/Direct queue owns the exact consumer after acceptance.

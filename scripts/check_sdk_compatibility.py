@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline compatibility gate for the Native v3 source-authoring APIs."""
+"""Offline compatibility gate for the Native v4 source-authoring APIs."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+CONTRACT = "native-authoring-v4"
 BASELINES = {
-    "agent_sdk": ROOT / "compat" / "agent-sdk-native-v3.api.json",
-    "axyndra_agent_testkit": ROOT / "compat" / "axyndra-agent-testkit-native-v3.api.json",
+    "agent_sdk": ROOT / "compat" / "agent-sdk-native-v4.api.json",
+    "axyndra_agent_testkit": ROOT / "compat" / "axyndra-agent-testkit-native-v4.api.json",
 }
 SOURCES = {
     "agent_sdk": sorted(
@@ -46,6 +47,7 @@ class Symbol:
     key: str
     signature: str
     stability: str
+    imports: tuple[str, ...] = ()
 
 
 def normalize(value: str) -> str:
@@ -94,8 +96,29 @@ def stability_for(package: str, key: str) -> str:
     return "STABLE"
 
 
+def file_external_imports(lines: list[str]) -> tuple[str, ...]:
+    found: set[str] = set()
+    for raw in lines:
+        line = raw.split("//", 1)[0].strip()
+        match = re.match(r"^(?:public\s+)?import\s+(.+)$", line)
+        if not match:
+            continue
+        target = normalize(match.group(1))
+        # Only the public DOM type is sensitive to import provenance. Helper
+        # imports and wildcard vs explicit spelling are not API changes.
+        binding = re.fullmatch(r"([\w.]+)\.(\*|JsonNode|\{[^}]+\})", target)
+        if binding:
+            module, names = binding.groups()
+            if names == "*" and module not in {"oros.json", "yjson"}:
+                continue
+            if names == "*" or "JsonNode" in {s.strip() for s in names.strip("{}").split(",")}:
+                found.add(module + ".JsonNode")
+    return tuple(sorted(found))
+
+
 def scan_file(package: str, path: Path) -> list[Symbol]:
     lines = path.read_text(encoding="utf-8").splitlines()
+    imports = file_external_imports(lines)
     symbols: list[Symbol] = []
     depth = 0
     owner: str | None = None
@@ -133,7 +156,8 @@ def scan_file(package: str, path: Path) -> list[Symbol]:
             keyed = declaration_key(signature, owner)
             if keyed is not None:
                 key, opened_owner = keyed
-                symbols.append(Symbol(key, signature, stability_for(package, key)))
+                symbols.append(Symbol(key, signature, stability_for(package, key),
+                                      imports if re.search(r"\bJsonNode\b", signature) else ()))
                 if opened_owner and depth == 0 and "{" in header:
                     owner = f"{kind_hint}:{opened_owner}"
                     owner_depth = 1
@@ -200,7 +224,12 @@ def compare_surface(
     baseline_major = parse_version(baseline_version)[0]
     current_major = parse_version(current_version)[0]
     previous = {
-        str(item["key"]): Symbol(str(item["key"]), str(item["signature"]), str(item["stability"]))
+        str(item["key"]): Symbol(
+            str(item["key"]),
+            str(item["signature"]),
+            str(item["stability"]),
+            tuple(str(imp) for imp in item.get("imports", ())),  # type: ignore[union-attr]
+        )
         for item in baseline["symbols"]  # type: ignore[index]
     }
     errors: list[str] = []
@@ -218,6 +247,14 @@ def compare_surface(
                 f"changed STABLE signature without major bump: {key}\n"
                 f"  baseline: {old.signature}\n  current:  {new.signature}"
             )
+        if old.stability == "STABLE" and not major_changed:
+            removed_imports = sorted(set(old.imports) - set(new.imports))
+            if removed_imports:
+                errors.append(
+                    f"changed external import context for STABLE symbol without major bump: {key}\n"
+                    f"  removed imports: {', '.join(removed_imports)}\n"
+                    f"  current imports: {', '.join(new.imports) or '(none)'}"
+                )
     if not major_changed:
         for key, new in current.items():
             if key in previous or new.stability != "STABLE" or ".variant:" not in key:
@@ -278,6 +315,33 @@ def self_test() -> None:
     }
     if not compare_surface(enum_base, enum_added, "1.1.0"):
         raise AssertionError("adding a variant to a stable exhaustive enum must fail")
+    # Same bare type name (JsonNode) moving between packages must require a major bump.
+    for declaration in ("import oros.json.JsonNode", "import oros.json.{JsonArray, JsonNode}"):
+        if file_external_imports([declaration]) != ("oros.json.JsonNode",):
+            raise AssertionError("equivalent JsonNode imports must preserve package identity")
+    same_name_base = {
+        "api_version": "4.0.0",
+        "symbols": [
+            {
+                "key": "func:parse",
+                "signature": "public func parse(input: JsonNode): JsonNode",
+                "stability": "STABLE",
+                "imports": ["yjson.JsonNode"],
+            },
+        ],
+    }
+    same_name_swapped = {
+        "func:parse": Symbol(
+            "func:parse",
+            "public func parse(input: JsonNode): JsonNode",
+            "STABLE",
+            file_external_imports(["import oros.json.*"]),
+        ),
+    }
+    if not compare_surface(same_name_base, same_name_swapped, "4.1.0"):
+        raise AssertionError("changing JsonNode package without major bump must fail")
+    if compare_surface(same_name_base, same_name_swapped, "5.0.0"):
+        raise AssertionError("changing JsonNode package with major bump must pass")
 
 
 def sdk_version() -> str:
@@ -299,14 +363,20 @@ def package_version(package: str) -> str:
 
 
 def baseline_document(package: str, version: str) -> dict[str, object]:
+    surface = current_surface(package)
     return {
         "format": 1,
         "package": package,
-        "contract": "native-authoring-v3",
+        "contract": CONTRACT,
         "api_version": version,
         "symbols": [
-            {"key": item.key, "stability": item.stability, "signature": item.signature}
-            for item in sorted(current_surface(package).values(), key=lambda value: value.key)
+            {
+                "key": item.key,
+                "stability": item.stability,
+                "signature": item.signature,
+                **({"imports": list(item.imports)} if item.imports else {}),
+            }
+            for item in sorted(surface.values(), key=lambda value: value.key)
         ],
     }
 
@@ -327,9 +397,11 @@ def main() -> int:
     errors: list[str] = []
     for package, baseline_path in BASELINES.items():
         baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-        if baseline.get("contract") != "native-authoring-v3":
+        if baseline.get("contract") != CONTRACT:
             errors.append(f"{package}: wrong source authoring contract baseline")
         current_version = package_version(package)
+        if parse_version(current_version) < parse_version(str(baseline["api_version"])):
+            errors.append(f"{package}: package version predates the reviewed baseline")
         errors.extend(f"{package}: {error}" for error in compare_surface(
             baseline, current_surface(package), current_version
         ))

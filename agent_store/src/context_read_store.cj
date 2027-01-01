@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // All functions run inside their caller's existing SQLite transaction. There
 // is no second fact store and the Item is never a fabricated Model Decision.
@@ -157,7 +157,6 @@ func requireContextReadFact(transaction: SqliteTransaction, operation: Operation
         "r.epoch,o.normalized_plan,receipt.id,receipt.detail,result.id,result.payload " +
         "FROM operations o JOIN runs r ON r.id=o.run_id " +
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.normalized_plan=o.normalized_plan " +
-        "JOIN operation_state_registers s ON s.operation_id=o.id AND s.state=o.state " +
         "JOIN items call ON call.id=o.tool_call_item_id AND call.thread_id=r.thread_id AND call.turn_id=r.turn_id " +
         "JOIN operation_receipts receipt ON receipt.operation_id=o.id AND receipt.id=e.reserved_receipt_id " +
         "JOIN items result ON result.id=e.reserved_result_item_id AND result.thread_id=r.thread_id AND result.turn_id=r.turn_id " +
@@ -282,7 +281,6 @@ func requireContextReadExecutingInTransaction(transaction: SqliteTransaction,
             requireContextReadPlan(transaction, source.canonicalItemId, plan)
             let rows = transaction.query("SELECT o.normalized_plan FROM operations o " +
                 "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.normalized_plan=o.normalized_plan " +
-                "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state " +
                 "JOIN audit_events handoff ON handoff.operation_id=o.id AND handoff.run_id=o.run_id AND handoff.thread_id=? " +
                 "AND handoff.kind='operation_execution_handoff' WHERE o.id=? AND o.run_id=? AND o.tool_call_item_id=? AND o.state='executing' " +
                 "AND NOT EXISTS(SELECT 1 FROM operation_receipts receipt WHERE receipt.operation_id=o.id)",

@@ -12,8 +12,8 @@ import std.collection.*
 import std.convert.*
 import std.env.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 type ProductManagedChannelGate = agent_host_runtime.HostManagedChannelGate
 

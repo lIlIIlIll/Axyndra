@@ -14,8 +14,8 @@ import std.fs.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class CodingDistributionFixture {
     let root = pluginContractTemp("coding-distribution")

@@ -10,8 +10,8 @@ import tool_runtime.*
 import std.collection.*
 import std.fs.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ContinuationCoreModel <: ModelPort {
     let requests = ArrayList<ModelRequest>()
@@ -311,40 +311,51 @@ func continuationInitialPlanFactsFence(database: SqliteDatabase, runtime: AgentT
         "the actual unused owner consumes its allowance claim with canonical next Run admission")
     database.readTransaction<Unit>({ tx => requireConsumedContinuationRun(tx, ThreadId(request.sessionId.value),
         SemanticTurnId(admission.origin.turnId), request.runId, active.epoch) })
-    let accepted = objectValue([
-        ValueField("schema", textValue("axyndra.accepted-context-request/v1")),
-        ValueField("run_id", textValue(request.runId.value)), ValueField("session_id", textValue(request.sessionId.value)),
-        ValueField("epoch", integerValue(active.epoch)), ValueField("model", textValue(request.model)),
-        ValueField("prompt", textValue(request.prompt)), ValueField("system", textValue(request.system)),
-        ValueField("skill_stack", original.field("context").getOrThrow()), ValueField("lane_id", original.field("lane_id").getOrThrow()),
-        ValueField("budget", launchBudget), ValueField("tool_context", original.field("tool_context").getOrThrow()),
-        ValueField("capabilities", original.field("capabilities").getOrThrow()),
-        ValueField("plan_context_facts", original.field("plan_context_facts").getOrThrow())
-    ])
-    let initial = database.query("SELECT payload,digest,revision FROM run_continuations WHERE run_id='next'")[0]
+    let accepted = RunRequestSnapshot(
+        request.model,
+        request.prompt,
+        system: request.system,
+        capabilities: request.capabilities,
+        initialBudget: decodeResourceBudgetValue(launchBudget),
+        contextSnapshotPayload: original.field("context").getOrThrow(),
+        toolContextPayload: original.field("tool_context").getOrThrow(),
+        planContextFacts: original.field("plan_context_facts").getOrThrow()
+    )
+    let laneId = LaneId(original.field("lane_id").getOrThrow().text)
+    let initial = database.query(
+        "SELECT f.payload,c.digest,c.revision FROM run_continuations c JOIN run_continuation_facts f " +
+            "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='next'"
+    )[0]
     let claim = database.query("SELECT payload FROM audit_events WHERE run_id='next' AND kind='host_continuation_claim_consumed_v1'")[0].required(0)
     for (mutation in ["approval", "roots", "missing"]) {
-        let altered = decodeStoredValue(encodeStoredValue(accepted))
-        var candidate = altered
-        if (mutation == "missing") {
-            let fields = ArrayList<ValueField>()
-            for (field in altered.fields where field.name != "plan_context_facts") { fields.add(field) }
-            candidate = objectValue(fields.toArray())
+        let mutatedFacts: AgentValue = if (mutation == "missing") {
+            objectValue([])
         } else {
-            altered.field("plan_context_facts").getOrThrow().put(
+            let copy = decodeStoredValue(encodeStoredValue(original.field("plan_context_facts").getOrThrow()))
+            copy.put(
                 if (mutation == "approval") { "approval_hash" } else { "target_roots" },
-                if (mutation == "approval") { textValue("changed-approval") } else { listValue([textValue("/unapproved")]) })
+                if (mutation == "approval") { textValue("changed-approval") } else { listValue([textValue("/unapproved")]) }
+            )
+            copy
         }
-        expect(isInitialContextRequest(candidate), "drift candidate reaches consumed-input binding rather than failing outer request shape")
-        let boundCandidate = candidate
+        let boundCandidate = RunRequestSnapshot(
+            accepted.model, accepted.prompt, system: accepted.system,
+            capabilities: accepted.capabilities, initialBudget: accepted.initialBudget,
+            contextSnapshotPayload: accepted.contextSnapshotPayload,
+            toolContextPayload: accepted.toolContextPayload,
+            planContextFacts: mutatedFacts
+        )
         var refusedConsumedInput = false
         try {
             database.transaction<Unit>({ tx => bindAcceptedContextRequestInTransaction(tx, request.runId, request.sessionId,
-                active.epoch, ThreadItemContent.SystemNote("Host continuation"), boundCandidate, agentUtcMillis()) })
+                active.epoch, ThreadItemContent.SystemNote("Host continuation"), boundCandidate, laneId, agentUtcMillis()) })
         } catch (error: Exception) {
             refusedConsumedInput = error.message.contains("continuation context request differs from its consumed frozen input")
         }
-        let after = database.query("SELECT payload,digest,revision FROM run_continuations WHERE run_id='next'")[0]
+        let after = database.query(
+            "SELECT f.payload,c.digest,c.revision FROM run_continuations c JOIN run_continuation_facts f " +
+                "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='next'"
+        )[0]
         expect(refusedConsumedInput && after.required(0) == initial.required(0) && after.required(1) == initial.required(1) &&
             after.required(2) == initial.required(2) && database.query(
                 "SELECT payload FROM audit_events WHERE run_id='next' AND kind='host_continuation_claim_consumed_v1'")[0].required(0) == claim &&
@@ -355,10 +366,10 @@ func continuationInitialPlanFactsFence(database: SqliteDatabase, runtime: AgentT
             "changed approval, roots, or missing facts cannot alter a real consumed continuation, allowance claim, budget, or work")
     }
     database.transaction<Unit>({ tx => bindAcceptedContextRequestInTransaction(tx, request.runId, request.sessionId,
-        active.epoch, ThreadItemContent.SystemNote("Host continuation"), accepted, agentUtcMillis()) })
+        active.epoch, ThreadItemContent.SystemNote("Host continuation"), accepted, laneId, agentUtcMillis()) })
     let revision = database.scalarInt("SELECT revision FROM run_continuations WHERE run_id='next'")
     database.transaction<Unit>({ tx => bindAcceptedContextRequestInTransaction(tx, request.runId, request.sessionId,
-        active.epoch, ThreadItemContent.SystemNote("Host continuation"), accepted, agentUtcMillis()) })
+        active.epoch, ThreadItemContent.SystemNote("Host continuation"), accepted, laneId, agentUtcMillis()) })
     expect(database.scalarInt("SELECT revision FROM run_continuations WHERE run_id='next'") == revision &&
         database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE run_id='next' AND kind='initial_context_request_bound'") == 1 &&
         database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE run_id='next' AND kind='host_continuation_claim_consumed_v1'") == 1,

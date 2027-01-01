@@ -6,8 +6,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.math.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hostValidateReadViewProcessRequest(configuration: HostPluginHttpConfiguration, tool: String, request: AgentValue): Result<Unit> {
     let selected = configuration.readViewDeadlineMaximum(tool)

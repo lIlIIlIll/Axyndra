@@ -88,33 +88,5 @@ func derivedCallIdentityContract(): Unit {
             } finally { f.close() }
         }
     }
-    derivedCallIdentityUpgradeContract()
-    println("Derived call identity durable contract passed: 25 scenarios")
-}
-
-func derivedCallIdentityUpgradeContract(): Unit {
-    let f = ChannelIntentStoreFixture(false)
-    let path = f.root + "/channel-intent.db"
-    try {
-        f.activateParent(); httpContractRequire(f.admit(), "legacy child before upgrade")
-        let original = f.database.query("SELECT normalized_plan FROM operations WHERE id='channel-child'")[0].required(0)
-        f.database.execute("DROP INDEX derived_child_call_identity")
-        f.database.execute("ALTER TABLE derived_operation_admissions DROP COLUMN child_call_id")
-        f.database.execute("ALTER TABLE derived_operation_admissions DROP COLUMN root_operation_id")
-        f.database.execute("ALTER TABLE derived_operation_admissions DROP COLUMN depth")
-        removePlanExecutionSchema(f.database)
-        dropSchema28HistoricalFixtureTable(f.database)
-        f.database.execute("PRAGMA user_version=26")
-        f.database.close()
-        let upgraded = SqliteDatabase(path)
-        try {
-            expect(upgraded.scalarInt("PRAGMA user_version") == 29, "real schema26 database upgrades")
-            let row = upgraded.query("SELECT child_call_id,root_operation_id,depth FROM derived_operation_admissions WHERE operation_id='channel-child'")[0]
-            expect(row.required(0) == "" && row.required(1) == "" && row.required(2) == "0",
-                "migration never fabricates missing child identity or ancestry")
-            expect(upgraded.query("SELECT normalized_plan FROM operations WHERE id='channel-child'")[0].required(0) == original &&
-                httpContractRequire(DurableOperationStore(upgraded).loadCall(f.child, f.run), "read migrated history").callId == f.key,
-                "upgrade preserves original plan and inspectable single-level history")
-        } finally { upgraded.close() }
-    } finally { f.close() }
+    println("Derived call identity durable contract passed: 24 scenarios")
 }

@@ -2,8 +2,8 @@ package agent_store_contract
 
 import agent_domain.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Each case first completes real canonical HostService startup and activates
 // a separately approved root, then warms repeated reads on the same Store.
@@ -18,7 +18,7 @@ func channelStartupReadMemoContracts(): Unit {
         "UPDATE items SET provenance='broken' WHERE id='channel-startup-initiator'",
         "UPDATE runs SET state='running' WHERE id='channel-startup-run'",
         "UPDATE turns SET state='running' WHERE id='channel-startup-turn'",
-        "UPDATE operation_state_registers SET state='executing' WHERE operation_id='channel-startup-operation'",
+        "UPDATE operations SET state='executing' WHERE id='channel-startup-operation'",
         "UPDATE runs SET epoch=epoch+1 WHERE id='channel-target-run'",
         "UPDATE operations SET state='failed' WHERE id='channel-parent'"
     ]

@@ -1,9 +1,9 @@
 package memory_contract
 import std.sync.*
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_product.*

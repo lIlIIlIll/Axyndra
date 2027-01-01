@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Accounting is restrictive data only. The actual Direct Source, full
 // canonical call/plan/result/reserved Receipt and current Thread remain
@@ -12,25 +12,35 @@ func requirePostCanonicalCheckpointDirectBudget(tx: SqliteTransaction, thread: T
     run: RunId, epoch: Int64, boundary: DirectPostCanonicalProjectionBoundary,
     owner: LogicalJsonOwnerReservation, retained: Int64,
     allocate: (Int64) -> LogicalJsonOwnerReservation, guard: () -> Result<Unit>): Unit {
-    let source = boundary.source; let budget = boundary.budget; let usage = budget.snapshot()
+    let source = boundary.source; let ledger = boundary.budget; let budget = ledger.budget(); let usage = ledger.snapshot()
     if (source.threadId.value != thread.id.value || source.runId.value != run.value || source.epoch != epoch ||
         source.turnId.value != thread.activeTurnId.getOrThrow().value || usage.activeTools != 0 ||
-        usage.turns != 0 || usage.modelRequests != 0 || usage.drainModelRequests != 0 ||
-        usage.inputTokens != 0 || usage.outputTokens != 0 || usage.costMicros != 0 || usage.toolCalls < 1) {
+        usage.workTurns != 0 || usage.modelRequests != 0 || usage.internalModelCalls != 0 ||
+        usage.inputTokens != 0 || usage.outputTokens != 0 || usage.costMicros.isSome() || usage.toolCalls < 1) {
         throw IllegalStateException("checkpoint Direct accounting does not match its actual Run") }
     match (source.origin) { case DirectCallOrigin.UserDirect => ()
         case _ => throw IllegalStateException("checkpoint Direct accounting origin changed") }
+    let maxTools = budget.maxToolCalls
+    let deadline = budget.deadlineMillis.getOrDefault({ => 0 })
     let args = [SqlParameter.Text(run.value), SqlParameter.Text(thread.id.value), SqlParameter.Int64Value(epoch)]
     withLivePolicyStoredValueOwned(tx, "budget", " FROM runs WHERE id=? AND thread_id=? AND epoch=? AND state='running'",
         args, allocate, guard, owner, retained, { raw: String =>
             let actual = decodeStoredValue(raw)
+            let maxToolsValid = match (maxTools) {
+                case None =>
+                    let field = actual.field("max_tool_calls").getOrThrow()
+                    field.unifiedKind == ValueKind.Null ||
+                        (field.unifiedKind == ValueKind.Number && postCanonicalCheckpointDirectInteger(actual, "max_tool_calls") == 0)
+                case Some(limit) =>
+                    postCanonicalCheckpointDirectInteger(actual, "max_tool_calls") == limit &&
+                        (limit <= 0 || usage.toolCalls <= limit)
+            }
             if (!httpIntentExactFields(actual, ["run_kind", "read_only", "max_tool_calls", "max_concurrent_tools", "deadline_millis"]) ||
                 postCanonicalCheckpointDirectText(actual, "run_kind") != "direct_tool" ||
                 actual.field("read_only").getOrThrow().unifiedKind != ValueKind.Boolean || actual.field("read_only").getOrThrow().asBool() ||
-                postCanonicalCheckpointDirectInteger(actual, "max_tool_calls") != budget.maxToolCalls ||
+                !maxToolsValid ||
                 postCanonicalCheckpointDirectInteger(actual, "max_concurrent_tools") != budget.maxConcurrentTools ||
-                postCanonicalCheckpointDirectInteger(actual, "deadline_millis") != budget.deadlineMillis ||
-                usage.toolCalls > budget.maxToolCalls) {
+                postCanonicalCheckpointDirectInteger(actual, "deadline_millis") != deadline) {
                 throw IllegalStateException("checkpoint actual durable Direct limits changed") }
         })
     let ops = tx.query("SELECT COUNT(*) FROM operations WHERE run_id=?", [SqlParameter.Text(run.value)])

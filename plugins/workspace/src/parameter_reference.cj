@@ -3,8 +3,8 @@ package workspace_plugin
 import agent_domain.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func workspaceParameterExact(value: JsonNode, names: Array<String>): Bool {
     if (value.unifiedKind != UnifiedJsonKind.Object || value.fields.size != names.size) { return false }

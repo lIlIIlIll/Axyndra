@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func livePolicyNativeAbortWitnessValue328(parent:OperationId,child:OperationId,run:RunId,sequence:Int64,
     receiptId:String,planDigest:String,errorDigest:String):AgentValue{
@@ -20,7 +20,6 @@ func requireLivePolicyNativeAbortStoredWitness328(tx:SqliteTransaction,parent:Op
     owner:LogicalJsonOwnerReservation,extraRetained:Int64):Unit{
     journalStreamCheck(guard)
     livePolicyRequireOne(tx,"SELECT 1 FROM operation_receipts r JOIN operations o ON o.id=r.operation_id "+
-        "JOIN operation_state_registers s ON s.operation_id=o.id AND s.state=o.state "+
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.reserved_receipt_id=r.id "+
         "WHERE o.id=? AND o.run_id=? AND o.state='failed' AND r.id=? AND r.outcome='failed' "+
         "AND (SELECT COUNT(*) FROM operation_receipts other WHERE other.operation_id=o.id)=1 "+

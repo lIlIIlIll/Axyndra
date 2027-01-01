@@ -15,8 +15,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real installed Product assembly, real Session -> Client -> RunService ->
 // Core/Pipeline/SQLite. The fixture only proposes a ToolCall and its actual

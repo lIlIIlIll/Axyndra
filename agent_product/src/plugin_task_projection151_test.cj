@@ -5,8 +5,8 @@ import agent_store.*
 import tool_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 @Test
 class InstalledNativeTaskProjection151Tests {

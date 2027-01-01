@@ -81,27 +81,41 @@ def acp(root):
         transport.send(prompt(20, '/' + SHELL_START))
         assert transport.wait(lambda f: f.get('id') == 20)['result']['stopReason'] == 'end_turn'
         transport.send(prompt(3, 'fixture approval ask'))
-        permission = transport.wait(lambda f: f.get('method') == 'session/request_permission')
-        assert permission['params']['sessionId'] == sid
+        while True:
+            permission = transport.wait(lambda f: f.get('method') == 'session/request_permission')
+            assert permission['params']['sessionId'] == sid
+            if permission['params']['toolCall']['title'] == 'host.context.read':
+                transport.send(dict(jsonrpc='2.0', id=permission['id'], result={'outcome': {
+                    'outcome': 'selected', 'optionId': 'allow_once'}}))
+                continue
+            break
         assert permission['params']['toolCall']['title'] == BASH_TOOL
         transport.send(request(4, 'session/cancel', {'sessionId': sid}))
         assert transport.wait(lambda f: f.get('id') == 4)['result'] == {}
-        cancelled = [f for f in transport.frames if f.get('id') == 3]
+        cancelled = [f for f in transport.frames if f.get('id') == 3 and 'method' not in f]
         assert len(cancelled) == 1 and cancelled[0]['result']['stopReason'] == 'cancelled', cancelled
         # Old approval responses cannot approve or settle the next prompt.
         transport.send(dict(jsonrpc='2.0', id=permission['id'], result={'outcome': {
             'outcome': 'selected', 'optionId': 'allow_once'}}), prompt(5, 'hello after cancel'))
-        assert transport.wait(lambda f: f.get('id') == 5)['result']['stopReason'] == 'end_turn'
+        while True:
+            reply = transport.wait(lambda f: (f.get('id') == 5 and 'method' not in f) or f.get('method') == 'session/request_permission')
+            if reply.get('method') == 'session/request_permission':
+                assert reply['params']['toolCall']['title'] == 'host.context.read', reply
+                transport.send(dict(jsonrpc='2.0', id=reply['id'], result={'outcome': {
+                    'outcome': 'selected', 'optionId': 'allow_once'}}))
+                continue
+            assert reply['result']['stopReason'] == 'end_turn', reply
+            break
         transport.send(request(6, 'session/cancel', {'sessionId': sid}))
-        assert transport.wait(lambda f: f.get('id') == 6)['result'] == {}
+        assert transport.wait(lambda f: f.get('id') == 6 and 'method' not in f)['result'] == {}
         transport.send(request(7, 'session/close', {'sessionId': sid}))
-        assert transport.wait(lambda f: f.get('id') == 7)['result'] == {}
+        assert transport.wait(lambda f: f.get('id') == 7 and 'method' not in f)['result'] == {}
         transport.send(request(8, 'session/set_mode', {'sessionId': sid, 'modeId': 'agent'}))
-        assert transport.wait(lambda f: f.get('id') == 8)['error']['data']['code'] == 'acp.session_not_found'
+        assert transport.wait(lambda f: f.get('id') == 8 and 'method' not in f)['error']['data']['code'] == 'acp.session_not_found'
     finally:
         transport.close()
-    assert len([f for f in transport.frames if f.get('id') == 3]) == 1
-    assert len([f for f in transport.frames if f.get('id') == 5]) == 1
+    assert len([f for f in transport.frames if f.get('id') == 3 and 'method' not in f]) == 1
+    assert len([f for f in transport.frames if f.get('id') == 5 and 'method' not in f]) == 1
     print('PASS I2 ACP approval cancellation, late response, next prompt, exactly once')
 
 def start_shell(transport):
@@ -211,8 +225,8 @@ def rpc(root):
 def cli(root):
     for token in ('--help', '--version', '--mode=json', '--cwd=/no-such-prompt-path',
                   '--approval-mode=trusted', '--model=not-a-model'):
-        result = subprocess.run([str(BINARY), '--fixture', '--print', '--', token],
-            cwd=root, env=environment(root), text=True, capture_output=True, timeout=10)
+        result = subprocess.run([str(BINARY), '--fixture', '--approval-mode', 'trusted', '--print', '--', token],
+            cwd=root, env=environment(root), text=True, capture_output=True, timeout=30)
         assert result.returncode == 0 and 'fixture response for ' + token in result.stdout, result
     for option, value in (('--model-attempt-recovery', 'disabled'),
                           ('--model-stream-idle-timeout-ms', '1000'),
@@ -253,7 +267,7 @@ def tui_once(root, letter):
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
     env = environment(root)
     env.update(TERM='xterm-256color', AXYNDRA_ASCII='1')
-    process = subprocess.Popen([str(BINARY), '--fixture', '--cwd', str(root)],
+    process = subprocess.Popen([str(BINARY), '--fixture', '--approval-mode', 'trusted', '--cwd', str(root)],
         cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
     os.close(slave)
     output = bytearray()

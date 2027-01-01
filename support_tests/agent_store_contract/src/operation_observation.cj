@@ -2,8 +2,8 @@ package agent_store_contract
 
 import agent_domain.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func operationObservationDurableContract(): Unit {
     var scenarios: Int64 = 0

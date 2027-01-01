@@ -2,8 +2,8 @@ package agent_extension_runtime
 
 import agent_sdk.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A dependency identifies a declared component, not an execution permission.
 // Its version is the containing immutable package version. No code is loaded

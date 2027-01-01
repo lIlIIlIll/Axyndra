@@ -7,8 +7,8 @@ import agent_runtime.*
 import agent_extension_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class MaintenanceCallerCapture173c {
     var consumer: ?OwnedFailureDataConsumer113 = None<OwnedFailureDataConsumer113>

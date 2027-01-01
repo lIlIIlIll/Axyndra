@@ -4,8 +4,8 @@ import agent_domain.*
 import tool_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This pin authorizes consuming data from the operator-selected provider. It
 // cannot create a Run, approve an Operation, or add a parent capability.
@@ -55,11 +55,21 @@ class ProductWorkflowRole {
         let limits = value.field("requested_limits").getOrThrow()
         workflowRequireFields(limits, ["max_output_tokens", "max_model_requests", "max_turns", "max_tool_calls",
             "max_wall_millis", "max_idle_millis", "max_children", "max_depth", "max_concurrent_children"])
-        this.limits = ResourceBudget(maxOutputTokens: workflowRoleLimit(limits, "max_output_tokens"),
-            maxModelRequests: workflowRoleLimit(limits, "max_model_requests"), maxTurns: workflowRoleLimit(limits, "max_turns"),
-            maxToolCalls: workflowRoleLimit(limits, "max_tool_calls"), maxWallMillis: workflowRoleLimit(limits, "max_wall_millis"),
-            maxIdleMillis: workflowRoleLimit(limits, "max_idle_millis"), maxChildren: workflowRoleLimit(limits, "max_children"),
-            maxDepth: workflowRoleLimit(limits, "max_depth"), maxConcurrentChildren: workflowRoleLimit(limits, "max_concurrent_children"))
+        let reqModelReqs = workflowRoleLimit(limits, "max_model_requests")
+        let reqTurns = workflowRoleLimit(limits, "max_turns")
+        let reqToolCalls = workflowRoleLimit(limits, "max_tool_calls")
+        let reqWall = workflowRoleLimit(limits, "max_wall_millis")
+        this.limits = ResourceBudget(
+            maxRequestOutputTokens: workflowRoleLimit(limits, "max_output_tokens"),
+            maxModelRequests: if (reqModelReqs > 0) { Some(reqModelReqs) } else { None },
+            maxWorkTurns: if (reqTurns > 0) { Some(reqTurns) } else { None },
+            maxToolCalls: if (reqToolCalls > 0) { Some(reqToolCalls) } else { None },
+            maxWallMillis: if (reqWall > 0) { Some(reqWall) } else { None },
+            maxIdleMillis: workflowRoleLimit(limits, "max_idle_millis"),
+            maxChildren: workflowRoleLimit(limits, "max_children"),
+            maxDepth: workflowRoleLimit(limits, "max_depth"),
+            maxConcurrentChildren: workflowRoleLimit(limits, "max_concurrent_children")
+        )
         this.pin = pin
         if (!workflowRoleIdentifier(name)) { throw IllegalArgumentException("invalid role identifier") }
     }

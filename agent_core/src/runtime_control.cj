@@ -13,12 +13,20 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
     let source: CancellationSource
     let recoveryPolicy180: ModelAttemptRecoveryPolicy
     let runtime: AgentThreadRuntime
-    let ledger: ExecutionBudget
+    let ledger: ResourceLedger
+    let frozenInitialBudget: ResourceBudget
+    private let boundEpochValue = AtomicInt64(0)
+    prop boundEpoch: ?Int64 {
+        get() {
+            let value = boundEpochValue.load()
+            if (value > 0) { Some(value) } else { None }
+        }
+    }
     private let lock = Mutex()
     private let eventLock = Mutex()
-    private var currentState: RunState
-    private var budgetModeValue: BudgetMode = BudgetMode.Normal
-    private var drainAttemptsValue: Int64 = 0
+    private var settledTerminalState: ?RunState = None
+    private var wallStartedAtMillisValue: Int64 = agentUtcMillis()
+    private var pressureAnnouncedValue: Bool = false
     private var requestCounter: Int64 = 0
     private var turnCounter: Int64 = 0
     private var batchCounter: Int64 = 0
@@ -69,15 +77,27 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
         parentCancellation!: ?CancellationToken = None,
         callerCancellation180!: ?CancellationToken = None<CancellationToken>,
         recoveryPolicy180!: ModelAttemptRecoveryPolicy = ModelAttemptRecoveryPolicy(),
-        requestCustody204!: ?PlanRequestCustody204 = None<PlanRequestCustody204>
+        requestCustody204!: ?PlanRequestCustody204 = None<PlanRequestCustody204>,
+        initialBudget!: ?ResourceBudget = None
     ) {
         this.runId = runId
         this.traceId = TraceId("trace-" + runId.value)
-        let execution = executionBudgetFrom(budget)
-        this.source = CancellationSource(parent: parentCancellation, deadlineMillis: execution.deadlineMillis)
+        this.frozenInitialBudget = initialBudget ?? budget
+        let ownedLedger = match (runtime.activeLedger()) {
+            case Some(active) => active
+            case None => ResourceLedger(budget: budget)
+        }
+        let deadline = ownedLedger.budget().deadlineMillis.getOrDefault({ => 0 })
+        this.source = CancellationSource(parent: parentCancellation, deadlineMillis: deadline)
         this.runtime = runtime
-        this.currentState = initial
-        this.ledger = execution
+        match (runtime.activeBinding()) {
+            case Some(binding) => if (binding.runId.value == runId.value && binding.epoch > 0) {
+                boundEpochValue.store(binding.epoch)
+            }
+            case None => ()
+        }
+        let _ = initial
+        this.ledger = ownedLedger
         this.turnCounter = turns
         this.requestCounter = modelRequests
         this.recoveryPolicy180 = recoveryPolicy180
@@ -97,9 +117,10 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
     }
 
     func retainContextUpdate(value: ContextReadUpdate): Result<Unit> {
+        let currentState = state()
         lock.lock(); try {
-            if (isTerminalRunState(currentState) || contextUpdate.isSome()) {
-                return Result.Err(AgentError(AgentErrorKind.Conflict, "context.read_update_busy", "another update or terminal Run owns this slot")) }
+            if (isSettledOrSuspendedRunState(currentState) || contextUpdate.isSome()) {
+                return Result.Err(AgentError(AgentErrorKind.Conflict, "context.read_update_busy", "another update or settled/suspended Run owns this slot")) }
             // Cancellation can arrive between projection validation and publication.
             match (source.token.check()) {
                 case Result.Err(error) => return Result.Err(error)
@@ -156,6 +177,7 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
     }
 
     func retainPendingOwnedExecution(value:CorePendingOwnedExecution):Result<Unit> {
+        let currentState = state()
         lock.lock();try {
             if (closed || currentState!=RunState.Running || source.token.isCancelled() ||
                 pendingOwnedExecution.isSome() || pendingOwnedParent.isSome() || pendingContextRead.isSome() ||
@@ -164,6 +186,7 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
         } finally { lock.unlock() }
     }
     func replacePendingOwnedExecution(expected:CorePendingOwnedExecution,next:CorePendingOwnedExecution):Result<Unit> {
+        let currentState = state()
         lock.lock();try {
             if (closed || currentState!=RunState.Running || source.token.isCancelled() ||
                 expected.work.prepared.operationId.value!=next.work.prepared.operationId.value ||
@@ -190,6 +213,7 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
         }} finally { lock.unlock() }
     }
     func retainPendingOwnedParent(value:CorePendingOwnedParentApproval):Result<Unit> {
+        let currentState = state()
         lock.lock();try {
             if (closed || currentState!=RunState.Running || source.token.isCancelled() ||
                 pendingOwnedExecution.isSome() || pendingOwnedParent.isSome() || pendingContextRead.isSome() ||
@@ -210,6 +234,7 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
         }} finally { lock.unlock() }
     }
     func replacePendingOwnedParentWithExecution(expected:CorePendingOwnedParentApproval,next:CorePendingOwnedExecution):Result<Unit> {
+        let currentState = state()
         lock.lock();try {
             if (closed || currentState!=RunState.Running || source.token.isCancelled() ||
                 pendingOwnedExecution.isSome() || pendingContextRead.isSome() ||
@@ -476,9 +501,9 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
                 case None => planCopyCatalog204 = Some(actual) }
         } finally { lock.unlock() }
     }
-    private func planCopyPayerLocked204(actualRun: RunId): LogicalJsonOwnerReservation {
+    private func planCopyPayerLocked204(actualRun: RunId, currentState: RunState): LogicalJsonOwnerReservation {
         if (closed || planCopyClosed204 || planRequestCollectorActive204 || actualRun.value != runId.value ||
-            isTerminalRunState(currentState)) {
+            isSettledOrSuspendedRunState(currentState)) {
             throw IllegalStateException("plan copy DATA consumer is not current") }
         match (planCopyPayment204) { case Some(value) => value
             case None =>
@@ -487,16 +512,18 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
     }
     public func derivePlanWireAllocation204(actualRun: RunId, invoice: Int64): LogicalJsonOwnerReservation {
         if (invoice < 1) { throw IllegalArgumentException("plan wire invoice must be positive") }
+        let currentState = state()
         lock.lock(); try {
-            let source = planCopyPayerLocked204(actualRun)
+            let source = planCopyPayerLocked204(actualRun, currentState)
             let value = source.deriveRetainedLease()
             try { value.ensureRetainedPeak(invoice); value }
             catch (error: Exception) { value.close(); throw error }
         } finally { lock.unlock() }
     }
     public func retainPlanReadAllocation204(actualRun: RunId, payment: LogicalJsonOwnerReservation): Unit {
+        let currentState = state()
         lock.lock(); try {
-            let source = planCopyPayerLocked204(actualRun)
+            let source = planCopyPayerLocked204(actualRun, currentState)
             if (!payment.paysSamePrivateBankData180(source)) {
                 throw IllegalArgumentException("plan copies require their original Catalog bank") }
             if (planCopyHeaders204 > (Int64.Max - 16384) / 1024 - 1) {
@@ -507,8 +534,9 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
         } finally { lock.unlock() }
     }
     public func retainCatalogSource204(actualRun: RunId, scope: ToolCatalogCoreDataScope204): Unit {
+        let currentState = state()
         lock.lock(); try {
-            let payer = planCopyPayerLocked204(actualRun)
+            let payer = planCopyPayerLocked204(actualRun, currentState)
             var cursor = catalogSourceHead204
             while (cursor.isSome()) {
                 let item = cursor.getOrThrow()
@@ -587,8 +615,9 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
         }
     }
     private func planRequestOtherConsumersReturned204(): Bool {
+        let currentState = state()
         lock.lock(); try {
-            isTerminalRunState(currentState) && activeRequestId == "" && activeBatchId.isNone() &&
+            isSettledOrSuspendedRunState(currentState) && activeRequestId == "" && activeBatchId.isNone() &&
                 preparationInputs.isEmpty() && pendingContextRead.isNone() && pendingOwnedExecution.isNone() &&
                 pendingOwnedParent.isNone() && contextUpdate.isNone() && scheduledToolSlots.isEmpty() &&
                 retainedResultAckDebts.isEmpty() && retainedFailureCleanupDebts.isEmpty() && canonicalDeliveryDebts.isEmpty() &&
@@ -690,17 +719,58 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
         }
         match(failure){case Some(error)=>Result.Err(error);case None=>Result.Ok(())}
     }
+    func bindEpoch(epoch: Int64): Unit {
+        if (epoch > 0) {
+            boundEpochValue.store(epoch)
+        }
+    }
+
     func state(): RunState {
-        lock.lock()
-        try { currentState } finally { lock.unlock() }
+        match (runtime.activeStateFor(runId, expectedEpoch: boundEpoch)) {
+            case Some(live) => live
+            case None =>
+                lock.lock()
+                try {
+                    settledTerminalState.getOrDefault({ => RunState.Created })
+                } finally {
+                    lock.unlock()
+                }
+        }
     }
 
     func pauseForApproval(): Result<RunTransition> {
-        updateState(runtime.pauseForApproval())
+        runtime.pauseForApproval(expectedRunId: Some(runId), expectedEpoch: boundEpoch)
     }
 
     func resumeAfterApproval(): Result<RunTransition> {
-        updateState(runtime.resumeAfterApproval())
+        runtime.resumeAfterApproval(expectedRunId: Some(runId), expectedEpoch: boundEpoch)
+    }
+
+    func suspend(reason: SuspensionReason): Result<RunTransition> {
+        let from = state()
+        let settlement = match (runtime.suspend(
+            reason, 1000, expectedRunId: Some(runId), expectedEpoch: boundEpoch
+        )) {
+            case Result.Ok(value) => value
+            case Result.Err(error) => return Result.Err(error)
+        }
+        let transition = RunTransition(
+            settlement.run.transitionSequence,
+            from,
+            settlement.run.state,
+            suspensionReasonCode(reason)
+        )
+        recordSettledTerminal(settlement.run.state)
+        bindModelInputTaskWitness180(settlement)
+        settlement.run.returnOwnedLaneView159()
+        Result.Ok(transition)
+    }
+
+    func markPressureAnnounced(): Bool {
+        lock.lock()
+        try {
+            if (pressureAnnouncedValue) { false } else { pressureAnnouncedValue = true; true }
+        } finally { lock.unlock() }
     }
 
     func finish(
@@ -708,7 +778,9 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
         reason!: String = ""
     ): Result<RunTransition> {
         let from = state()
-        let settlement = match (runtime.finish(terminal, 1000, reason: reason)) {
+        let settlement = match (runtime.finish(
+            terminal, 1000, reason: reason, expectedRunId: Some(runId), expectedEpoch: boundEpoch
+        )) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
@@ -724,21 +796,23 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
             settlement.run.state,
             reason
         )
+        recordSettledTerminal(settlement.run.state)
         bindModelInputTaskWitness180(settlement)
-        setState(settlement.run.state)
         Result.Ok(transition)
     }
 
     func beginCancellationSettlement(epoch: Int64): Result<Unit> {
         match (runtime.beginCancellationSettlement(runId, epoch)) {
             case Result.Err(error) => Result.Err(error)
-            case Result.Ok(_) => setState(RunState.Cancelling); Result.Ok(())
+            case Result.Ok(_) => Result.Ok(())
         }
     }
 
     func settleCancellation(reason: CancellationReason): Result<Array<RunTransition>> {
         let from = state()
-        let settlement = match (runtime.cancel(1000, reason: Some(reason))) {
+        let settlement = match (runtime.cancel(
+            1000, reason: Some(reason), expectedRunId: Some(runId), expectedEpoch: boundEpoch
+        )) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
@@ -749,10 +823,10 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
     private func cancellationSettlementFrame159(settlement: RuntimeSettlement, from: RunState,
         reason: CancellationReason): Result<Array<RunTransition>> {
         let terminal = settlement.run.state
-        let transitions = if (from == RunState.Cancelling) {
+        let transitions = if (from == RunState.Cancelling || from == RunState.Suspended) {
             [RunTransition(
                 settlement.run.transitionSequence,
-                RunState.Cancelling,
+                from,
                 terminal,
                 reason.code
             )]
@@ -772,25 +846,18 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
                 )
             ]
         }
+        recordSettledTerminal(terminal)
         bindModelInputTaskWitness180(settlement)
-        setState(terminal)
         Result.Ok(transitions)
     }
 
-    private func updateState(result: Result<RunTransition>): Result<RunTransition> {
-        match (result) {
-            case Result.Ok(value) =>
-                setState(value.to)
-                Result.Ok(value)
-            case Result.Err(error) => Result.Err(error)
-        }
-    }
-    private func setState(value: RunState): Unit {
+    private func recordSettledTerminal(value: RunState): Unit {
         lock.lock()
-        try { currentState = value } finally { lock.unlock() }
+        try { settledTerminalState = Some(value) } finally { lock.unlock() }
     }
 
     func bindRuntimeCancellation(epoch: Int64): Result<Unit> {
+        bindEpoch(epoch)
         let registration = match (runtime.bindCancellationParent(runId, epoch, source.token)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
@@ -923,47 +990,61 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
     func contextBoundaryPrepareRequired(): Bool { lock.lock(); try { boundaryPrepareRequired } finally { lock.unlock() } }
     func didPrepareContextBoundary(): Unit { lock.lock(); try { boundaryPrepareRequired = false } finally { lock.unlock() } }
 
-    // Same live control serials; no physical debt is acknowledged by data capture.
-    func contextBoundaryControlValue(): AgentValue {
+    // Captures live control serials into typed ContextBoundaryState; no
+    // physical debt is acknowledged by data capture.
+    func captureContextBoundaryState(
+        point: ContextBoundaryPoint,
+        threadId: ThreadId,
+        epoch: Int64,
+        contextDigest: String,
+        laneDigest: String,
+        wallStartMillis: Int64,
+        usageOverride!: ?ExecutionUsage = None
+    ): ContextBoundaryState {
+        let liveState = state()
         lock.lock(); try {
-            if (closed || currentState != RunState.Running || activeRequestId != "" || activeBatchId.isSome() ||
+            if (closed || liveState != RunState.Running || activeRequestId != "" || activeBatchId.isSome() ||
                 !scheduledToolSlots.isEmpty() || pendingContextRead.isSome() || pendingOwnedExecution.isSome() || pendingOwnedParent.isSome()) {
                 throw IllegalStateException("context boundary control is not settled") }
-            objectValue([ValueField("request_serial", integerValue(requestCounter)), ValueField("turn_serial", integerValue(turnCounter)),
-                ValueField("batch_serial", integerValue(batchCounter)), ValueField("context_read_serial", integerValue(contextReadCounter)),
-                ValueField("active_turn_id", textValue(match (activeTurnId) { case Some(value) => value.value; case None => "" })),
-                ValueField("budget_mode", textValue(budgetModeName(budgetModeValue))), ValueField("drain_attempts", integerValue(drainAttemptsValue)),
-                ValueField("deadline_millis", integerValue(ledger.deadlineMillis))])
+            let usage = usageOverride.getOrDefault({ => ledger.snapshot() })
+            ContextBoundaryState(
+                point, threadId, epoch, contextDigest, laneDigest, wallStartMillis, usage,
+                recentStats: ledger.recentStats(),
+                requestSerial: requestCounter,
+                turnSerial: turnCounter,
+                batchSerial: batchCounter,
+                contextReadSerial: contextReadCounter,
+                activeTurnId: match (activeTurnId) { case Some(v) => Some(v.value); case None => None }
+            )
         } finally { lock.unlock() }
     }
-    func restoreContextBoundaryControl(value: AgentValue): Unit {
-        contextBoundaryShape(value, ["request_serial", "turn_serial", "batch_serial", "context_read_serial", "active_turn_id",
-            "budget_mode", "drain_attempts", "deadline_millis"])
+
+    func restoreContextBoundaryState(boundary: ContextBoundaryState): Unit {
+        let liveState = state()
         lock.lock(); try {
-            if (closed || currentState != RunState.Running || activeRequestId != "" || activeBatchId.isSome() ||
+            if (closed || liveState != RunState.Running || activeRequestId != "" || activeBatchId.isSome() ||
                 !scheduledToolSlots.isEmpty() || !preparationInputs.isEmpty() || pendingContextRead.isSome() ||
-                pendingOwnedExecution.isSome() || pendingOwnedParent.isSome() || contextUpdate.isSome() ||
-                ledger.deadlineMillis != contextBoundaryInteger(value, "deadline_millis")) {
+                pendingOwnedExecution.isSome() || pendingOwnedParent.isSome() || contextUpdate.isSome()) {
                 throw IllegalStateException("context boundary cannot replace a live physical owner") }
-            requestCounter = contextBoundaryInteger(value, "request_serial")
-            turnCounter = contextBoundaryInteger(value, "turn_serial")
-            batchCounter = contextBoundaryInteger(value, "batch_serial")
-            contextReadCounter = contextBoundaryInteger(value, "context_read_serial")
-            drainAttemptsValue = contextBoundaryInteger(value, "drain_attempts")
-            budgetModeValue = match (contextBoundaryText(value, "budget_mode")) {
-                case "normal" => BudgetMode.Normal; case "pressure" => BudgetMode.Pressure
-                case "draining" => BudgetMode.Draining; case "exhausted" => BudgetMode.Exhausted
-                case _ => throw IllegalArgumentException("unsupported context boundary budget mode") }
-            let turn = contextBoundaryText(value, "active_turn_id")
-            if (turn != "" && turn != runId.value + "-turn-" + turnCounter.toString()) {
-                throw IllegalArgumentException("context boundary stable turn identity changed") }
-            activeTurnId = if (turn == "") { None } else { Some(TurnId(turn)) }
+            requestCounter = boundary.requestSerial
+            turnCounter = boundary.turnSerial
+            batchCounter = boundary.batchSerial
+            contextReadCounter = boundary.contextReadSerial
+            if (let Some(turn) <- boundary.activeTurnId) {
+                if (turn != runId.value + "-turn-" + turnCounter.toString()) {
+                    throw IllegalArgumentException("context boundary stable turn identity changed") }
+                activeTurnId = Some(TurnId(turn))
+            } else {
+                activeTurnId = None
+            }
+            let _ = ledger.restore(boundary.usage, stats: boundary.recentStats)
         } finally { lock.unlock() }
     }
 
     func atModelLaneSafeCut(): Bool {
+        let liveState = state()
         lock.lock()
-        try { currentState == RunState.Running && activeRequestId == "" &&
+        try { liveState == RunState.Running && activeRequestId == "" &&
             activeBatchId.isNone() && scheduledToolSlots.isEmpty() }
         finally { lock.unlock() }
     }
@@ -1068,89 +1149,28 @@ class CoreRunControl <: PaidExecutionFailureSink173 & PlanCopyDataConsumer204 {
         })
     }
 
-    // Admission only: the ledger reports facts and the callers decide the
-    // action. A rejected reserve no longer cancels the run — the work-turn
-    // loop converts an exhausted work budget into a bounded graceful drain,
-    // and only true hard violations reach the failure path.
-    //
-    // Model-request charges issued while the run is Draining are routed
-    // into the drain ledger bucket (BudgetChargeClass.Drain): work can
-    // never consume drain headroom, and the bounded drain never dies on
-    // maxModelRequests. Cumulative token/cost parts of the charge stay in
-    // the shared fungible buckets.
     func reserve(charge: BudgetCharge): Result<ExecutionUsage> {
-        if (budgetMode() == BudgetMode.Draining &&
-            charge.chargeClass == BudgetChargeClass.Work &&
-            charge.modelRequests > 0) {
-            return ledger.reserve(BudgetCharge(
-                turns: charge.turns,
-                modelRequests: charge.modelRequests,
-                chargeClass: BudgetChargeClass.Drain,
-                toolCalls: charge.toolCalls,
-                toolsStarted: charge.toolsStarted,
-                inputTokens: charge.inputTokens,
-                outputTokens: charge.outputTokens,
-                costMicros: charge.costMicros
-            ))
-        }
         ledger.reserve(charge)
     }
 
-    func budgetMode(): BudgetMode {
-        lock.lock()
-        try { budgetModeValue } finally { lock.unlock() }
+    func wallStartedAtMillis(): Int64 {
+        lock.lock(); try { wallStartedAtMillisValue } finally { lock.unlock() }
     }
 
-    func enterPressure(): Bool {
-        advanceBudgetMode(BudgetMode.Pressure)
-    }
-
-    func beginDraining(): Bool {
-        advanceBudgetMode(BudgetMode.Draining)
-    }
-
-    func markExhausted(): Bool {
-        advanceBudgetMode(BudgetMode.Exhausted)
-    }
-
-    func restoreDraining(): Unit {
-        lock.lock()
-        try { budgetModeValue = BudgetMode.Draining } finally { lock.unlock() }
-    }
-
-    private func advanceBudgetMode(mode: BudgetMode): Bool {
-        lock.lock()
-        try {
-            if (budgetModeRank(mode) <= budgetModeRank(budgetModeValue)) {
-                return false
+    func restoreWallStart(startedAtMillis: Int64): Unit {
+        lock.lock(); try {
+            if (startedAtMillis > 0 && startedAtMillis < wallStartedAtMillisValue) {
+                wallStartedAtMillisValue = startedAtMillis
             }
-            budgetModeValue = mode
-            true
-        } finally {
-            lock.unlock()
-        }
-    }
-
-    private func budgetModeRank(mode: BudgetMode): Int64 {
-        match (mode) {
-            case BudgetMode.Normal => 0
-            case BudgetMode.Pressure => 1
-            case BudgetMode.Draining => 2
-            case BudgetMode.Exhausted => 3
-        }
-    }
-
-    func drainAttempts(): Int64 {
-        lock.lock()
-        try { drainAttemptsValue } finally { lock.unlock() }
-    }
-
-    func incrementDrainAttempts(): Int64 {
-        lock.lock()
-        try {
-            drainAttemptsValue += 1
-            drainAttemptsValue
         } finally { lock.unlock() }
+    }
+
+    func wallElapsedMillis(): Int64 {
+        max(0, agentUtcMillis() - wallStartedAtMillis())
+    }
+
+    func budgetMode(): BudgetMode {
+        ledger.mode()
     }
 
     func requestCancel(

@@ -2,8 +2,8 @@ package pure_provider_runtime
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Opt-in Tool-only transport. A descriptor is data, never a Host grant.
 // The worker cannot replace a frozen service or add its execution arguments.

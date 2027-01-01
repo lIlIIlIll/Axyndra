@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_store.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func readonlyTreeWorkspacePlan(): NormalizedOperationPlan {
     let original = readViewContractRootPlan()
@@ -102,7 +102,7 @@ class ReadonlyTreeFixture {
     func settle(operation: OperationId, parent: OperationId, outcome: OperationOutcome): Result<Unit> {
         let row = database.query("SELECT reserved_receipt_id FROM operation_effect_records WHERE operation_id=?",
             [SqlParameter.Text(operation.value)])[0]
-        settleFixtureDerived(store, operation, (if (operation.value == leaf.value) { leafPlan } else { childPlan }), run, parent, VNextOperationReceipt(row.required(0), operation, outcome,
+        settleFixtureDerived(store, operation, (if (operation.value == leaf.value) { leafPlan } else { childPlan }), run, parent, OperationReceipt(row.required(0), operation, outcome,
             objectValue([ValueField("fixture", boolValue(true))]), objectValue([]), 20))
     }
     func settleRootUnknown(): Unit {
@@ -110,7 +110,7 @@ class ReadonlyTreeFixture {
             rootPlan, OperationAttemptStage.Executing, Result<ToolInvocationResult>.Err(AgentError(
                 AgentErrorKind.RecoveryRequired, "tree.cleanup_pending", "descendant cleanup remains owned")),
             "receipt-tree-root", 20, expectedRunId: Some(run), expectedEpoch: Some(epoch)).value().getOrThrow()
-        expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()) &&
+        expect(isStoreResolutionCommitted(resolved) &&
             database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE operation_id='tree-root' AND outcome='unknown'") == 1,
             "actual Runtime atomically commits the root Unknown Receipt and canonical ToolResult")
     }

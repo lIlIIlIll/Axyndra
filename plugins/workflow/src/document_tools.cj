@@ -3,8 +3,8 @@ package workflow_plugin
 import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func workflowDocumentSnapshot(input: AgentValue, key: String): AgentValue {
     let envelope = input.field(CONTEXT_READ_INPUT_FIELD) ?? nullValue()

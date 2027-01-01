@@ -3,8 +3,8 @@ package memory_plugin
 import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func memoryTextNonblankFragment(value: AgentValue): AgentValue {
     memoryPolicyFields(value, ["schema", "action", "snapshot_digest", "page_id", "field_digest", "offset", "total", "text"])

@@ -3,8 +3,8 @@ package agent_history
 import agent_app_protocol.*
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only the existing redacted inspection DTO is rendered. Raw prompts, arguments,
 // Receipt details and artifact content are never added by this serializer.

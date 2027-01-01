@@ -1,7 +1,7 @@
 package sqlite_run_repository_contract
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_domain.*
 import agent_store.*
 import persistence_runtime.*
@@ -618,7 +618,7 @@ func outputLimitRetryConcurrentPrepareRace(database: SqliteDatabase): Unit {
     let rightWon = rightResult.isOk()
     let winnerId = if (leftWon) { left.id.value } else { right.id.value }
     let activeAttemptId = fixture.repository.continuation(fixture.runId)
-        .value().getOrThrow().runningModel.getOrThrow().activeAttemptId.value
+        .value().getOrThrow().modelCheckpoint().getOrThrow().activeAttemptId.value
     expect(bothReady && leftWon != rightWon && activeAttemptId == winnerId &&
         fixture.database.scalarInt(
             "SELECT COUNT(*) FROM model_attempts WHERE run_id=" + sqliteText(fixture.runId.value)
@@ -799,9 +799,10 @@ class OutputLimitRecoveryFixture {
         this.childWirePolicyDigest = childWireDigest
         this.childPolicy = childPolicy
 
-        let parentCheckpoint = RunningModelCheckpoint(
+        let parentCheckpoint = ModelCheckpoint(
             semanticRequestId, parentCanonical, parentSemanticDigest, parentWireDigest,
-            parentAttemptId, parentAttemptId, stableTurnId, parentRequestId, 1
+            parentAttemptId, parentAttemptId, ModelDecisionId("decision-" + parentAttemptId.value),
+            UsageRecordId("usage-" + parentAttemptId.value), stableTurnId, parentRequestId, 1
         )
         let parentContinuation = recoveryContinuation(
             runId, sessionId, model, parentCheckpoint,
@@ -894,20 +895,11 @@ class OutputLimitRecoveryChild {
         this.stableRequestId = fixture.childRequestId
     }
 
-    public func checkpoint(fixture: OutputLimitRecoveryFixture): RunningModelCheckpoint {
-        RunningModelCheckpoint(
+    public func checkpoint(fixture: OutputLimitRecoveryFixture): ModelCheckpoint {
+        ModelCheckpoint(
             semanticRequestId, canonicalRequest, semanticRequestDigest, wirePolicyDigest,
-            originalAttemptId, activeAttemptId, stableTurnId, stableRequestId, 2,
-            modelRequests: 1,
-            workModelRequests: 1,
-            inputTokens: 100,
-            outputTokens: 20,
-            reasoningTokens: 5,
-            cacheReadTokens: 30,
-            cacheWriteTokens: 10,
-            costMicros: Some(130),
-            lastInputTokens: 100,
-            lastOutputTokens: 20
+            originalAttemptId, activeAttemptId, ModelDecisionId("decision-" + activeAttemptId.value),
+            UsageRecordId("usage-" + activeAttemptId.value), stableTurnId, stableRequestId, 2
         )
     }
 
@@ -999,7 +991,7 @@ func recoveryRequestCanonical(policy: ResolvedModelRequestPolicy): AgentValue {
 
 func recoveryContinuation(
     fixture: OutputLimitRecoveryFixture,
-    checkpoint: RunningModelCheckpoint,
+    checkpoint: ModelCheckpoint,
     requested: RequestedModelPolicy,
     capabilities: ModelExecutionCapabilitiesSnapshot,
     resolverVersion: UInt32,
@@ -1015,21 +1007,30 @@ func recoveryContinuation(
     runId: RunId,
     sessionId: SessionId,
     model: String,
-    checkpoint: RunningModelCheckpoint,
+    checkpoint: ModelCheckpoint,
     requested: RequestedModelPolicy,
     capabilities: ModelExecutionCapabilitiesSnapshot,
     resolverVersion: UInt32
 ): RunContinuation {
+    let _ = sessionId
     RunContinuation(
-        RunContinuationKind.RunningModel, runId, sessionId, model,
-        "Use the frozen fixture request.", checkpoint, requested, capabilities,
-        system: "fixture system",
-        thinking: ThinkingLevel.Medium,
-        serviceTier: "priority",
-        cachePolicy: ModelCachePolicy.StablePrefix,
-        cacheKey: "recovery-cache",
-        parallelToolCalls: true,
-        resolverVersion: resolverVersion
+        runId, LaneId("main"), SemanticTurnId(checkpoint.stableTurnId), 0,
+        RunExecutionPhase.ModelEffectPending(checkpoint),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            model,
+            "Use the frozen fixture request.",
+            system: "fixture system",
+            thinking: ThinkingLevel.Medium,
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities),
+            serviceTier: "priority",
+            cachePolicy: ModelCachePolicy.StablePrefix,
+            cacheKey: "recovery-cache",
+            parallelToolCalls: true,
+            resolverVersion: resolverVersion
+        ))
     )
 }
 
@@ -1050,7 +1051,7 @@ func acceptOutputLimitRetry(
     let savedParent = fixture.repository.modelAttempt(fixture.parentAttemptId).value().getOrThrow()
     let savedChild = fixture.repository.modelAttempt(candidate.id).value().getOrThrow()
     let savedContinuation = fixture.repository.continuation(fixture.runId).value().getOrThrow()
-    let checkpoint = savedContinuation.runningModel.getOrThrow()
+    let checkpoint = savedContinuation.modelCheckpoint().getOrThrow()
     expect(savedParent.lifecycle == ModelAttemptLifecycle.Abandoned &&
         savedParent.failureKind == fixture.parent.failureKind &&
         savedChild.attemptNo == 2 && savedChild.parentAttemptId.isSome() &&
@@ -1060,13 +1061,9 @@ func acceptOutputLimitRetry(
         checkpoint.canonicalRequest.field("thinking").getOrThrow().text == "low" &&
         checkpoint.activeAttemptId.value == candidate.id.value &&
         checkpoint.originalAttemptId.value == fixture.parentAttemptId.value &&
-        checkpoint.modelRequests == 1 && checkpoint.inputTokens == 100 &&
-        checkpoint.outputTokens == 20 && checkpoint.reasoningTokens == 5 &&
-        checkpoint.cacheReadTokens == 30 && checkpoint.cacheWriteTokens == 10 &&
-        checkpoint.costMicros == Some(130) &&
         fixture.parent.semanticRequestDigest != savedChild.semanticRequestDigest &&
         fixture.parent.wirePolicyDigest != savedChild.wirePolicyDigest,
-        "legal recovery persists its A2 policy, changed digest, and carried usage counters")
+        "legal recovery persists its A2 policy and changed digest without duplicating usage counters")
 }
 
 func rejectOutputLimitRetry(
@@ -1156,8 +1153,9 @@ func outputLimitRecoveryStoreFingerprint(fixture: OutputLimitRecoveryFixture): S
         "SELECT last_sequence FROM app_run_event_heads WHERE run_id=" + run
     )[0].required(0)
     let continuations = fixture.database.query(
-        "SELECT COALESCE(group_concat(payload || '|' || active_attempt_id,char(10)),'') " +
-            "FROM run_continuations WHERE run_id=" + run
+        "SELECT COALESCE(group_concat(f.payload || '|' || COALESCE(c.active_attempt_id,''),char(10)),'') " +
+            "FROM run_continuations c JOIN run_continuation_facts f " +
+            "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id=" + run
     )[0].required(0)
     attempts + "\n--events--\n" + events + "\n--event-head--\n" + eventHead +
         "\n--continuation--\n" + continuations

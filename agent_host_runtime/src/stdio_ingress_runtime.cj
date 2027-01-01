@@ -6,8 +6,8 @@ import agent_runtime.*
 import agent_extension_runtime.*
 import tool_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Trusted local frontend composition. This borrows the existing catalog,
 // gateway, Runtime registry, IDs and plugin host; its single ingress owner
@@ -63,7 +63,7 @@ public class HostStdioIngressRuntime {
             let paid = window.reserveContextBeforeConstruction180()
             let context = ToolInvocationContext(run, SessionId(grant.maintenanceThread.value), grant.context.capabilities,
                 epoch: started.epoch, cancellation: token, toolContext: contextForRoot(workspaceRoot),
-                budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1, deadlineMillis: min(grant.binding.expiresAtMillis, agentUtcMillis() + 5000)),
+                budget: hostLedger(maxToolCalls: Some(1), maxConcurrentTools: 1, deadlineMillis: Some(min(grant.binding.expiresAtMillis, agentUtcMillis() + 5000))),
                 ownedInvocationData180: Some(paid))
             window.context180 = Some(context)
             context.setOwnedTaskHandler({ name, actualFuture => runtime.ownTask(name, actualFuture,
@@ -102,7 +102,7 @@ public class HostStdioIngressRuntime {
 
     func executeExternalTool(connection: ExternalIngressConnection, request: ExternalRequestId,
         call: ToolCall, approvalDecision!: ?ApprovalDecision = None,
-        budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+        budget!: ResourceLedger = hostLedger(maxConcurrentTools: 1),
         receivedFrame!: ?ExternalReceivedFrame = None, dataReturn180!: ?HostCanonicalInputReturn180 = None<HostCanonicalInputReturn180>): Result<ToolInvocationResult> {
         canonicalTools.executeExternalTool(connection, request, call, approvalDecision: approvalDecision,
             budget: budget, receivedFrame: receivedFrame, dataReturn180: dataReturn180)

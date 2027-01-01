@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func latestViewDescriptorTestPolicy():AgentValue{
     objectValue([ValueField("schema",textValue(ROW_JOURNAL_LATEST_VIEW_SCHEMA)),

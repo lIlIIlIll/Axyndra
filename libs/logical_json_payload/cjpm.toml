@@ -6,8 +6,8 @@ description = "Shared neutral JSON framing and original logical allocation custo
 output-type = "static"
 
 [dependencies]
-"yjson" = { git = "https://github.com/lIlIIlIll/yjson.git", tag = "0.1.0", output-type = "static" }
-"yjson_support" = { path = "../yjson_support", output-type = "static" }
+"oros" = { path = "../../vendor/oros/src/core", output-type = "static" }
+"json_support" = { path = "../json_support", output-type = "static" }
 
 [target.x86_64-unknown-linux-gnu]
   [target.x86_64-unknown-linux-gnu.bin-dependencies]

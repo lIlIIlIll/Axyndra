@@ -9,8 +9,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_DOCUMENT_WINDOW_DATA_SCHEMA="axyndra.document-data-query/v2"
 
@@ -91,7 +91,7 @@ public class HostDocumentWindowDataPreparation {
     }
     public func prepare(session:HostDocumentDataSession):Result<AgentValue>{
         let selected=HostFixedProviderDataScope(host,configuration,provider,generation,ThreadId(context.sessionId.value),context.cancellation,
-            context.budget.processLimits,call.callId,started+Duration.second*5,{=>currentData()},
+            context.budget.budget().processLimits,call.callId,started+Duration.second*5,{=>currentData()},
             {=>hostDocumentPreparationCurrent(host,configuration,generation,context,binding)})
         scope=Some(selected)
         try{selected.run(session,{_=>prepareBody(session)})}finally{scope=None}

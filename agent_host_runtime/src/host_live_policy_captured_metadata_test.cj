@@ -7,8 +7,8 @@ import std.fs.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func metadata264Require<T>(result:Result<T>):T{
     match(result){case Result.Ok(value)=>value;case Result.Err(error)=>throw IllegalStateException(error.code)}

@@ -11,8 +11,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class OwnedDapCleanupProbe <: HostManagedChannelCleanupObserver {
     private let lock=Mutex()
@@ -115,7 +115,7 @@ class PluginDapOwnedScopeCleanupTests {
                 let writes=f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL)
                 let outcome=f.actual.product.vnext.executeCanonicalTool(SessionId(thread),productCapabilities(),
                     ToolCall("caller-never-derived",HOST_MANAGED_CHANNEL_SPAWN_TOOL,input),
-                    budget:ExecutionBudget(maxToolCalls:32,maxConcurrentTools:1))
+                    budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(32),maxConcurrentTools:1)))
                 @Expect(managedRejected(outcome));@Expect(f.actual.commandCount("adapter-start"),1)
                 @Expect(f.receipts(HOST_MANAGED_CHANNEL_SPAWN_TOOL),spawns);                @Expect(f.receipts(HOST_MANAGED_CHANNEL_WRITE_TOOL),writes)
                 f.stop(thread)

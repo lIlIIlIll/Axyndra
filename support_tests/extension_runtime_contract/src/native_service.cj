@@ -6,8 +6,8 @@ import agent_extension_runtime.*
 import legacy_extension_runtime.*
 import std.env.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func nativeServiceIdentity(thread: String, sequence: String): JavaScriptHostInvocationIdentity {
     JavaScriptHostInvocationIdentity(threadId: thread, runId: "service-run-" + sequence,

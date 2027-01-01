@@ -7,8 +7,8 @@ import agent_store.*
 import tool_runtime.*
 import std.fs.*
 import std.env.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func expect(value: Bool, message: String): Unit {
     if (!value) { throw IllegalStateException(message) }
@@ -160,7 +160,7 @@ class ExternalDerivedFixture {
             lane, InvocationContextProjection()).value().getOrThrow()
         parentContext = ToolInvocationContext(admission.run.runId, SessionId(thread.value), caps,
             epoch: admission.run.epoch, cancellation: admission.cancellationToken,
-            toolContext: toolContext, budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1),
+            toolContext: toolContext, budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)),
             toolSetSnapshot: Some(admission.run.lane.toolSet))
         pipeline = ToolPipeline(catalog, store, audit, ids)
         let unsealed = ready(pipeline.prepare(parentContext, call))
@@ -255,7 +255,7 @@ func externalDerivedCase(mode: String): Unit {
                     fixture.probe.calls == 1, "the admitted child executes its exact original pipeline once")
                 let receiptRun = parentContext.runId
                 let verification = objectValue([ValueField("sentinel", textValue("kept"))])
-                let receipt = VNextOperationReceipt("receipt-" + child.operationId.value, child.operationId,
+                let receipt = OperationReceipt("receipt-" + child.operationId.value, child.operationId,
                     OperationOutcome.Completed, output.output, verification, agentUtcMillis())
                 let expired = child.withReceiptBinding(true, { check => check })
                 expect(fixture.store.settleDerivedOperation(receiptRun, fixture.parent.operationId,
@@ -347,7 +347,7 @@ func externalDerivedCase(mode: String): Unit {
                 "only the original returned executor observation proves its exact Prepared cancellation; copied errors and naked tokens do not")
             let receiptRun = parentContext.runId
             child.withReceiptBinding(false, { binding => fixture.store.settleDerivedOperation(receiptRun, fixture.parent.operationId,
-                VNextOperationReceipt("receipt-" + child.operationId.value, child.operationId, OperationOutcome.Cancelled,
+                OperationReceipt("receipt-" + child.operationId.value, child.operationId, OperationOutcome.Cancelled,
                     objectValue([ValueField("error_code", textValue(failure.code))]), objectValue([]), agentUtcMillis()), binding) }).value().getOrThrow()
             expect(fixture.database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='cancelled'") == 1 &&
                 fixture.database.scalarInt("SELECT COUNT(*) FROM operations WHERE state='recovery_required'") == 0 &&

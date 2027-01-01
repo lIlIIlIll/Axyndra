@@ -699,10 +699,19 @@ public class LegacyTodoApplication {
         this.actual=actual;this.database=database;projection=LegacyTodoProductProjection(product,database)
     }
     public func handle(input: String): Result<ApplicationResponse>{
-        match(router.route(input)){
-            case Result.Err(error)=>Result.Err(error)
-            case Result.Ok(RoutedInput.Command(ClientCommand.Builtin("todo",args)))=>handleTodoSlash(projection,actual.id(),args)
-            case _=>Result.Err(AgentError(AgentErrorKind.InvalidInput,"oracle.todo_only","historical oracle only accepts Todo slash input"))}
+        let trimmed = input.trimAscii()
+        if (!trimmed.startsWith("/")) {
+            return Result.Err(AgentError(AgentErrorKind.InvalidInput,"oracle.todo_only","historical oracle only accepts Todo slash input"))
+        }
+        let parsed = match (parseCommandInput(trimmed)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(value) => value.tokens.map { token => token.value }
+        }
+        if (parsed.isEmpty() || parsed[0] != "/todo") {
+            return Result.Err(AgentError(AgentErrorKind.InvalidInput,"oracle.todo_only","historical oracle only accepts Todo slash input"))
+        }
+        let args = if (parsed.size > 1) { parsed[1..parsed.size].toArray() } else { Array<String>() }
+        handleTodoSlash(projection,actual.id(),args)
     }
     public func todoMarkdown(): Result<String>{todoMarkdownForSession(projection,actual.id())}
     public func replaceTodoMarkdown(markdown:String): Result<String>{replaceTodoMarkdownForSession(projection,actual.id(),markdown)}

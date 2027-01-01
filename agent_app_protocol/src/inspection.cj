@@ -1,8 +1,8 @@
 package agent_app_protocol
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Read-only, bounded projections for diagnostics. These types deliberately
 // carry identifiers, digests, counts, and decisions rather than prompt text,

@@ -1,8 +1,8 @@
 package agent_plugin_registry
 
 import agent_extension_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.fs.*
 import std.time.*
@@ -826,6 +826,13 @@ public open class PluginRegistry {
         } finally { registryLock.unlock() }
     }
 
+    private func withScopedStepInspection<T>(action: () -> T): T {
+        let previous = activeInspection
+        let memory = PluginRegistryStateMemory(metadataCustody)
+        activeInspection = Some(memory)
+        try { action() } finally { activeInspection = previous; memory.close() }
+    }
+
     private func installFirstDistributionLocked(entries: Array<DistributionPluginInstall>): PluginImportResult<Unit> {
         // The writer fence has reloaded both scopes. A concurrent operator
         // import must win even if the caller previously observed no records.
@@ -840,7 +847,7 @@ public open class PluginRegistry {
         deferLockWrite = true
         try {
             for (entry in entries) {
-                let installed = match (importLocalLocked(entry.root, scope)) {
+                let installed = match (withScopedStepInspection({ => importLocalLocked(entry.root, scope) })) {
                     case PluginImportResult.Ok(record) => record.descriptor
                     case PluginImportResult.Err(error) => return PluginImportResult.Err(error)
                 }
@@ -860,12 +867,12 @@ public open class PluginRegistry {
             for (index in 0..entries.size) {
                 let record = records[index]
                 if (entries[index].enabled) {
-                    match (setEnabledInScope(record.descriptor.namespace, true, Some(scope))) {
+                    match (withScopedStepInspection({ => setEnabledInScope(record.descriptor.namespace, true, Some(scope)) })) {
                         case PluginImportResult.Err(error) => return PluginImportResult.Err(error)
                         case PluginImportResult.Ok(_) => ()
                     }
                 } else {
-                    match (inspectLocked(record.descriptor.root)) {
+                    match (withScopedStepInspection({ => inspectLocked(record.descriptor.root) })) {
                         case PluginPackageResult.Err(error) => return pluginImportError(error.code, error.message)
                         case PluginPackageResult.Ok(actual) =>
                             if (record.contentLock == "" || actual.contentDigest != record.contentLock) {

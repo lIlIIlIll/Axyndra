@@ -9,8 +9,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 @Test
 class PluginProgramInputAttachmentTests {
@@ -18,7 +18,7 @@ class PluginProgramInputAttachmentTests {
     func absentOperatorOptionKeepsOriginalSingleRootAndPublishesNoInput(): Unit {
         let f = ProgramDelegationFixture()
         try {
-            let budget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1))
             let result = f.completed(f.direct("input-attachment-default", f.input(code: "return 7;"), budget))
             try {
                 @Expect(!result.isError)
@@ -37,7 +37,7 @@ class PluginProgramInputAttachmentTests {
         let f = ProgramDelegationFixture(inputAttachment: true)
         try {
             let code = "return \"héllo🙂\\n\";"
-            let budget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1))
             let result = f.completed(f.direct("input-attachment-complete", f.input(code: code), budget))
             try {
                 @Expect(!result.isError)
@@ -71,7 +71,7 @@ class PluginProgramInputAttachmentTests {
         try {
             let code = "return await fetch(\"https://forbidden.invalid\");"
             let result = f.completed(f.direct("input-attachment-error", f.input(code: code),
-                ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1)))
+                ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1))))
             try {
                 @Expect(result.isError); @Expect(result.payloadLease.isSome())
                 let ref = httpIntentText(result.output, "program_artifact")
@@ -95,7 +95,7 @@ class PluginProgramInputAttachmentTests {
             let config = parseUnifiedJson(String.fromUtf8(File.readFrom(path)))
             config.field("plugins").getOrThrow().items[1].field("tool_input_attachments").getOrThrow().items[0].put("field", textValue("other"))
             File.writeTo(path, stringifyUnifiedJson(config).toArray())
-            let denied = f.direct("input-attachment-wrong-selector", f.input(code: "return 7;"), ExecutionBudget(maxToolCalls: 1))
+            let denied = f.direct("input-attachment-wrong-selector", f.input(code: "return 7;"), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1))))
             @Expect(match (denied) { case Result.Err(_) => true; case Result.Ok(ToolInvocationResult.Denied(_)) => true
                 case Result.Ok(ToolInvocationResult.Completed(value)) => value.isError; case _ => false })
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='tool_input_attached'"), 0)
@@ -110,13 +110,13 @@ class PluginProgramInputAttachmentTests {
         try {
             for (args in [objectValue([]), objectValue([ValueField("code", integerValue(7))]),
                 objectValue([ValueField("code", textValue("return 7;")), ValueField("host_plan", objectValue([]))])]) {
-                let denied = f.direct("input-attachment-malformed", args, ExecutionBudget(maxToolCalls: 1))
+                let denied = f.direct("input-attachment-malformed", args, ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1))))
                 @Expect(match (denied) { case Result.Err(_) => true; case Result.Ok(ToolInvocationResult.Denied(_)) => true
                     case Result.Ok(ToolInvocationResult.Completed(value)) => value.isError; case _ => false })
             }
             let denied = f.product.vnext.executeCanonicalTool(SessionId("input-attachment-no-read"),
                 CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke)]), ToolCall("input-no-read", f.name, f.input(code: "return 7;")),
-                budget: ExecutionBudget(maxToolCalls: 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1))))
             @Expect(match (denied) { case Result.Err(_) => true; case Result.Ok(ToolInvocationResult.Denied(_)) => true
                 case Result.Ok(ToolInvocationResult.Completed(value)) => value.isError; case _ => false })
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='tool_input_attached'"), 0)
@@ -158,8 +158,8 @@ class PluginProgramInputAttachmentTests {
     func explicitAttachmentNeverExpandsOriginalThirtyTwoByteProcessOutputBudget(): Unit {
         let f = ProgramDelegationFixture(inputAttachment: true)
         try {
-            let budget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1,
-                processLimits: ExecutionResourceLimits(maxOutputBytes: 32))
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1,
+                processLimits: ExecutionResourceLimits(maxOutputBytes: 32)))
             let outcome = f.direct("input-attachment-small-budget", f.input(code: "return 7;"), budget)
             @Expect(match (outcome) {
                 case Result.Err(_) => true
@@ -179,7 +179,7 @@ class PluginProgramInputAttachmentTests {
         let f = ProgramDelegationFixture(inputAttachment: true)
         try {
             let code = "return 7;"
-            let result = f.completed(f.direct("input-attachment-history", f.input(code: code), ExecutionBudget(maxToolCalls: 1)))
+            let result = f.completed(f.direct("input-attachment-history", f.input(code: code), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1)))))
             @Expect(!result.isError)
             let ref = httpIntentText(result.output, "program_artifact")
             let row = f.database.query("SELECT o.id,o.run_id,e.reserved_result_item_id,a.id,a.payload FROM operations o " +

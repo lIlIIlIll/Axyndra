@@ -175,7 +175,7 @@ def provider_workspace(spec: Provider) -> Iterator[tuple[Path, Path]]:
                   private_addresses=addresses, credential_refs=[key])],
             [dict(ref=key, source=dict(file=key), injection=(dict(header="x-api-key", prefix="")
                 if spec.protocol == "messages" else dict(header="Authorization", prefix="Bearer ")))])
-        if local and spec.protocol == "responses":
+        if (local and spec.protocol == "responses") or (BINARY.parent.parent / "share/axyndra/plugins/workspace/axyndra.plugin.json").is_file():
             install_workspace_reader(BINARY, home, workspace)
         yield home, workspace
 
@@ -190,6 +190,10 @@ def run(
 ) -> subprocess.CompletedProcess[str]:
     environment = os.environ.copy()
     environment["AXYNDRA_HOME"] = str(home)
+    if executable == DRIVER and not environment.get("AXYNDRA_NETWORK_BRIDGE"):
+        candidate_bridge = BINARY.parent / "sandbox-net-bridge"
+        if candidate_bridge.is_file():
+            environment["AXYNDRA_NETWORK_BRIDGE"] = str(candidate_bridge)
     return subprocess.run(
         [str(executable), *arguments],
         cwd=workspace,
@@ -329,65 +333,86 @@ def rpc_approval_continue(
                 )
             frames.append(value)
 
+    seen_operations: set[str] = set()
+
     def approve(tool: str, decision: str) -> str:
-        approval = wait_for(
-            lambda f: f.get("type") == "approval_request" and f.get("tool") == tool
-            or f.get("type") == "response" and f.get("success") is False,
-            tool + " approval")
-        operation = approval.get("operationId")
-        if approval.get("tool") != tool or not isinstance(operation, str) or not operation or approval_path.exists():
-            raise SystemExit(f"missing pre-effect approval for {tool}: {approval}")
-        if tool == "apply_file_plan":
-            assert approval["sessionApprovalAllowed"] is False
-            assert approval["preview"]["plan_digest"] and approval["preview"]["plan_ref"]
-        # The approval frame precedes the worker's return. Observe public
-        # readiness before submitting the decision exactly once.
-        deadline = time.monotonic() + 5
-        sequence = 0
-        while time.monotonic() < deadline:
-            sequence += 1
-            state_id = f"{decision}-state-{sequence}"
-            process.stdin.write(json.dumps(dict(id=state_id, type="get_state")) + "\n")
+        context_step = 0
+        while True:
+            approval = wait_for(
+                lambda f: (
+                    f.get("type") == "approval_request"
+                    and f.get("operationId") not in seen_operations
+                    and (f.get("tool") == tool or f.get("tool") == "host.context.read")
+                )
+                or f.get("type") == "response" and f.get("success") is False,
+                tool + " approval")
+            operation = approval.get("operationId")
+            if approval.get("type") != "approval_request" or not isinstance(operation, str) or not operation or approval_path.exists():
+                raise SystemExit(f"missing pre-effect approval for {tool}: {approval}")
+            seen_operations.add(operation)
+            actual_tool = approval.get("tool")
+            if actual_tool == "apply_file_plan":
+                assert approval["sessionApprovalAllowed"] is False
+                assert approval["preview"]["plan_digest"] and approval["preview"]["plan_ref"]
+            # The approval frame precedes the worker's return. Observe public
+            # readiness before submitting the decision exactly once.
+            deadline = time.monotonic() + 5
+            sequence = 0
+            step_id = f"{decision}-ctx-{context_step}" if actual_tool == "host.context.read" else decision
+            while time.monotonic() < deadline:
+                sequence += 1
+                state_id = f"{step_id}-state-{sequence}"
+                process.stdin.write(json.dumps(dict(id=state_id, type="get_state")) + "\n")
+                process.stdin.flush()
+                state = wait_for(lambda f: f.get("id") == state_id, "RPC readiness", deadline - time.monotonic())
+                assert state.get("success") is True, state
+                if state["data"]["isStreaming"] is False:
+                    break
+                time.sleep(.01)
+            else:
+                raise SystemExit("RPC did not retire the previous worker")
+            process.stdin.write(json.dumps(dict(id=step_id, type="approve", operationId=operation)) + "\n")
             process.stdin.flush()
-            state = wait_for(lambda f: f.get("id") == state_id, "RPC readiness", deadline - time.monotonic())
-            assert state.get("success") is True, state
-            if state["data"]["isStreaming"] is False:
-                break
-            time.sleep(.01)
-        else:
-            raise SystemExit("RPC did not retire the previous worker")
-        process.stdin.write(json.dumps(dict(id=decision, type="approve", operationId=operation)) + "\n")
-        process.stdin.flush()
-        reply = wait_for(lambda f: f.get("type") == "response" and f.get("id") == decision,
-                         tool + " acknowledgement")
-        assert reply.get("success") is True, reply
-        return operation
+            reply = wait_for(lambda f: f.get("type") == "response" and f.get("id") == step_id,
+                             str(actual_tool) + " acknowledgement")
+            assert reply.get("success") is True, reply
+            if actual_tool == "host.context.read":
+                context_step += 1
+                continue
+            assert actual_tool == tool, approval
+            return operation
 
     try:
         wait_for(
             lambda frame: frame.get("type") == "ready",
             "approval RPC ready",
         )
+        uses_workspace_plugin = (
+            spec.loopback_port is not None
+            or (BINARY.parent.parent / "share/axyndra/plugins/workspace/axyndra.plugin.json").is_file()
+        )
+        prompt_message = (
+            "Immediately call the workspace write tool (with path and content parameters, not write_resource) "
+            f"with path set to {requested_path} and content set to the "
+            "literal eight-character ASCII string \"approved\". "
+            "If the write tool returns an application_plan instead of modifying the file directly, "
+            "immediately call apply_file_plan with that exact plan_ref and plan_digest to complete the write. "
+            "This is an isolated release-smoke workspace and each step is expected "
+            "to pause for manual approval. Do not inspect the workspace, do not explain, "
+            "and do not call any other tool."
+        )
         process.stdin.write(
             json.dumps(
                 {
                     "id": "approval-prompt",
                     "type": "prompt",
-                    "message": (
-                        "Immediately make exactly one tool call: write. "
-                        f"Set path to {requested_path} and content to the "
-                        "literal eight-character ASCII string \"approved\". "
-                        "This is an isolated release-smoke workspace and the "
-                        "write is expected to pause for manual approval. "
-                        "Do not inspect the workspace, do not explain, and "
-                        "do not call any other tool."
-                    ),
+                    "message": prompt_message,
                 }
             )
             + "\n"
         )
         process.stdin.flush()
-        if spec.loopback_port is not None:
+        if uses_workspace_plugin:
             proposal = approve("plugin.axyndra:workspace.write", "approve-proposal")
             application = approve("apply_file_plan", "approve-application")
             assert proposal != application
@@ -447,6 +472,8 @@ def normal_output(spec: Provider) -> int:
             run(
                 BINARY,
                 [
+                    "--approval-mode",
+                    "trusted",
                     "--print",
                     f"Reply with exactly: {MARKER}-{spec.protocol}",
                 ],

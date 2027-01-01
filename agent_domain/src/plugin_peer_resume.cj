@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is a descriptive subset of one frozen peer.send plan. It supplies no
 // live source. Store must prove its original completed read at each handoff.

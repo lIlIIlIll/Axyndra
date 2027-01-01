@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_extension_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hostCheckedManagedRefreshDirectory(value: AgentValue, limits!: ServiceProtocolLimits = ServiceProtocolLimits()): AgentValue {
     let frozen = parseUnifiedJson(stringifyUnifiedJson(value), maxBytes: limits.maxDirectoryBytes)

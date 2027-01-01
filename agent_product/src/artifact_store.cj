@@ -4,8 +4,8 @@ import agent_host_runtime.*
 import agent_domain.*
 import agent_store.*
 import model_provider_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These names identify the shared owner's exact objects, never another root,
 // mutex, database, file handle, or retained-resource registry.

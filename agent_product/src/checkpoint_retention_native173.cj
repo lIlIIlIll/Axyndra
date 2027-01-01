@@ -5,8 +5,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_store.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These helpers only transport the complete real history. Native owns which
 // names and successful pairs constitute an active checkpoint; Kernel callers

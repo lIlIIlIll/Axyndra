@@ -3,8 +3,8 @@ package eval_plugin
 import std.collection.*
 import std.convert.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only previews and Host-confirmed references survive an invocation.
 class EvalObservedStream {

@@ -5,11 +5,12 @@ import agent_runtime.*
 import agent_extension_runtime.*
 import tool_runtime.*
 import std.collection.*
-import std.io.*
+import oros.bytes.ByteView
+import oros.io.Writer
 import std.sync.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is the original generic User approval error, not a Memory result or
 // Native completion. Actual rejected Parent Source is independently checked
@@ -24,24 +25,25 @@ func hostLivePolicyParentUserRejection(call:ToolCall,decision:ApprovalDecision):
         else{"user rejected the pending tool operation: "+reason},fields:fields)
 }
 
-private class HostLivePolicyOriginalOutputWriter263 <: OutputStream{
+private class HostLivePolicyOriginalOutputWriter263 <: Writer{
     private let writer:HostServiceArtifactWriter
     private let guard:()->Result<Unit>
     private let hash=SHA256()
     private var bytes:Int64=0
     private var finished=false
     init(writer:HostServiceArtifactWriter,guard:()->Result<Unit>){this.writer=writer;this.guard=guard}
-    public func write(raw:Array<Byte>):Unit{
+    public func write(raw: ByteView): Int64 {
         if(finished || raw.size>8388608-bytes){throw IllegalStateException("original complete Tool JSON exceeded its eight-MiB bound")}
         var offset:Int64=0
         while(offset<raw.size){
             match(guard()){case Result.Err(error)=>throw HostArtifactOperationFailure(error);case Result.Ok(_)=>()}
-            let end=min(raw.size,offset+16384);let part=raw[offset..end]
+            let end=min(raw.size,offset+16384);let part=raw.slice(offset,end-offset).toArray()
             match(writer.appendBytes(bytes,part,8388608)){case Result.Err(error)=>throw HostArtifactOperationFailure(error);case Result.Ok(_)=>()}
             hash.write(part);bytes+=part.size;offset=end
         }
+        raw.size
     }
-    public func flush():Unit{match(guard()){case Result.Err(error)=>throw HostArtifactOperationFailure(error);case Result.Ok(_)=>()}}
+    private func flush():Unit{match(guard()){case Result.Err(error)=>throw HostArtifactOperationFailure(error);case Result.Ok(_)=>()}}
     func finish():Unit{
         if(finished){throw IllegalStateException("same original output writer cannot finish twice")}
         flush();finished=true

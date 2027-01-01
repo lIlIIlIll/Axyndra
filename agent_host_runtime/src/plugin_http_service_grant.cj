@@ -6,8 +6,8 @@ import agent_extension_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_PLUGIN_HTTP_LIFECYCLE_TOOL = "host.plugin.http.lifecycle"
 let HOST_PLUGIN_HTTP_LIFECYCLE_IMPLEMENTATION = "host-plugin-http-lifecycle-v1"

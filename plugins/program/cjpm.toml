@@ -9,8 +9,8 @@
   "program_language" = { path = "language", output-type = "static" }
   "agent_domain" = { path = "../../agent_domain", output-type = "static" }
   "process4cj" = { path = "../../libs/process4cj", output-type = "static" }
-  "yjson" = { git = "https://github.com/lIlIIlIll/yjson.git", tag = "0.1.0", output-type = "static" }
-  "yjson_support" = { path = "../../libs/yjson_support", output-type = "static" }
+  "oros" = { path = "../../vendor/oros/src/core", output-type = "static" }
+  "json_support" = { path = "../../libs/json_support", output-type = "static" }
 
 [target.x86_64-unknown-linux-gnu]
   [target.x86_64-unknown-linux-gnu.bin-dependencies]

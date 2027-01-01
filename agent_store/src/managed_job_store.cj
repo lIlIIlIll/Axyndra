@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // All mutations below run in the existing Operation database transaction. Audit
 // witnesses bind existing facts; job status and budget stay in TaskRuntime.
@@ -68,18 +68,18 @@ func managedJobIdentityKeys(value: ManagedJobDeclaration): Array<String> {
 
 func requireManagedJobCompletedParent(transaction: SqliteTransaction, binding: ManagedJobLaunchBinding, now: Int64, settlement!: Bool = false): Unit {
     channelStoreRequire(settlement || binding.declaration.deadlineMillis > now)
-    let rows = transaction.query("SELECT o.normalized_plan,o.state,s.state,e.normalized_plan,r.thread_id,r.turn_id,r.epoch,r.state," +
-        "call.payload,call.provenance FROM operations o JOIN operation_state_registers s ON s.operation_id=o.id " +
+    let rows = transaction.query("SELECT o.normalized_plan,o.state,e.normalized_plan,r.thread_id,r.turn_id,r.epoch,r.state," +
+        "call.payload,call.provenance FROM operations o " +
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.tool_call_item_id=o.tool_call_item_id " +
         "JOIN runs r ON r.id=o.run_id JOIN items call ON call.id=o.tool_call_item_id AND call.thread_id=r.thread_id AND call.turn_id=r.turn_id " +
         "WHERE o.id=? AND o.run_id=? AND call.id=? AND call.kind='tool_call'",
         [SqlParameter.Text(binding.parentOperationId.value), SqlParameter.Text(binding.parentRunId.value), SqlParameter.Text(binding.parentItemId.value)])
     channelStoreRequire(rows.size == 1)
     let row = rows[0]
-    channelStoreRequire(row.required(1) == "committed" && row.required(2) == "committed" && row.required(0) == row.required(3) &&
-        modelPolicySha256Text(row.required(0)) == binding.planDigest && row.required(4) == binding.parentThreadId.value &&
-        row.required(6) == binding.parentEpoch.toString() &&
-        (settlement || ["running", "waiting_approval", "waiting_external", "completed"].contains(row.required(7))))
+    channelStoreRequire(row.required(1) == "committed" && row.required(0) == row.required(2) &&
+        modelPolicySha256Text(row.required(0)) == binding.planDigest && row.required(3) == binding.parentThreadId.value &&
+        row.required(5) == binding.parentEpoch.toString() &&
+        (settlement || ["running", "waiting_approval", "waiting_external", "completed"].contains(row.required(6))))
     for (key in managedJobIdentityKeys(binding.declaration)) {
         let identities = transaction.query("SELECT operation_id,run_id,thread_id,payload FROM audit_events WHERE kind=?", [SqlParameter.Text(key)])
         channelStoreRequire(identities.size == 1 && identities[0].required(0) == binding.parentOperationId.value &&
@@ -98,7 +98,7 @@ func requireManagedJobCompletedParent(transaction: SqliteTransaction, binding: M
     requireChannelStartupReceipt(transaction, serviceBinding, plan)
     let audits = transaction.query("SELECT payload FROM audit_events WHERE thread_id=? AND run_id=? AND operation_id=? AND kind='managed_job_reserved'",
         [SqlParameter.Text(binding.parentThreadId.value), SqlParameter.Text(binding.parentRunId.value), SqlParameter.Text(binding.parentOperationId.value)])
-    channelStoreRequire(audits.size == 1 && audits[0].required(0) == encodeStoredValue(managedJobAuditValue(binding, row.required(8), row.required(9))))
+    channelStoreRequire(audits.size == 1 && audits[0].required(0) == encodeStoredValue(managedJobAuditValue(binding, row.required(7), row.required(8))))
     let handoff = transaction.query("SELECT payload FROM audit_events WHERE thread_id=? AND run_id=? AND operation_id=? AND kind='operation_execution_handoff'",
         [SqlParameter.Text(binding.parentThreadId.value), SqlParameter.Text(binding.parentRunId.value), SqlParameter.Text(binding.parentOperationId.value)])
     channelStoreRequire(handoff.size == 1 && handoff[0].required(0) == encodeStoredValue(objectValue([
@@ -110,7 +110,7 @@ func requireManagedJobCompletedParent(transaction: SqliteTransaction, binding: M
     channelStoreRequire(receipts.size == 1 && receipts[0].required(1) == "completed" &&
         canonicalAgentValue(decodeStoredValue(receipts[0].required(2))) == canonicalAgentValue(managedJobLaunchOutput(binding)))
     let results = transaction.query("SELECT payload FROM items WHERE thread_id=? AND turn_id=? AND kind='tool_result'",
-        [SqlParameter.Text(binding.parentThreadId.value), SqlParameter.Text(row.required(5))])
+        [SqlParameter.Text(binding.parentThreadId.value), SqlParameter.Text(row.required(4))])
     var matches: Int64 = 0
     for (result in results) {
         match (decodeStoredThreadContent(result.required(0))) {

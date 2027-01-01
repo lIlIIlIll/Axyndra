@@ -4,8 +4,8 @@ import std.collection.*
 import std.convert.*
 import std.sort.sort
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One canonical JSON tree and the original pure protocol functions. These
 // are data/framing helpers; none admits an Operation, Source, I/O or callback.

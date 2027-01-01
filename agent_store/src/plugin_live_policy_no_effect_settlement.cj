@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only an actual User decision for this untouched waiting child reaches this
 // writer. Cancellation, an executor error and a worker rollback are separate
@@ -72,7 +72,7 @@ func settlePluginLivePolicyUserRejectedChildInTransaction(tx:SqliteTransaction,r
                                 journalStreamAdd(bindingExtent.bytes*12,readExtent.bytes*12))))
                         livePolicyRejectedErrorDetailOwned(error,owner,retained,guard)
                 }
-                let receipt=VNextOperationReceipt("receipt-"+child.value,child,OperationOutcome.Rejected,
+                let receipt=OperationReceipt("receipt-"+child.value,child,OperationOutcome.Rejected,
                     rejectionDetail,nullValue(),agentUtcMillis())
                 let noEffect=objectValue([ValueField("schema",textValue("axyndra.plugin-live-no-effect/v1")),
                     ValueField("parent_operation_id",textValue(parent.value)),ValueField("run_id",textValue(run.value)),

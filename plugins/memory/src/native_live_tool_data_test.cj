@@ -6,8 +6,8 @@ import std.collection.*
 import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func liveDataTestRequest(action:String,extra!:Array<ValueField>=[],sequence!:Int64=1):AgentValue{
     let fields=ArrayList<ValueField>([ValueField("schema",textValue(MEMORY_LIVE_TOOL_DATA_SCHEMA)),ValueField("action",textValue(action)),ValueField("sequence",integerValue(sequence))])

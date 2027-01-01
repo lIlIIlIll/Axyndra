@@ -3,8 +3,8 @@ package agent_store_contract
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func contextReadParentPlan(links: Array<ContextReadFactLink>): NormalizedOperationPlan {
     NormalizedOperationPlan("plugin.context.pending", objectValue([ValueField("prepared_content", textValue("observed data"))]),

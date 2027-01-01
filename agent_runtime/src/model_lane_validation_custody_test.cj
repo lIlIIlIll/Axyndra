@@ -3,8 +3,8 @@ package agent_runtime
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class LaneValidationRecordingSink233 <: ThreadCommitSink {
     private let delegate = InMemoryThreadCommitSink()
@@ -13,7 +13,7 @@ private class LaneValidationRecordingSink233 <: ThreadCommitSink {
         if (transition.modelLaneChange.isSome()) { captured = transition.modelLaneChange }
         delegate.commit(transition)
     }
-    public func recordOperationReceipt(runId: RunId, receipt: VNextOperationReceipt): Result<Unit> {
+    public func recordOperationReceipt(runId: RunId, receipt: OperationReceipt): Result<Unit> {
         delegate.recordOperationReceipt(runId, receipt)
     }
     public func recordRunTransition(threadId: ThreadId, turnId: SemanticTurnId, runId: RunId,

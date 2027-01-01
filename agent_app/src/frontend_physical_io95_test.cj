@@ -4,7 +4,7 @@ import agent_core.*
 import agent_domain.*
 import logical_json_payload.LogicalJsonOwnerReservation as AcpPhysicalPayment113
 import process4cj as acp_process113
-import yjson.JsonNode
+import oros.json.JsonNode
 import agent_product.*
 import agent_rpc.*
 import agent_runtime.*
@@ -19,8 +19,8 @@ import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 @When[os == "Linux"]
 foreign func dup(fd: Int32): Int32

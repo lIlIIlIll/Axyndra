@@ -32,7 +32,7 @@ public class ChildRunSpec {
     public let workspace: ChildWorkspaceView
     public let toolSet: ToolSetSnapshot
     public let skillIds: Array<String>
-    public let budget: ExecutionBudget
+    public let budget: ResourceBudget
     public let capabilityCeiling: CapabilitySet
     public let cancellation: CancellationToken
 
@@ -43,7 +43,7 @@ public class ChildRunSpec {
         workspace: ChildWorkspaceView,
         toolSet: ToolSetSnapshot,
         skillIds: Array<String>,
-        budget: ExecutionBudget,
+        budget: ResourceBudget,
         capabilityCeiling: CapabilitySet,
         cancellation: CancellationToken
     ) {
@@ -157,20 +157,20 @@ public class ChildBudgetPoolSnapshot {
 
 class ChildBudgetReservationRecord {
     let id: String
-    let budget: ExecutionBudget
-    init(id: String, budget: ExecutionBudget) { this.id = id; this.budget = budget }
+    let budget: ResourceBudget
+    init(id: String, budget: ResourceBudget) { this.id = id; this.budget = budget }
 }
 
 public class ChildBudgetLease {
     public let id: String
-    public let budget: ExecutionBudget
+    public let budget: ResourceBudget
     private let settleFn: (String, ExecutionUsage) -> Result<ChildBudgetPoolSnapshot>
     private let lock = Mutex()
     private var settled: Bool = false
 
     public init(
         id: String,
-        budget: ExecutionBudget,
+        budget: ResourceBudget,
         settleFn: (String, ExecutionUsage) -> Result<ChildBudgetPoolSnapshot>
     ) {
         this.id = id
@@ -206,12 +206,11 @@ public class ChildBudgetLease {
 
 // Per-parent child lifecycle, count, and concurrency authority. Cumulative
 // token/cost holds and actual usage are recorded in the parent's
-// ExecutionBudget, which also charges the parent Run's own model usage.
-// Turns, model requests, and tool calls remain per-Run dimensions.
-//
+// ResourceLedger, which also charges the parent Run's own model usage.
+// Work turns, model requests, and tool calls remain per-Run dimensions.
 public class ChildBudgetPool {
     private let lock = Mutex()
-    private let parent: ExecutionBudget
+    private let parent: ResourceLedger
     private let maxChildren: Int64
     private let maxConcurrentChildren: Int64
     private let reservations = ArrayList<ChildBudgetReservationRecord>()
@@ -219,7 +218,7 @@ public class ChildBudgetPool {
     private var totalChildrenStarted: Int64 = 0
 
     public init(
-        parent: ExecutionBudget,
+        parent: ResourceLedger,
         maxChildren: Int64,
         maxConcurrentChildren!: Int64 = 4
     ) {
@@ -231,7 +230,7 @@ public class ChildBudgetPool {
         this.maxConcurrentChildren = maxConcurrentChildren
     }
 
-    public func reserve(id: String, budget: ExecutionBudget): Result<ChildBudgetLease> {
+    public func reserve(id: String, budget: ResourceBudget): Result<ChildBudgetLease> {
         let normalizedId = id.trimAscii()
         if (normalizedId == "") {
             return childBudgetError("child.budget_id_empty", "child budget id must not be empty")
@@ -254,32 +253,38 @@ public class ChildBudgetPool {
                     "child.duplicate_budget_id", "child budget id is already reserved"
                 )
             }
-            if (parent.maxTotalInputTokens > 0 && budget.maxTotalInputTokens == 0) {
+            let parentBudget = parent.budget()
+            if (parentBudget.maxInputTokens.isSome() && budget.maxInputTokens.isNone()) {
                 return childBudgetError(
                     "child.unbounded_input_token_reservation",
                     "unbounded child input tokens cannot be reserved from a bounded parent"
                 )
             }
-            if (parent.maxTotalOutputTokens > 0 && budget.maxTotalOutputTokens == 0) {
+            if (parentBudget.maxOutputTokens.isSome() && budget.maxOutputTokens.isNone()) {
                 return childBudgetError(
                     "child.unbounded_output_token_reservation",
                     "unbounded child output tokens cannot be reserved from a bounded parent"
                 )
             }
-            if (parent.maxCostMicros > 0 && budget.maxCostMicros == 0) {
-                return childBudgetError(
-                    "child.unbounded_cost_reservation",
-                    "unbounded child cost cannot be reserved from a bounded parent"
-                )
-            }
-            if ((parent.maxTotalInputTokens > 0 && budget.maxTotalInputTokens == 0) ||
-                (parent.maxTotalOutputTokens > 0 && budget.maxTotalOutputTokens == 0)) {
+            if (parentBudget.maxTotalTokens.isSome() && budget.maxTotalTokens.isNone()) {
                 return childBudgetError(
                     "child.unbounded_token_reservation",
                     "unbounded child tokens cannot be reserved from a bounded parent"
                 )
             }
-            match (parent.reserveChildBudget(normalizedId, budgetUsage(budget))) {
+            if (parentBudget.maxCostMicros.isSome() && budget.maxCostMicros.isNone()) {
+                return childBudgetError(
+                    "child.unbounded_cost_reservation",
+                    "unbounded child cost cannot be reserved from a bounded parent"
+                )
+            }
+            let hold = ChildBudgetReservation(
+                inputTokens: budget.maxInputTokens,
+                outputTokens: budget.maxOutputTokens,
+                totalTokens: budget.maxTotalTokens,
+                costMicros: budget.maxCostMicros
+            )
+            match (parent.reserveChildBudget(normalizedId, hold)) {
                 case Result.Ok(_) => ()
                 case Result.Err(error) => return Result.Err(error)
             }
@@ -335,8 +340,6 @@ public class ChildBudgetPool {
                         return Result.Err(error)
                     }
             }
-            // Actual usage is irreversible. Release both local evidence and
-            // the parent hold even when settlement reports a terminal overrun.
             reservations.remove(at: index)
             consumed = nextConsumed
             match (terminalParentError) {
@@ -356,63 +359,90 @@ public class ChildBudgetPool {
             lock.unlock()
         }
     }
+
     private func reservedUsageLocked(): ExecutionUsage {
         var usage = ExecutionUsage()
-        for (item in reservations) { usage = addUsage(usage, budgetUsage(item.budget)) }
+        for (item in reservations) { usage = addUsage(usage, budgetReservedUsage(item.budget)) }
         usage
     }
 }
 
-func budgetUsage(value: ExecutionBudget): ExecutionUsage {
+func budgetReservedUsage(value: ResourceBudget): ExecutionUsage {
     ExecutionUsage(
-        // Parent Run turn/tool ceilings do not imply an aggregate child pool.
-        // Reserve only explicitly cumulative dimensions and live concurrency.
-        turns: 0,
+        workTurns: 0,
         toolCalls: 0,
         activeTools: value.maxConcurrentTools,
-        inputTokens: value.maxTotalInputTokens,
-        outputTokens: value.maxTotalOutputTokens,
+        inputTokens: value.maxInputTokens ?? 0,
+        outputTokens: value.maxOutputTokens ?? 0,
         costMicros: value.maxCostMicros
     )
 }
 
+func addOptionalCost(left: ?Int64, leftUnknown: Bool, right: ?Int64, rightUnknown: Bool): (?Int64, Bool) {
+    if (leftUnknown || rightUnknown) { return (None, true) }
+    match ((left, right)) {
+        case (Some(a), Some(b)) => (Some(saturatedBudgetAdd(a, b)), false)
+        case (Some(a), None) => (Some(a), false)
+        case (None, Some(b)) => (Some(b), false)
+        case (None, None) => (None, false)
+    }
+}
+
 func addConsumedUsage(left: ExecutionUsage, right: ExecutionUsage): ExecutionUsage {
+    let (cost, unknown) = addOptionalCost(left.costMicros, left.hasUnknownCost, right.costMicros, right.hasUnknownCost)
     ExecutionUsage(
-        turns: saturatedUsageAdd(left.turns, right.turns),
-        toolCalls: saturatedUsageAdd(left.toolCalls, right.toolCalls),
-        // activeTools is a concurrency peak, not a lifetime charge. Finished
-        // child leases release it instead of accumulating it forever.
+        workTurns: saturatedBudgetAdd(left.workTurns, right.workTurns),
+        modelRequests: saturatedBudgetAdd(left.modelRequests, right.modelRequests),
+        internalModelCalls: saturatedBudgetAdd(left.internalModelCalls, right.internalModelCalls),
+        toolCalls: saturatedBudgetAdd(left.toolCalls, right.toolCalls),
         activeTools: 0,
-        inputTokens: saturatedUsageAdd(left.inputTokens, right.inputTokens),
-        outputTokens: saturatedUsageAdd(left.outputTokens, right.outputTokens),
-        costMicros: saturatedUsageAdd(left.costMicros, right.costMicros)
+        inputTokens: saturatedBudgetAdd(left.inputTokens, right.inputTokens),
+        outputTokens: saturatedBudgetAdd(left.outputTokens, right.outputTokens),
+        reasoningTokens: saturatedBudgetAdd(left.reasoningTokens, right.reasoningTokens),
+        cacheReadTokens: saturatedBudgetAdd(left.cacheReadTokens, right.cacheReadTokens),
+        cacheWriteTokens: saturatedBudgetAdd(left.cacheWriteTokens, right.cacheWriteTokens),
+        costMicros: cost,
+        hasUnknownCost: unknown,
+        knownCostMicros: saturatedBudgetAdd(left.knownCostMicros, right.knownCostMicros)
     )
 }
 
 func addUsage(left: ExecutionUsage, right: ExecutionUsage): ExecutionUsage {
+    let (cost, unknown) = addOptionalCost(left.costMicros, left.hasUnknownCost, right.costMicros, right.hasUnknownCost)
     ExecutionUsage(
-        turns: saturatedUsageAdd(left.turns, right.turns),
-        toolCalls: saturatedUsageAdd(left.toolCalls, right.toolCalls),
-        activeTools: saturatedUsageAdd(left.activeTools, right.activeTools),
-        inputTokens: saturatedUsageAdd(left.inputTokens, right.inputTokens),
-        outputTokens: saturatedUsageAdd(left.outputTokens, right.outputTokens),
-        costMicros: saturatedUsageAdd(left.costMicros, right.costMicros)
+        workTurns: saturatedBudgetAdd(left.workTurns, right.workTurns),
+        modelRequests: saturatedBudgetAdd(left.modelRequests, right.modelRequests),
+        internalModelCalls: saturatedBudgetAdd(left.internalModelCalls, right.internalModelCalls),
+        toolCalls: saturatedBudgetAdd(left.toolCalls, right.toolCalls),
+        activeTools: saturatedBudgetAdd(left.activeTools, right.activeTools),
+        inputTokens: saturatedBudgetAdd(left.inputTokens, right.inputTokens),
+        outputTokens: saturatedBudgetAdd(left.outputTokens, right.outputTokens),
+        reasoningTokens: saturatedBudgetAdd(left.reasoningTokens, right.reasoningTokens),
+        cacheReadTokens: saturatedBudgetAdd(left.cacheReadTokens, right.cacheReadTokens),
+        cacheWriteTokens: saturatedBudgetAdd(left.cacheWriteTokens, right.cacheWriteTokens),
+        costMicros: cost,
+        hasUnknownCost: unknown,
+        knownCostMicros: saturatedBudgetAdd(left.knownCostMicros, right.knownCostMicros)
     )
 }
 
-func saturatedUsageAdd(left: Int64, right: Int64): Int64 {
-    if (right > Int64.Max - left) { Int64.Max } else { left + right }
+func fitsOptional(limit: ?Int64, observed: Int64): Bool {
+    match (limit) {
+        case None => true
+        case Some(cap) => observed <= cap
+    }
 }
 
-func usageFits(budget: ExecutionBudget, usage: ExecutionUsage): Bool {
-    usage.turns <= budget.maxTurns && usage.toolCalls <= budget.maxToolCalls &&
+func usageFits(budget: ResourceBudget, usage: ExecutionUsage): Bool {
+    fitsOptional(budget.maxWorkTurns, usage.workTurns) &&
+        fitsOptional(budget.maxModelRequests, usage.modelRequests) &&
+        fitsOptional(budget.maxToolCalls, usage.toolCalls) &&
         usage.activeTools <= budget.maxConcurrentTools &&
-        (budget.maxTotalInputTokens == 0 || usage.inputTokens <= budget.maxTotalInputTokens) &&
-        (budget.maxTotalOutputTokens == 0 || usage.outputTokens <= budget.maxTotalOutputTokens) &&
-        (budget.maxCostMicros == 0 || usage.costMicros <= budget.maxCostMicros)
+        fitsOptional(budget.maxInputTokens, usage.inputTokens) &&
+        fitsOptional(budget.maxOutputTokens, usage.outputTokens) &&
+        fitsOptional(budget.maxTotalTokens, usage.totalTokens) &&
+        fitsOptional(budget.maxCostMicros, usage.knownCostMicros)
 }
-
-// The parent ExecutionBudget owns cumulative child accounting.
 
 func childBudgetError<T>(code: String, message: String): Result<T> {
     Result.Err(AgentError(AgentErrorKind.InvalidInput, code, message))

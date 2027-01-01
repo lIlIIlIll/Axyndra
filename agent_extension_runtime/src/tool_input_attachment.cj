@@ -3,8 +3,8 @@ package agent_extension_runtime
 import agent_sdk.*
 import std.convert.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Shared manifest/ready metadata parser. Invalid/unknown shapes are rejected
 // before a native process can become a mounted contribution.

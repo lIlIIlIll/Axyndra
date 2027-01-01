@@ -5,8 +5,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // No business schema or provider name is selected here. The trusted Product
 // caller supplies its current frozen operator selection, two independently
@@ -151,7 +151,7 @@ public func runPreparedLatestJournalContext(host:HostJavaScriptPluginHost,
             return hostPluginResourceError<Unit>("context.journal_provider_changed","actual final typed provider changed")}
         Result<Unit>.Ok(())}
     let localCurrent={=>
-        if(context.cancellation.isCancelled() || (context.budget.deadlineMillis>0 && agentUtcMillis()>=context.budget.deadlineMillis)){
+        if(context.cancellation.isCancelled() || (ledgerDeadlineMillis(context.budget)>0 && agentUtcMillis()>=ledgerDeadlineMillis(context.budget))){
             return hostPluginResourceError<Unit>("context.journal_cancelled","actual caller was cancelled or expired")}
         match(readConfiguration.validateTransferWitness()){case Result.Err(error)=>return Result<Unit>.Err(error);case Result.Ok(_)=>()}
         computeConfiguration.validateTransferWitness()}
@@ -174,7 +174,7 @@ public func runPreparedLatestJournalContext(host:HostJavaScriptPluginHost,
         let stream=objectValue([ValueField("reference",document.field("stream").getOrThrow()),
             ValueField("request_digest",textValue(httpIntentText(data,"request_digest"))),
             ValueField("access_policy_digest",request.field("access_policy_digest").getOrThrow()),ValueField("view_policy_digest",request.field("view_policy_digest").getOrThrow())])
-        let cancellationDeadline=context.cancellation.deadlineMillis;let budgetDeadline=context.budget.deadlineMillis
+        let cancellationDeadline=context.cancellation.deadlineMillis;let budgetDeadline=ledgerDeadlineMillis(context.budget)
         let absolute=if(cancellationDeadline==0){budgetDeadline}else{if(budgetDeadline==0){cancellationDeadline}else{min(cancellationDeadline,budgetDeadline)}}
         let unbounded=absolute==0;let remaining=if(unbounded){5000}else{absolute-agentUtcMillis()}
         if(remaining<1){return hostPluginResourceError<AgentValue>("context.journal_cancelled","actual caller deadline expired")}

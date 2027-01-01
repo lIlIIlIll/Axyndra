@@ -2,8 +2,8 @@ package testkit_extension_contract
 
 import agent_sdk.*
 import legacy_extension_sdk.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import legacy_extension_testkit.*
 import workspace_search_extension.*
 import workspace_write_extension.*

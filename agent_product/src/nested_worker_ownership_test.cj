@@ -7,7 +7,7 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 class ProductOwnedNestedProbe <: ToolExecutor {
     let entered = AtomicBool(false)
@@ -85,7 +85,7 @@ class NestedWorkerOwnershipTests {
             lifecycleTestRequire(product.registerTool(ToolDescriptor(ModelToolDefinition("fixture.held",
                 "next actual Run", objectValue([])), Capability(CapabilityKind.WorkspaceRead)), held))
             let ceiling = CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)])
-            let budget = ExecutionBudget(maxConcurrentTools: 1, maxToolCalls: 2)
+            let budget = ResourceLedger(budget: ResourceBudget(maxConcurrentTools: 1, maxToolCalls: Some(2)))
             let result = product.vnext.executeCanonicalTool(SessionId("direct-owned"), ceiling,
                 ToolCall("first", "plugin.fixture.async", objectValue([])), budget: budget)
             @Expect(result.isError(), true)

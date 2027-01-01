@@ -5,8 +5,8 @@ import std.collection.*
 import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Frozen pre-migration algorithm is a test oracle, never a protocol action.
 func legacyStructuredSummary(

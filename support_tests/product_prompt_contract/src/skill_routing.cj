@@ -11,14 +11,24 @@ import std.io.*
 func verifyAutomaticSkillRuns(product: ProductRuntime, probe: FixtureModelPort, session: SessionId, cacheKey: String): Unit {
     let automatic = product.request("review product changes", sessionId: Some(session))
     expect(automatic.initializeContext && automatic.contextSnapshot.contributions().isEmpty(), "automatic selection is deferred to the real Run")
-    expect(product.client.start(automatic, {_ => ()}).isOk(), "automatic Skill Run completes")
+    let automaticResult = product.client.start(automatic, {_ => ()})
+    retirePromptRequest(automatic)
+    expect(automaticResult.isOk(), "automatic Skill Run completes" + match (automaticResult) {
+        case Result.Err(error) => ": " + error.describe()
+        case Result.Ok(_) => ""
+    })
     let frozen = promptStoredContext(product, automatic.runId)
     expect(promptContribution(frozen, "reviewer").getOrThrow().references()[0].content.isNone(), "references remain lazy")
     expect(probe.withLastRequest159({ view => view.systemContains159("REVIEWER-INSTRUCTIONS") &&
         !view.systemContains159("REFERENCE-MUST-STAY-LAZY") && view.cacheMatches159(ModelCachePolicy.StablePrefix, cacheKey) }),
         "automatic instructions reach Core without changing stable cache identity")
     let unrelated = product.request("compute seven plus nine", sessionId: Some(session))
-    expect(product.client.start(unrelated, {_ => ()}).isOk(), "unrelated next Run completes")
+    let unrelatedResult = product.client.start(unrelated, {_ => ()})
+    retirePromptRequest(unrelated)
+    expect(unrelatedResult.isOk(), "unrelated next Run completes" + match (unrelatedResult) {
+        case Result.Err(error) => ": " + error.describe()
+        case Result.Ok(_) => ""
+    })
     expect(!promptHasSelected(promptStoredContext(product, unrelated.runId)), "a new Run does not inherit prior selections")
     expect(probe.withLastRequest159({ view => !view.systemContains159("REVIEWER-INSTRUCTIONS") &&
         view.cacheMatches159(ModelCachePolicy.StablePrefix, cacheKey) }),
@@ -42,7 +52,11 @@ func verifyAutomaticSkillDiscovery(temporary: String): Unit {
         File.writeTo(directory + "/SKILL.md", (header + "NEW-INSTRUCTIONS").toArray())
         expect(promptContribution(first, "local-review").getOrThrow().content.contains("FROZEN-INSTRUCTIONS"), "editing cannot mutate the existing snapshot")
         let explicit = product.request("unrelated", contextSnapshot: Some(first))
-        expect(!explicit.initializeContext && product.client.start(explicit, { _ => () }).isOk(), "explicit immutable context bypasses automatic reads")
+        try {
+            expect(!explicit.initializeContext && product.client.start(explicit, { _ => () }).isOk(), "explicit immutable context bypasses automatic reads")
+        } finally {
+            retirePromptRequest(explicit)
+        }
         expect(product.fixtureProbe.getOrThrow().withLastRequest159({ view => view.systemContains159("FROZEN-INSTRUCTIONS") }), "explicit context does not reload source")
         let second = promptSelectedContext(product, "$local-review")
         expect(promptContribution(second, "local-review").getOrThrow().content.contains("NEW-INSTRUCTIONS"), "later Run refreshes exact body")

@@ -11,8 +11,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These exercise real isolated C workers and immutable operator files. The
 // contexts are host-test inputs, not proof of canonical lifecycle admission;

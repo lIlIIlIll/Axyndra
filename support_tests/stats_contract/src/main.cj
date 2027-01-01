@@ -345,7 +345,7 @@ func writeRun(
         throw IllegalArgumentException("failed-only fixture cannot report successful usage")
     }
 
-    ensureStatsRun(database, runId, sessionId, archived)
+    ensureStatsRun(database, runId, sessionId, archived, status: status)
     SqliteSessionMetadataRepository(database)
         .setModel(SessionId(sessionId), model)
         .value().getOrThrow()
@@ -414,20 +414,39 @@ func ensureStatsRun(
     database: SqliteDatabase,
     runId: String,
     sessionId: String,
-    archived: Bool
+    archived: Bool,
+    status!: RunState = RunState.Completed
 ): Unit {
-    let status = if (archived) { "closed" } else { "open" }
+    let threadStatus = if (archived) { "closed" } else { "open" }
+    let runStateText = match (status) {
+        case RunState.Completed => "completed"
+        case RunState.Cancelled => "cancelled"
+        case RunState.Failed => "failed"
+        case RunState.RecoveryRequired => "recovery_required"
+        case RunState.Suspended => "suspended"
+        case RunState.WaitingApproval => "waiting_approval"
+        case RunState.WaitingExternal => "waiting_external"
+        case RunState.Cancelling => "cancelling"
+        case RunState.Created => "created"
+        case RunState.Running => "running"
+    }
     if (database.scalarInt(
         "SELECT COUNT(*) FROM threads WHERE id=" + sqliteText(sessionId)
     ) == 0) {
         database.execute(
             "INSERT INTO threads VALUES(" + sqliteText(sessionId) + ",0,'workspace'," +
-                sqliteText(status) + ",1,NULL)"
+                sqliteText(threadStatus) + ",1,NULL)"
         )
     }
     if (database.scalarInt(
         "SELECT COUNT(*) FROM runs WHERE id=" + sqliteText(runId)
-    ) != 0) { return }
+    ) != 0) {
+        database.execute(
+            "UPDATE runs SET state=" + sqliteText(runStateText) +
+                " WHERE id=" + sqliteText(runId)
+        )
+        return
+    }
     let turnId = runId + "-turn"
     let ordinal = database.scalarInt(
         "SELECT COUNT(*) FROM turns WHERE thread_id=" + sqliteText(sessionId)
@@ -440,7 +459,7 @@ func ensureStatsRun(
         "INSERT INTO runs(id,thread_id,turn_id,epoch,state,lane_snapshot,skill_snapshot,budget,usage," +
             "started_at_millis,finished_at_millis,cancellation_reason) VALUES(" +
             sqliteText(runId) + "," + sqliteText(sessionId) + "," + sqliteText(turnId) +
-            ",1,'completed','{}','{}','{}','{}'," + ordinal.toString() + "," +
+            ",1," + sqliteText(runStateText) + ",'{}','{}','{}','{}'," + ordinal.toString() + "," +
             ordinal.toString() + ",NULL)"
     )
 }

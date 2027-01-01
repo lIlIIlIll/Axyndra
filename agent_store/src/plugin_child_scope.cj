@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is an additional proof inside the existing derived-operation transaction.
 // It neither starts a child nor treats a worker's intent ID as a capability.
@@ -45,7 +45,6 @@ func requirePluginChildExecution111(transaction: SqliteTransaction, source: Oper
     let plan = row.plan
     channelStoreRequire(epoch > 0 && isPluginChildStartPlan111(plan))
     let rows = transaction.query("SELECT child.tool_call_item_id,parent.normalized_plan FROM operations child " +
-        "JOIN operation_state_registers state ON state.operation_id=child.id AND state.state=child.state " +
         "JOIN operation_effect_records effect ON effect.operation_id=child.id AND effect.run_id=child.run_id " +
         "AND effect.tool_call_item_id=child.tool_call_item_id AND effect.normalized_plan=child.normalized_plan " +
         "JOIN derived_operation_admissions derived ON derived.operation_id=child.id " +
@@ -83,7 +82,7 @@ func requirePluginChildExecution111(transaction: SqliteTransaction, source: Oper
 
 func requirePluginChildStartReceipt111(transaction: SqliteTransaction, source: OperationRootSource,
     parent: OperationId, wait: OperationId, run: RunId, thread: ThreadId, epoch: Int64,
-    frozen: StoredPluginChildPlan111, verifyStart: (OperationId, NormalizedOperationPlan) -> Unit): VNextOperationReceipt {
+    frozen: StoredPluginChildPlan111, verifyStart: (OperationId, NormalizedOperationPlan) -> Unit): OperationReceipt {
     requirePluginChildExecution111(transaction, source, parent, wait, run, thread, epoch, frozen)
     let plan = frozen.plan
     let intent = plan.canonicalArguments.field("intent").getOrThrow()
@@ -94,7 +93,6 @@ func requirePluginChildStartReceipt111(transaction: SqliteTransaction, source: O
         "FROM derived_operation_admissions derived JOIN operations child ON child.id=derived.operation_id " +
         "JOIN operations parent ON parent.id=derived.parent_operation_id AND parent.run_id=child.run_id " +
         "AND parent.tool_call_item_id=child.tool_call_item_id " +
-        "JOIN operation_state_registers state ON state.operation_id=child.id AND state.state=child.state " +
         "JOIN operation_effect_records effect ON effect.operation_id=child.id AND effect.run_id=child.run_id " +
         "AND effect.tool_call_item_id=child.tool_call_item_id AND effect.normalized_plan=child.normalized_plan " +
         "JOIN operation_receipts receipt ON receipt.operation_id=child.id AND receipt.outcome='completed' " +
@@ -121,7 +119,7 @@ func requirePluginChildStartReceipt111(transaction: SqliteTransaction, source: O
         httpIntentText(verification,"parent_operation_id")==parent.value &&
         httpIntentText(verification,"request_key")=="child-service:"+source.callId()+":"+id &&
         httpIntentText(verification,"request_id")==id && httpIntentText(verification,"service")=="child.start")
-    VNextOperationReceipt(row.required(3),OperationId(row.required(0)),OperationOutcome.Completed,
+    OperationReceipt(row.required(3),OperationId(row.required(0)),OperationOutcome.Completed,
         detail,verification,parseStoreInt(row.required(6),"child launch Receipt timestamp"))
 }
 

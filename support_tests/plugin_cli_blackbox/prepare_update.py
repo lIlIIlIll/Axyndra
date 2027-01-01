@@ -46,24 +46,33 @@ def main():
     if any(first.is_relative_to(second) or second.is_relative_to(first)
            for index, first in enumerate(paths) for second in paths[index + 1:]):
         parser.error("work-root, output and evidence directories must not overlap")
-    if any(path.is_relative_to(args.repo / "plugins") or path.is_relative_to(args.repo / "libs")
+    if any(path.is_relative_to(args.repo / name) for name in ("plugins", "libs", "vendor")
            for path in paths):
-        parser.error("generated directories must not be inside production plugin or library sources")
+        parser.error("generated directories must not be inside production plugin, library, or vendor sources")
     args.work_root.mkdir(parents=True)
     args.evidence.mkdir(parents=True)
+    ignore = shutil.ignore_patterns("target", ".git", "__pycache__", "*.pyc")
     candidate = args.work_root / "plugins/web_search"
-    shutil.copytree(args.repo / "plugins/web_search", candidate,
-                    ignore=shutil.ignore_patterns("target", ".git", "__pycache__", "*.pyc"))
-    shutil.copytree(args.repo / "libs/yjson_support", args.work_root / "libs/yjson_support",
-                    ignore=shutil.ignore_patterns("target", ".git", "__pycache__", "*.pyc"))
+    shutil.copytree(args.repo / "plugins/web_search", candidate, ignore=ignore)
+    for relative in ("libs/json_support", "vendor/oros/src/core", "vendor/oros/src/json/json_algorithms"):
+        shutil.copytree(args.repo / relative, args.work_root / relative, ignore=ignore)
     # The copied packager imports its runtime-layer helper from the adjacent
     # plugins directory; a relocated source tree must carry it explicitly
     # instead of reaching back into the repository scripts.
     shutil.copy2(args.repo / "plugins/package_runtime_layer.py",
                  args.work_root / "plugins/package_runtime_layer.py")
-    for name in ("LICENSE", "NOTICE"):
-        if (args.repo / name).is_file():
-            shutil.copy2(args.repo / name, args.work_root / name)
+    for name in (
+        "LICENSE",
+        "NOTICE",
+        "vendor/oros/LICENSE",
+        "vendor/oros/THIRD_PARTY_NOTICES.md",
+        "vendor/oros/third_party/yjson/LICENSE",
+    ):
+        source = args.repo / name
+        if source.is_file():
+            target = args.work_root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
     # Only these identity literals change. Test/packaging metadata must use the
     # same actual version, rather than claiming 1.0.0 for a new endpoint.
     replacements = {

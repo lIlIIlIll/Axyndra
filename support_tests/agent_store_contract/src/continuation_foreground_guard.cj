@@ -3,24 +3,34 @@ package agent_store_contract
 import agent_domain.*
 import agent_ports.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
-func foregroundModelContinuation(f: ApprovalContinuationFixture): RunContinuation {
-    let checkpoint = RunningModelCheckpoint(SemanticModelRequestId("next-model"), objectValue([]),
+func foregroundModelContinuation(f: ApprovalContinuationFixture, current: RunContinuation): RunContinuation {
+    let checkpoint = ModelCheckpoint(SemanticModelRequestId("next-model"), objectValue([]),
         "semantic-digest", "wire-digest", ModelAttemptId("next-attempt"), ModelAttemptId("next-attempt"),
+        ModelDecisionId("next-decision"), UsageRecordId("next-usage"),
         f.cut.turn.value, "next-request", 40)
-    RunContinuation(RunContinuationKind.RunningModel, f.cut.run, SessionId(f.cut.thread.value), "fixture", "next model",
-        checkpoint, RequestedModelPolicy(ThinkingLevel.Off, RequestOutputBudget(1024)),
-        ModelExecutionCapabilitiesSnapshot("fixture", ThinkingCapabilities(ThinkingControlMode.NoThinking), 1024))
+    sealRunContinuation(RunContinuation(
+        f.cut.run, current.laneId, f.cut.turn, current.stepOrdinal,
+        RunExecutionPhase.ModelEffectPending(checkpoint),
+        current.compositionSnapshotId, current.modelLaneSnapshotId,
+        request: Some(f.request)
+    ))
 }
 
-func foregroundApprovalContinuation(f: ApprovalContinuationFixture, different: Bool): RunContinuation {
-    let approval = ApprovalRequest(if (different) { f.laterOperation } else { f.operation }, f.call.callId,
+func foregroundApprovalContinuation(f: ApprovalContinuationFixture, current: RunContinuation, different: Bool): RunContinuation {
+    let opId = if (different) { f.laterOperation } else { f.operation }
+    let approval = ApprovalRequest(opId, f.call.callId,
         f.call.name, Capability(CapabilityKind.WorkspaceRead), preview: f.plan.canonicalArguments,
         sessionId: f.cut.thread.value, argumentHash: "original-call-and-capabilities-hash")
-    RunContinuation(f.cut.run, SessionId(f.cut.thread.value), "fixture", "refresh catalog", approval,
-        contextSnapshotPayload: contextSnapshotValue(InvocationContextProjection()))
+    sealRunContinuation(RunContinuation(
+        f.cut.run, current.laneId, f.cut.turn, current.stepOrdinal,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(ApprovalId("approval-" + opId.value), approval)),
+        current.compositionSnapshotId, current.modelLaneSnapshotId,
+        request: Some(f.request),
+        toolBatch: current.toolBatch
+    ))
 }
 
 func continuationForegroundGuardContracts(): Unit {
@@ -29,8 +39,7 @@ func continuationForegroundGuardContracts(): Unit {
     for (mode in ["pending", "unknown", "decision-missing", "other-debt", "corrupt-payload", "wrong-column-digest",
         "approved", "same-approval", "different-approval", "waiting-external", "same-approval-batch",
         "model-batch-cursor", "model-batch-missing", "model-batch-settled",
-        "reference-attempt", "reference-semantic", "reference-decision", "reference-usage", "reference-items",
-        "phase-approval", "phase-external", "phase-tool-effect", "phase-tool-settling", "phase-terminalizing"]) {
+        "phase-external", "phase-tool-effect", "phase-tool-settling", "phase-terminalizing"]) {
         let f = ApprovalContinuationFixture()
         try {
             if (mode == "unknown") { let _ = f.resolve("unknown") }
@@ -40,12 +49,12 @@ func continuationForegroundGuardContracts(): Unit {
             }
             if (mode == "other-debt") {
                 f.save(WorkDebtSnapshot(unsettledOperations: [f.operation, OperationId("other-operation")],
-                    pendingApprovals: [ApprovalId("legacy-approval-" + f.operation.value)]))
+                    pendingApprovals: [ApprovalId("approval-" + f.operation.value)]))
                 let _ = f.resolve("approved")
             }
             if (mode == "waiting-external") {
                 f.save(WorkDebtSnapshot(unsettledOperations: [f.operation],
-                    pendingApprovals: [ApprovalId("legacy-approval-" + f.operation.value)],
+                    pendingApprovals: [ApprovalId("approval-" + f.operation.value)],
                     waitingExternal: [ExternalHandleId("unsettled-external")]))
                 let _ = f.resolve("approved")
             }
@@ -60,32 +69,46 @@ func continuationForegroundGuardContracts(): Unit {
                     if (mode == "model-batch-cursor") { 0 } else { 1 },
                     [if (mode == "model-batch-missing") { f.laterOperation } else { f.operation }])))
             }
-            if (mode.startsWith("reference-")) { foregroundInjectModelReference(f, mode) }
             if (mode.startsWith("phase-")) { foregroundInjectPendingPhase(f, mode) }
+            let baseCurrent = f.cut.continuation()
             if (mode == "corrupt-payload") {
-                f.cut.database.execute("UPDATE run_continuations SET payload='invalid-existing-checkpoint'")
+                f.cut.database.execute("UPDATE run_continuation_facts SET payload='invalid-existing-checkpoint' WHERE run_id='cut-run'")
             }
             if (mode == "wrong-column-digest") {
                 f.cut.database.execute("UPDATE run_continuations SET digest='wrong-persisted-digest'")
             }
-            let original = f.cut.database.query("SELECT payload,digest,revision FROM run_continuations")[0]
+            let original = f.cut.database.query("SELECT c.digest,c.revision,f.payload FROM run_continuations c JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision")[0]
+            let isModelTarget = !(mode == "same-approval" || mode == "different-approval" || mode == "same-approval-batch")
+            if (isModelTarget) {
+                // Seed the referenced ModelAttempt row so run_continuations.active_attempt_id FK is satisfied.
+                f.cut.database.execute(
+                    "INSERT INTO model_attempts(id,semantic_request_id,run_id,parent_attempt_id,attempt_no," +
+                        "lifecycle,policy,policy_reason,started_at_millis,last_activity_at_millis,completed_at_millis," +
+                        "provider_request_id,provider_response_id,failure_kind,semantic_request_digest,wire_policy_digest," +
+                        "dispatch_state,replay_barrier) VALUES ('next-attempt','next-model','cut-run',NULL,1," +
+                        "'created','{}','initial',40,40,NULL,'','','','semantic-digest','wire-digest','prepared','no_barrier')"
+                )
+            }
             let modelRows = f.cut.database.scalarInt("SELECT COUNT(*) FROM model_attempts")
-            let next = if (mode == "same-approval" || mode == "different-approval" || mode == "same-approval-batch" || mode.startsWith("reference-")) {
-                foregroundApprovalContinuation(f, mode == "different-approval")
-            } else { foregroundModelContinuation(f) }
+            let next = if (!isModelTarget) {
+                foregroundApprovalContinuation(f, baseCurrent, mode == "different-approval")
+            } else { foregroundModelContinuation(f, baseCurrent) }
             var rejected = false
-            try { f.cut.database.transaction { tx => writeRunContinuationSnapshotProjection(tx, next, f.request) } }
-            catch (_: Exception) { rejected = true }
+            try {
+                f.cut.database.transaction { tx =>
+                    let _ = persistContinuation(tx, f.cut.thread, None, next, 40)
+                }
+            } catch (_: Exception) { rejected = true }
             let allowed = ["approved", "same-approval", "same-approval-batch", "model-batch-settled"].contains(mode)
             expect(rejected != allowed, "only proved settlement or the same approval may replace its checkpoint: " + mode)
-            let after = f.cut.database.query("SELECT payload,digest,revision FROM run_continuations")[0]
+            let after = f.cut.database.query("SELECT c.digest,c.revision,f.payload FROM run_continuations c JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision")[0]
             if (!allowed) {
                 expect(after.required(0) == original.required(0) && after.required(1) == original.required(1) &&
                     after.required(2) == original.required(2), "denied projection preserves all existing bytes and revision: " + mode)
             } else if (mode == "approved" || mode == "model-batch-settled") {
                 let current = f.cut.continuation()
-                expect(runExecutionPhaseName(current.phase) == "model_effect_pending" && current.pendingOperationId.isNone() &&
-                    current.pendingApprovalId.isNone() && current.workDebt.unsettledOperations.isEmpty() &&
+                expect(runExecutionPhaseName(current.phase) == "model_effect_pending" && current.pendingOperationId().isNone() &&
+                    current.pendingApprovalId().isNone() && current.workDebt.unsettledOperations.isEmpty() &&
                     current.workDebt.pendingApprovals.isEmpty(), "actual canonical approval settlement permits the next model checkpoint")
             }
             if (mode == "same-approval-batch") {
@@ -99,46 +122,17 @@ func continuationForegroundGuardContracts(): Unit {
                 "checkpoint validation does not create an Attempt or depend on a context cut")
         } finally { f.close() }
     }
-    println("Store continuation foreground overwrite guard passed: 24 scenarios")
-}
-
-func foregroundInjectModelReference(f: ApprovalContinuationFixture, mode: String): Unit {
-    let current = f.cut.continuation()
-    let next = withRunRequestSnapshotProjection(sealDurableRunContinuation(DurableRunContinuationV1(current.runId,
-        current.laneId, current.turnId, current.stepOrdinal, current.phase, current.compositionSnapshotId,
-        current.modelLaneSnapshotId, pendingOperationId: current.pendingOperationId, pendingApprovalId: current.pendingApprovalId,
-        workDebt: current.workDebt,
-        semanticRequestId: if (mode == "reference-semantic") { Some(SemanticModelRequestId("retained-semantic")) } else { None },
-        attemptId: if (mode == "reference-attempt") { Some(ModelAttemptId("retained-attempt")) } else { None },
-        reservedDecisionId: if (mode == "reference-decision") { Some(ModelDecisionId("retained-decision")) } else { None },
-        reservedUsageId: if (mode == "reference-usage") { Some(UsageRecordId("retained-usage")) } else { None },
-        reservedItemIds: if (mode == "reference-items") { [ItemId("retained-item")] } else { [] })), f.request)
-    SqliteSemanticStore(f.cut.database).transact(TransactionPreconditions(f.cut.thread,
-        f.cut.runtime.threadSnapshot().thread.revision, f.cut.run,
-        f.cut.database.scalarInt("SELECT revision FROM run_continuations WHERE run_id='cut-run'")),
-        DurableWriteSet(continuation: Some(next))).value().getOrThrow()
-    f.cut.reload()
+    println("Store continuation foreground overwrite guard passed: 18 scenarios")
 }
 
 func foregroundInjectPendingPhase(f: ApprovalContinuationFixture, mode: String): Unit {
-    let current = f.cut.continuation()
-    let state = DurablePhaseState(objectValue([]))
     let phase = match (mode) {
-        case "phase-approval" => RunExecutionPhase.WaitingApproval(state)
-        case "phase-external" => RunExecutionPhase.WaitingExternal(state)
-        case "phase-tool-effect" => RunExecutionPhase.ToolEffectPending(state)
-        case "phase-tool-settling" => RunExecutionPhase.ToolSettling(state)
-        case _ => RunExecutionPhase.Terminalizing(state)
+        case "phase-external" => RunExecutionPhase.WaitingExternal(ExternalWaitState(
+            ExternalHandleId("injected-ext"), "remote_job", objectValue([])
+        ))
+        case "phase-tool-effect" => RunExecutionPhase.ToolEffectPending(f.operation)
+        case "phase-tool-settling" => RunExecutionPhase.ToolSettling(f.operation)
+        case _ => RunExecutionPhase.Terminalizing
     }
-    // Deliberate malformed producer state: canonical codec-valid phase with
-    // empty reference/debt fields must not be interpreted as a settled effect.
-    let next = withRunRequestSnapshotProjection(sealDurableRunContinuation(DurableRunContinuationV1(current.runId,
-        current.laneId, current.turnId, current.stepOrdinal, phase, current.compositionSnapshotId,
-        current.modelLaneSnapshotId)), f.request)
-    // The public semantic writer already rejects missing phase identities.
-    // Inject corrupt-but-sealed stored bytes explicitly, as a recovery fault;
-    // do not pretend a legal public transaction can create this state.
-    f.cut.database.execute("UPDATE run_continuations SET payload=?,digest=?,phase=? WHERE run_id=?",
-        [SqlParameter.Text(encodeDurableRunContinuation(next)), SqlParameter.Text(next.digest),
-            SqlParameter.Text(runExecutionPhaseName(next.phase)), SqlParameter.Text(f.cut.run.value)])
+    f.save(WorkDebtSnapshot(), phaseOverride: Some(phase))
 }

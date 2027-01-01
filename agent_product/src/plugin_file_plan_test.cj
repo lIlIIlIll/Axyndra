@@ -7,8 +7,8 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func pluginPlanTestProposal(): AgentValue {
     objectValue([
@@ -85,8 +85,8 @@ class PluginFilePlanServiceTests {
                 ThreadItemDraft(ItemId("legacy-recovery-result"), ThreadItemContent.ToolResult(callId, operation,
                     receiptId, output, false), ItemProvenance("operation", runId: Some(run), operationId: Some(operation)),
                     createdAtMillis: 13)),
-                VNextOperationReceipt(receiptId, operation, OperationOutcome.Completed, output,
-                    objectValue([ValueField("stage", textValue("executing"))]), 13), "running")) {
+                OperationReceipt(receiptId, operation, OperationOutcome.Completed, output,
+                    objectValue([ValueField("stage", textValue("executing"))]), 13))) {
                 case SemanticCommitDecision.Committed(_, _) => true
                 case _ => false
             }, true)

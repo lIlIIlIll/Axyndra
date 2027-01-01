@@ -5,8 +5,8 @@ import agent_runtime.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure comparisons exercise the original public snapshot codecs. These data
 // fixtures cannot establish a Root, current Run or post-canonical Receipt;

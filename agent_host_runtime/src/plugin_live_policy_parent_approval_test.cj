@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_store.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Actual Runtime/SQLite/ContextRead/Host file fixture from the full canonical
 // tests. This records an explicit reviewed decision; it does not simulate a

@@ -7,8 +7,8 @@ import std.collection.*
 import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func policyReferenceRejected(action: () -> Unit): Bool {
     try { action(); false } catch (_: Exception) { true }

@@ -2,8 +2,8 @@ package workflow_plugin
 
 import agent_domain.*
 import pure_provider_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Explicit cold-format migration only. The proposal is consumed by the same
 // actual document ContextRead/Root/CAS path as other Native document tools.

@@ -1,8 +1,8 @@
 package agent_domain
 
-import yjson.*
+import oros.json.*
 
-import yjson_support.*
+import json_support.*
 
 import std.collection.*
 import std.deriving.*
@@ -55,12 +55,42 @@ func validatedIdentifier(kind: String, value: String): String {
     normalized
 }
 
+public struct RunBinding {
+    public let threadId: ThreadId
+    public let turnId: SemanticTurnId
+    public let runId: RunId
+    public let epoch: Int64
+
+    public init(
+        threadId: ThreadId,
+        turnId: SemanticTurnId,
+        runId: RunId,
+        epoch: Int64
+    ) {
+        if (epoch < 1) {
+            throw IllegalArgumentException("run binding epoch must be positive")
+        }
+        this.threadId = threadId
+        this.turnId = turnId
+        this.runId = runId
+        this.epoch = epoch
+    }
+
+    public func matches(other: RunBinding): Bool {
+        threadId.value == other.threadId.value &&
+            turnId.value == other.turnId.value &&
+            runId.value == other.runId.value &&
+            epoch == other.epoch
+    }
+}
+
 @Derive[Equatable]
 public enum RunState {
     Created
     | Running
     | WaitingApproval
     | WaitingExternal
+    | Suspended
     | Cancelling
     | Cancelled
     | Completed
@@ -74,6 +104,7 @@ public func runStateName(state: RunState): String {
         case RunState.Running => "running"
         case RunState.WaitingApproval => "waiting_approval"
         case RunState.WaitingExternal => "waiting_external"
+        case RunState.Suspended => "suspended"
         case RunState.Cancelling => "cancelling"
         case RunState.Cancelled => "cancelled"
         case RunState.Completed => "completed"
@@ -82,15 +113,24 @@ public func runStateName(state: RunState): String {
     }
 }
 
-// Budget pressure is orthogonal to the Run lifecycle: a WaitingApproval run
-// can already sit in Pressure, and draining never replaces the terminal
-// RunState a run would reach anyway. BudgetMode is the control-plane view of
-// admission, not a lifecycle state.
+public enum SuspensionReason {
+    BudgetExceeded(BudgetViolation)
+    | UserRequested(String)
+}
+
+public func suspensionReasonCode(reason: SuspensionReason): String {
+    match (reason) {
+        case SuspensionReason.BudgetExceeded(violation) => violation.code
+        case SuspensionReason.UserRequested(_) => "run.suspended_by_user"
+    }
+}
+
+// BudgetMode is the control-plane view of explicit budget admission, never a
+// Run lifecycle state and never a hidden drain phase.
 @Derive[Equatable]
 public enum BudgetMode {
     Normal
     | Pressure
-    | Draining
     | Exhausted
 }
 
@@ -98,7 +138,6 @@ public func budgetModeName(mode: BudgetMode): String {
     match (mode) {
         case BudgetMode.Normal => "normal"
         case BudgetMode.Pressure => "pressure"
-        case BudgetMode.Draining => "draining"
         case BudgetMode.Exhausted => "exhausted"
     }
 }
@@ -111,12 +150,17 @@ public func isTerminalRunState(state: RunState): Bool {
     }
 }
 
+public func isSettledOrSuspendedRunState(state: RunState): Bool {
+    isTerminalRunState(state) || state == RunState.Suspended
+}
+
 public func runStateFromName(value: String): RunState {
     match (value) {
         case "created" => RunState.Created
         case "running" => RunState.Running
         case "waiting_approval" => RunState.WaitingApproval
         case "waiting_external" => RunState.WaitingExternal
+        case "suspended" => RunState.Suspended
         case "cancelling" => RunState.Cancelling
         case "cancelled" => RunState.Cancelled
         case "completed" => RunState.Completed
@@ -231,7 +275,7 @@ public class ModelRequestAttempt {
     }
 }
 
-// Typed snapshot behind budget.pressure / budget.draining / budget.exhausted.
+// Typed snapshot behind budget.pressure / budget.exhausted.
 // One payload keeps the projection table small; the mode picks the stable
 // event code. dimension/limit/used/remaining are provider-neutral facts.
 public class BudgetSignalSnapshot {
@@ -544,14 +588,22 @@ func eventErrorKindName(kind: AgentErrorKind): String {
 
 func executionUsageValue(usage: ExecutionUsage): AgentValue {
     objectValue([
-        ValueField("turns", integerValue(usage.turns)),
+        ValueField("work_turns", integerValue(usage.workTurns)),
         ValueField("model_requests", integerValue(usage.modelRequests)),
-        ValueField("drain_model_requests", integerValue(usage.drainModelRequests)),
+        ValueField("internal_model_calls", integerValue(usage.internalModelCalls)),
         ValueField("tool_calls", integerValue(usage.toolCalls)),
         ValueField("active_tools", integerValue(usage.activeTools)),
         ValueField("input_tokens", integerValue(usage.inputTokens)),
         ValueField("output_tokens", integerValue(usage.outputTokens)),
-        ValueField("cost_micros", integerValue(usage.costMicros))
+        ValueField("reasoning_tokens", integerValue(usage.reasoningTokens)),
+        ValueField("cache_read_tokens", integerValue(usage.cacheReadTokens)),
+        ValueField("cache_write_tokens", integerValue(usage.cacheWriteTokens)),
+        ValueField("cost_micros", match (usage.costMicros) {
+            case Some(value) => integerValue(value)
+            case None => nullValue()
+        }),
+        ValueField("has_unknown_cost", boolValue(usage.hasUnknownCost)),
+        ValueField("known_cost_micros", integerValue(usage.knownCostMicros))
     ])
 }
 
@@ -763,118 +815,210 @@ public func agentUtcMillis(): Int64 {
     DateTime.nowUTC().toUnixTimeStamp().toMilliseconds()
 }
 
-// Separates ordinary work admission from the strictly bounded control-plane
-// drain. A Work charge can never consume drain headroom and a Drain charge
-// can never consume work headroom; cumulative fungible dimensions (tokens,
-// cost) are shared by both classes and keep flowing through the same ledger.
-@Derive[Equatable]
-public enum BudgetChargeClass {
-    Work | Drain
+public struct RecentModelStats {
+    public let lastInputTokens: Int64
+    public let lastOutputTokens: Int64
+    public let lastRequestDurationMillis: Int64
+
+    public init(
+        lastInputTokens!: Int64 = 0,
+        lastOutputTokens!: Int64 = 0,
+        lastRequestDurationMillis!: Int64 = 0
+    ) {
+        if (lastInputTokens < 0 || lastOutputTokens < 0 || lastRequestDurationMillis < 0) {
+            throw IllegalArgumentException("recent model stats must not be negative")
+        }
+        this.lastInputTokens = lastInputTokens
+        this.lastOutputTokens = lastOutputTokens
+        this.lastRequestDurationMillis = lastRequestDurationMillis
+    }
 }
 
-class ExecutionBudgetChildReservation {
-    let id: String
-    let usage: ExecutionUsage
+public struct RemainingCumulativeBudget {
+    public let inputTokens: ?Int64
+    public let outputTokens: ?Int64
+    public let totalTokens: ?Int64
+    public let costMicros: ?Int64
 
-    init(id: String, usage: ExecutionUsage) {
+    public init(
+        inputTokens!: ?Int64 = None,
+        outputTokens!: ?Int64 = None,
+        totalTokens!: ?Int64 = None,
+        costMicros!: ?Int64 = None
+    ) {
+        if (isNegativeOptionalLimit(inputTokens) || isNegativeOptionalLimit(outputTokens) ||
+            isNegativeOptionalLimit(totalTokens) || isNegativeOptionalLimit(costMicros)) {
+            throw IllegalArgumentException("remaining cumulative budget must not be negative")
+        }
+        this.inputTokens = inputTokens
+        this.outputTokens = outputTokens
+        this.totalTokens = totalTokens
+        this.costMicros = costMicros
+    }
+}
+
+public struct ChildBudgetReservation {
+    public let inputTokens: ?Int64
+    public let outputTokens: ?Int64
+    public let totalTokens: ?Int64
+    public let costMicros: ?Int64
+
+    public init(
+        inputTokens!: ?Int64 = None,
+        outputTokens!: ?Int64 = None,
+        totalTokens!: ?Int64 = None,
+        costMicros!: ?Int64 = None
+    ) {
+        if (isNegativeOptionalLimit(inputTokens) || isNegativeOptionalLimit(outputTokens) ||
+            isNegativeOptionalLimit(totalTokens) || isNegativeOptionalLimit(costMicros)) {
+            throw IllegalArgumentException("child budget reservation must not be negative")
+        }
+        this.inputTokens = inputTokens
+        this.outputTokens = outputTokens
+        this.totalTokens = totalTokens
+        this.costMicros = costMicros
+    }
+}
+
+class LedgerChildReservation {
+    let id: String
+    let reservation: ChildBudgetReservation
+
+    init(id: String, reservation: ChildBudgetReservation) {
         this.id = id
+        this.reservation = reservation
+    }
+}
+
+public class RecordedModelUsageEntry {
+    public let key: String
+    public let usage: ModelUsage
+
+    public init(key: String, usage: ModelUsage) {
+        this.key = key
         this.usage = usage
     }
 }
 
-public class ExecutionBudget {
+private let MAX_LEDGER_DEDUP_WINDOW: Int64 = 256
+
+// Single authoritative live resource ledger for one Run.
+// Owns effective ResourceBudget, atomic admission/reservation, irreversible
+// accounting, bounded idempotency deduplication, and immutable ExecutionUsage
+// snapshots. Never mutates RunState, Thread state, or SQLite transactions.
+public class ResourceLedger {
     private let usageLock = Mutex()
-    private let childReservations = ArrayList<ExecutionBudgetChildReservation>()
-    private var usedTurns: Int64 = 0
+    private var effectiveBudget: ResourceBudget
+    private let childReservations = ArrayList<LedgerChildReservation>()
+    private let recordedUsageKeys = ArrayList<RecordedModelUsageEntry>()
+    private var usedWorkTurns: Int64 = 0
     private var usedModelRequests: Int64 = 0
-    private var usedDrainModelRequests: Int64 = 0
+    private var usedInternalModelCalls: Int64 = 0
     private var usedToolCalls: Int64 = 0
     private var activeTools: Int64 = 0
     private var usedInputTokens: Int64 = 0
     private var usedOutputTokens: Int64 = 0
-    private var usedCostMicros: Int64 = 0
+    private var usedReasoningTokens: Int64 = 0
+    private var usedCacheReadTokens: Int64 = 0
+    private var usedCacheWriteTokens: Int64 = 0
+    private var knownCostMicros: Int64 = 0
+    private var hasPricedSample: Bool = false
+    private var hasUnknownCost: Bool = false
+    private var recentModelStats: RecentModelStats = RecentModelStats()
     private var reservedChildInputTokens: Int64 = 0
     private var reservedChildOutputTokens: Int64 = 0
+    private var reservedChildTotalTokens: Int64 = 0
     private var reservedChildCostMicros: Int64 = 0
-    public let maxTurns: Int64
-    public let maxModelRequests: Int64
-    public let maxDrainModelRequests: Int64
-    public let maxToolCalls: Int64
-    public let maxConcurrentTools: Int64
-    public let maxInputTokens: Int64
-    public let maxOutputTokens: Int64
-    public let maxTotalInputTokens: Int64
-    public let maxTotalOutputTokens: Int64
-    // Zero means unpriced/unbounded rather than a free budget.
-    public let maxCostMicros: Int64
-    public let maxChildren: Int64
-    public let maxDepth: Int64
-    public let maxConcurrentChildren: Int64
-    // Absolute UTC epoch milliseconds. Zero disables the deadline.
-    public let deadlineMillis: Int64
-    // Immutable ceilings copied from the parent Run budget.
-    public let processLimits: ExecutionResourceLimits
+    private var settledChildInputTokens: Int64 = 0
+    private var settledChildOutputTokens: Int64 = 0
+    private var settledChildReasoningTokens: Int64 = 0
+    private var settledChildCacheReadTokens: Int64 = 0
+    private var settledChildCacheWriteTokens: Int64 = 0
+    private var settledChildKnownCostMicros: Int64 = 0
+    private var settledChildHasUnknownCost: Bool = false
+    private var settledChildHasPricedSample: Bool = false
 
-    public init(
-        maxTurns!: Int64 = 32,
-        maxModelRequests!: Int64 = 64,
-        maxDrainModelRequests!: Int64 = 2,
-        maxToolCalls!: Int64 = 64,
-        maxConcurrentTools!: Int64 = 4,
-        maxInputTokens!: Int64 = 100000,
-        maxOutputTokens!: Int64 = 100000,
-        maxTotalInputTokens!: Int64 = 0,
-        maxTotalOutputTokens!: Int64 = 0,
-        maxCostMicros!: Int64 = 0,
-        deadlineMillis!: Int64 = 0,
-        maxChildren!: Int64 = 8,
-        maxDepth!: Int64 = 4,
-        maxConcurrentChildren!: Int64 = 4,
-        processLimits!: ExecutionResourceLimits = ExecutionResourceLimits()
-    ) {
-        if (maxTurns < 1 || maxModelRequests < 1 || maxDrainModelRequests < 1 || maxToolCalls < 1 || maxConcurrentTools < 1 ||
-            maxInputTokens < 1 || maxOutputTokens < 1 || maxCostMicros < 0 ||
-            deadlineMillis < 0 || maxChildren < 0 || maxDepth < 1 ||
-            maxTotalInputTokens < 0 || maxTotalOutputTokens < 0 ||
-            maxConcurrentChildren < 1) {
-            throw IllegalArgumentException("execution budget values are out of range")
+    public init(budget!: ResourceBudget = ResourceBudget()) {
+        this.effectiveBudget = budget
+    }
+
+    public func budget(): ResourceBudget {
+        usageLock.lock()
+        try { effectiveBudget } finally { usageLock.unlock() }
+    }
+
+    // Explicit budget expansion never resets already accumulated usage.
+    public func expandBudget(next: ResourceBudget): Result<ResourceBudget> {
+        usageLock.lock()
+        try {
+            effectiveBudget = next
+            Result.Ok(effectiveBudget)
+        } finally {
+            usageLock.unlock()
         }
-        this.maxTurns = maxTurns
-        this.maxModelRequests = maxModelRequests
-        this.maxDrainModelRequests = maxDrainModelRequests
-        this.maxToolCalls = maxToolCalls
-        this.maxConcurrentTools = maxConcurrentTools
-        this.maxInputTokens = maxInputTokens
-        this.maxOutputTokens = maxOutputTokens
-        this.maxTotalInputTokens = maxTotalInputTokens
-        this.maxTotalOutputTokens = maxTotalOutputTokens
-        this.maxCostMicros = maxCostMicros
-        this.deadlineMillis = deadlineMillis
-        this.maxChildren = maxChildren
-        this.maxDepth = maxDepth
-        this.maxConcurrentChildren = maxConcurrentChildren
-        this.processLimits = processLimits
     }
 
     public func snapshot(): ExecutionUsage {
         usageLock.lock()
-        try { usage() } finally { usageLock.unlock() }
+        try { usageLocked() } finally { usageLock.unlock() }
     }
 
-    // Child reservations and parent model usage share these cumulative
-    // dimensions. Zero remains the public sentinel for an unbounded limit.
-    public func remainingCumulativeBudget(): ExecutionUsage {
+    public func recentStats(): RecentModelStats {
+        usageLock.lock()
+        try { recentModelStats } finally { usageLock.unlock() }
+    }
+
+    public func recordedUsageSnapshot(): Array<RecordedModelUsageEntry> {
+        usageLock.lock()
+        try { recordedUsageKeys.toArray() } finally { usageLock.unlock() }
+    }
+
+    public func mode(nowMillis!: Int64 = agentUtcMillis()): BudgetMode {
         usageLock.lock()
         try {
-            ExecutionUsage(
-                inputTokens: remainingExecutionBudgetAmount(
-                    maxTotalInputTokens, usedInputTokens, reservedChildInputTokens
+            if (exhaustedViolationLocked(nowMillis).isSome()) {
+                return BudgetMode.Exhausted
+            }
+            if (pressureSignalLocked().isSome()) {
+                return BudgetMode.Pressure
+            }
+            BudgetMode.Normal
+        } finally {
+            usageLock.unlock()
+        }
+    }
+
+    // Only returns a pressure signal when an explicit Run-total work budget
+    // is configured. Unbounded interactive runs never inject turn pressure.
+    public func budgetPressure(): ?BudgetSignalSnapshot {
+        usageLock.lock()
+        try { pressureSignalLocked() } finally { usageLock.unlock() }
+    }
+
+    public func exhaustedViolation(
+        nowMillis!: Int64 = agentUtcMillis()
+    ): ?BudgetViolation {
+        usageLock.lock()
+        try { exhaustedViolationLocked(nowMillis) } finally { usageLock.unlock() }
+    }
+
+    public func remainingCumulativeBudget(): RemainingCumulativeBudget {
+        usageLock.lock()
+        try {
+            RemainingCumulativeBudget(
+                inputTokens: remainingOptionalLimit(
+                    effectiveBudget.maxInputTokens, usedInputTokens, reservedChildInputTokens
                 ),
-                outputTokens: remainingExecutionBudgetAmount(
-                    maxTotalOutputTokens, usedOutputTokens, reservedChildOutputTokens
+                outputTokens: remainingOptionalLimit(
+                    effectiveBudget.maxOutputTokens, usedOutputTokens, reservedChildOutputTokens
                 ),
-                costMicros: remainingExecutionBudgetAmount(
-                    maxCostMicros, usedCostMicros, reservedChildCostMicros
+                totalTokens: remainingOptionalLimit(
+                    effectiveBudget.maxTotalTokens,
+                    saturatedBudgetAdd(usedInputTokens, usedOutputTokens),
+                    reservedChildTotalTokens
+                ),
+                costMicros: remainingOptionalLimit(
+                    effectiveBudget.maxCostMicros, knownCostMicros, reservedChildCostMicros
                 )
             )
         } finally {
@@ -884,7 +1028,7 @@ public class ExecutionBudget {
 
     public func reserveChildBudget(
         id: String,
-        reserved: ExecutionUsage,
+        reserved: ChildBudgetReservation,
         nowMillis!: Int64 = agentUtcMillis()
     ): Result<ExecutionUsage> {
         let normalizedId = id.trimAscii()
@@ -897,13 +1041,9 @@ public class ExecutionBudget {
         }
         usageLock.lock()
         try {
-            if (deadlineMillis > 0 && nowMillis >= deadlineMillis) {
-                return executionBudgetFailure(BudgetViolation(
-                    BudgetDimension.Deadline,
-                    deadlineMillis,
-                    nowMillis,
-                    "budget.deadline_exceeded"
-                ))
+            match (deadlineViolationLocked(nowMillis)) {
+                case Some(violation) => return resourceBudgetFailure(violation)
+                case None => ()
             }
             for (item in childReservations where item.id == normalizedId) {
                 return Result.Err(AgentError(
@@ -912,44 +1052,72 @@ public class ExecutionBudget {
                     "child budget id is already reserved"
                 ))
             }
-            let nextInput = saturatedExecutionBudgetAdd(
-                saturatedExecutionBudgetAdd(usedInputTokens, reservedChildInputTokens),
-                reserved.inputTokens
-            )
-            let nextOutput = saturatedExecutionBudgetAdd(
-                saturatedExecutionBudgetAdd(usedOutputTokens, reservedChildOutputTokens),
-                reserved.outputTokens
-            )
-            let nextCost = saturatedExecutionBudgetAdd(
-                saturatedExecutionBudgetAdd(usedCostMicros, reservedChildCostMicros),
-                reserved.costMicros
-            )
-            if (maxTotalInputTokens > 0 && nextInput > maxTotalInputTokens) {
+            if (effectiveBudget.maxInputTokens.isSome() && reserved.inputTokens.isNone()) {
                 return childParentBudgetFailure(
-                    BudgetDimension.InputTokens, maxTotalInputTokens, nextInput
+                    BudgetDimension.InputTokens, effectiveBudget.maxInputTokens.getOrThrow(), Int64.Max
                 )
             }
-            if (maxTotalOutputTokens > 0 && nextOutput > maxTotalOutputTokens) {
+            if (effectiveBudget.maxOutputTokens.isSome() && reserved.outputTokens.isNone()) {
                 return childParentBudgetFailure(
-                    BudgetDimension.OutputTokens, maxTotalOutputTokens, nextOutput
+                    BudgetDimension.OutputTokens, effectiveBudget.maxOutputTokens.getOrThrow(), Int64.Max
                 )
             }
-            if (maxCostMicros > 0 && nextCost > maxCostMicros) {
+            if (effectiveBudget.maxTotalTokens.isSome() && reserved.totalTokens.isNone()) {
                 return childParentBudgetFailure(
-                    BudgetDimension.Cost, maxCostMicros, nextCost
+                    BudgetDimension.TotalTokens, effectiveBudget.maxTotalTokens.getOrThrow(), Int64.Max
                 )
             }
-            childReservations.add(ExecutionBudgetChildReservation(normalizedId, reserved))
-            reservedChildInputTokens = saturatedExecutionBudgetAdd(
-                reservedChildInputTokens, reserved.inputTokens
+            if (effectiveBudget.maxCostMicros.isSome() && reserved.costMicros.isNone()) {
+                return childParentBudgetFailure(
+                    BudgetDimension.Cost, effectiveBudget.maxCostMicros.getOrThrow(), Int64.Max
+                )
+            }
+            let addInput = reserved.inputTokens ?? 0
+            let addOutput = reserved.outputTokens ?? 0
+            let addTotal = reserved.totalTokens ?? 0
+            let addCost = reserved.costMicros ?? 0
+            let nextInput = saturatedBudgetAdd(
+                saturatedBudgetAdd(usedInputTokens, reservedChildInputTokens), addInput
             )
-            reservedChildOutputTokens = saturatedExecutionBudgetAdd(
-                reservedChildOutputTokens, reserved.outputTokens
+            let nextOutput = saturatedBudgetAdd(
+                saturatedBudgetAdd(usedOutputTokens, reservedChildOutputTokens), addOutput
             )
-            reservedChildCostMicros = saturatedExecutionBudgetAdd(
-                reservedChildCostMicros, reserved.costMicros
+            let nextTotal = saturatedBudgetAdd(
+                saturatedBudgetAdd(
+                    saturatedBudgetAdd(usedInputTokens, usedOutputTokens),
+                    reservedChildTotalTokens
+                ),
+                addTotal
             )
-            Result.Ok(usage())
+            let nextCost = saturatedBudgetAdd(
+                saturatedBudgetAdd(knownCostMicros, reservedChildCostMicros), addCost
+            )
+            if (let Some(limit) <- effectiveBudget.maxInputTokens) {
+                if (nextInput > limit) {
+                    return childParentBudgetFailure(BudgetDimension.InputTokens, limit, nextInput)
+                }
+            }
+            if (let Some(limit) <- effectiveBudget.maxOutputTokens) {
+                if (nextOutput > limit) {
+                    return childParentBudgetFailure(BudgetDimension.OutputTokens, limit, nextOutput)
+                }
+            }
+            if (let Some(limit) <- effectiveBudget.maxTotalTokens) {
+                if (nextTotal > limit) {
+                    return childParentBudgetFailure(BudgetDimension.TotalTokens, limit, nextTotal)
+                }
+            }
+            if (let Some(limit) <- effectiveBudget.maxCostMicros) {
+                if (nextCost > limit) {
+                    return childParentBudgetFailure(BudgetDimension.Cost, limit, nextCost)
+                }
+            }
+            childReservations.add(LedgerChildReservation(normalizedId, reserved))
+            reservedChildInputTokens = saturatedBudgetAdd(reservedChildInputTokens, addInput)
+            reservedChildOutputTokens = saturatedBudgetAdd(reservedChildOutputTokens, addOutput)
+            reservedChildTotalTokens = saturatedBudgetAdd(reservedChildTotalTokens, addTotal)
+            reservedChildCostMicros = saturatedBudgetAdd(reservedChildCostMicros, addCost)
+            Result.Ok(usageLocked())
         } finally {
             usageLock.unlock()
         }
@@ -975,26 +1143,58 @@ public class ExecutionBudget {
                     "child budget reservation is missing"
                 ))
             }
-            let reservation = childReservations[index].usage
+            let reservation = childReservations[index].reservation
             childReservations.remove(at: index)
-            reservedChildInputTokens -= reservation.inputTokens
-            reservedChildOutputTokens -= reservation.outputTokens
-            reservedChildCostMicros -= reservation.costMicros
-            usedInputTokens = saturatedExecutionBudgetAdd(usedInputTokens, actual.inputTokens)
-            usedOutputTokens = saturatedExecutionBudgetAdd(usedOutputTokens, actual.outputTokens)
-            usedCostMicros = saturatedExecutionBudgetAdd(usedCostMicros, actual.costMicros)
-            // Zero preserves the unbounded sentinel; only a positive child
-            // reservation imposes an explicit cumulative cap.
+            reservedChildInputTokens = 0
+            reservedChildOutputTokens = 0
+            reservedChildTotalTokens = 0
+            reservedChildCostMicros = 0
+            for (remaining in childReservations) {
+                reservedChildInputTokens = saturatedBudgetAdd(
+                    reservedChildInputTokens, remaining.reservation.inputTokens ?? 0
+                )
+                reservedChildOutputTokens = saturatedBudgetAdd(
+                    reservedChildOutputTokens, remaining.reservation.outputTokens ?? 0
+                )
+                reservedChildTotalTokens = saturatedBudgetAdd(
+                    reservedChildTotalTokens, remaining.reservation.totalTokens ?? 0
+                )
+                reservedChildCostMicros = saturatedBudgetAdd(
+                    reservedChildCostMicros, remaining.reservation.costMicros ?? 0
+                )
+            }
+            usedInputTokens = saturatedBudgetAdd(usedInputTokens, actual.inputTokens)
+            usedOutputTokens = saturatedBudgetAdd(usedOutputTokens, actual.outputTokens)
+            usedReasoningTokens = saturatedBudgetAdd(usedReasoningTokens, actual.reasoningTokens)
+            usedCacheReadTokens = saturatedBudgetAdd(usedCacheReadTokens, actual.cacheReadTokens)
+            usedCacheWriteTokens = saturatedBudgetAdd(usedCacheWriteTokens, actual.cacheWriteTokens)
+            settledChildInputTokens = saturatedBudgetAdd(settledChildInputTokens, actual.inputTokens)
+            settledChildOutputTokens = saturatedBudgetAdd(settledChildOutputTokens, actual.outputTokens)
+            settledChildReasoningTokens = saturatedBudgetAdd(settledChildReasoningTokens, actual.reasoningTokens)
+            settledChildCacheReadTokens = saturatedBudgetAdd(settledChildCacheReadTokens, actual.cacheReadTokens)
+            settledChildCacheWriteTokens = saturatedBudgetAdd(settledChildCacheWriteTokens, actual.cacheWriteTokens)
+            if (actual.hasUnknownCost) {
+                hasUnknownCost = true
+                settledChildHasUnknownCost = true
+            }
+            if (actual.knownCostMicros > 0 || actual.costMicros.isSome()) {
+                hasPricedSample = true
+                knownCostMicros = saturatedBudgetAdd(knownCostMicros, actual.knownCostMicros)
+                settledChildHasPricedSample = true
+                settledChildKnownCostMicros = saturatedBudgetAdd(settledChildKnownCostMicros, actual.knownCostMicros)
+            }
+            let actualCost = actual.knownCostMicros
             let exceedsReservation =
-                (reservation.inputTokens > 0 &&
-                    actual.inputTokens > reservation.inputTokens) ||
-                (reservation.outputTokens > 0 &&
-                    actual.outputTokens > reservation.outputTokens) ||
-                (reservation.costMicros > 0 &&
-                    actual.costMicros > reservation.costMicros)
-            let exceedsParent = (maxTotalInputTokens > 0 && usedInputTokens > maxTotalInputTokens) ||
-                (maxTotalOutputTokens > 0 && usedOutputTokens > maxTotalOutputTokens) ||
-                (maxCostMicros > 0 && usedCostMicros > maxCostMicros)
+                (match (reservation.inputTokens) { case Some(cap) => actual.inputTokens > cap; case None => false }) ||
+                (match (reservation.outputTokens) { case Some(cap) => actual.outputTokens > cap; case None => false }) ||
+                (match (reservation.totalTokens) { case Some(cap) => actual.totalTokens > cap; case None => false }) ||
+                (match (reservation.costMicros) { case Some(cap) => actualCost > cap; case None => false })
+            let totalUsed = saturatedBudgetAdd(usedInputTokens, usedOutputTokens)
+            let exceedsParent =
+                (match (effectiveBudget.maxInputTokens) { case Some(cap) => usedInputTokens > cap; case None => false }) ||
+                (match (effectiveBudget.maxOutputTokens) { case Some(cap) => usedOutputTokens > cap; case None => false }) ||
+                (match (effectiveBudget.maxTotalTokens) { case Some(cap) => totalUsed > cap; case None => false }) ||
+                (match (effectiveBudget.maxCostMicros) { case Some(cap) => knownCostMicros > cap; case None => false })
             if (exceedsReservation) {
                 return Result.Err(AgentError(
                     AgentErrorKind.BudgetExceeded,
@@ -1009,7 +1209,7 @@ public class ExecutionBudget {
                     "settling child usage exceeds the parent cumulative budget"
                 ))
             }
-            Result.Ok(usage())
+            Result.Ok(usageLocked())
         } finally {
             usageLock.unlock()
         }
@@ -1021,75 +1221,88 @@ public class ExecutionBudget {
     ): Result<ExecutionUsage> {
         usageLock.lock()
         try {
-            if (deadlineMillis > 0 && nowMillis >= deadlineMillis) {
-                return executionBudgetFailure(BudgetViolation(
-                    BudgetDimension.Deadline,
-                    deadlineMillis,
-                    nowMillis,
-                    "budget.deadline_exceeded"
-                ))
-            }
-            let drainClass = charge.chargeClass == BudgetChargeClass.Drain
-            let nextTurns = saturatedExecutionBudgetAdd(usedTurns, charge.turns)
-            let nextModelRequests = if (drainClass) {
-                usedModelRequests
-            } else {
-                saturatedExecutionBudgetAdd(usedModelRequests, charge.modelRequests)
-            }
-            let nextDrainModelRequests = if (drainClass) {
-                saturatedExecutionBudgetAdd(
-                    usedDrainModelRequests, charge.modelRequests
-                )
-            } else {
-                usedDrainModelRequests
-            }
-            let nextToolCalls = saturatedExecutionBudgetAdd(
-                usedToolCalls, charge.toolCalls
-            )
-            let nextActiveTools = saturatedExecutionBudgetAdd(
-                activeTools, charge.toolsStarted
-            )
-            let nextInputTokens = saturatedExecutionBudgetAdd(
-                usedInputTokens, charge.inputTokens
-            )
-            let nextOutputTokens = saturatedExecutionBudgetAdd(
-                usedOutputTokens, charge.outputTokens
-            )
-            let nextCostMicros = saturatedExecutionBudgetAdd(
-                usedCostMicros, charge.costMicros
-            )
-            let admissionInputTokens = saturatedExecutionBudgetAdd(
-                nextInputTokens, reservedChildInputTokens
-            )
-            let admissionOutputTokens = saturatedExecutionBudgetAdd(
-                nextOutputTokens, reservedChildOutputTokens
-            )
-            let admissionCostMicros = saturatedExecutionBudgetAdd(
-                nextCostMicros, reservedChildCostMicros
-            )
-            match (executionBudgetViolation(
-                this,
-                nextTurns,
-                nextModelRequests,
-                nextDrainModelRequests,
-                nextToolCalls,
-                nextActiveTools,
-                admissionInputTokens,
-                admissionOutputTokens,
-                admissionCostMicros
-            )) {
-                case Some(violation) => return executionBudgetFailure(violation)
+            match (deadlineViolationLocked(nowMillis)) {
+                case Some(violation) => return resourceBudgetFailure(violation)
                 case None => ()
             }
-            usedTurns = nextTurns
+            let nextWorkTurns = saturatedBudgetAdd(usedWorkTurns, charge.workTurns)
+            let nextModelRequests = saturatedBudgetAdd(usedModelRequests, charge.modelRequests)
+            let nextInternalCalls = saturatedBudgetAdd(usedInternalModelCalls, charge.internalModelCalls)
+            let nextToolCalls = saturatedBudgetAdd(usedToolCalls, charge.toolCalls)
+            let nextActiveTools = saturatedBudgetAdd(activeTools, charge.toolsStarted)
+            let nextInputTokens = saturatedBudgetAdd(usedInputTokens, charge.inputTokens)
+            let nextOutputTokens = saturatedBudgetAdd(usedOutputTokens, charge.outputTokens)
+            let nextReasoningTokens = saturatedBudgetAdd(usedReasoningTokens, charge.reasoningTokens)
+            let nextCacheReadTokens = saturatedBudgetAdd(usedCacheReadTokens, charge.cacheReadTokens)
+            let nextCacheWriteTokens = saturatedBudgetAdd(usedCacheWriteTokens, charge.cacheWriteTokens)
+            let chargeCost = charge.costMicros ?? 0
+            let nextCostMicros = saturatedBudgetAdd(knownCostMicros, chargeCost)
+            let admissionInput = saturatedBudgetAdd(nextInputTokens, reservedChildInputTokens)
+            let admissionOutput = saturatedBudgetAdd(nextOutputTokens, reservedChildOutputTokens)
+            let admissionTotal = saturatedBudgetAdd(
+                saturatedBudgetAdd(nextInputTokens, nextOutputTokens),
+                reservedChildTotalTokens
+            )
+            let admissionCost = saturatedBudgetAdd(nextCostMicros, reservedChildCostMicros)
+            match (ledgerBudgetViolation(
+                effectiveBudget,
+                nextWorkTurns,
+                nextModelRequests,
+                nextToolCalls,
+                nextActiveTools,
+                admissionInput,
+                admissionOutput,
+                admissionTotal,
+                admissionCost
+            )) {
+                case Some(violation) => return resourceBudgetFailure(violation)
+                case None => ()
+            }
+            usedWorkTurns = nextWorkTurns
             usedModelRequests = nextModelRequests
-            usedDrainModelRequests = nextDrainModelRequests
+            usedInternalModelCalls = nextInternalCalls
             usedToolCalls = nextToolCalls
             activeTools = nextActiveTools
             usedInputTokens = nextInputTokens
             usedOutputTokens = nextOutputTokens
-            usedCostMicros = nextCostMicros
-            Result.Ok(usage())
+            usedReasoningTokens = nextReasoningTokens
+            usedCacheReadTokens = nextCacheReadTokens
+            usedCacheWriteTokens = nextCacheWriteTokens
+            if (let Some(cost) <- charge.costMicros) {
+                if (cost > 0 || charge.inputTokens > 0 || charge.outputTokens > 0) {
+                    hasPricedSample = true
+                }
+                knownCostMicros = nextCostMicros
+            }
+            Result.Ok(usageLocked())
+        } finally {
+            usageLock.unlock()
+        }
+    }
+
+    // Release an unexecuted reservation (e.g. pre-dispatch abort). Already
+    // occurred external consumption must never be refunded on cancellation.
+    public func releaseReservation(charge: BudgetCharge): Result<ExecutionUsage> {
+        usageLock.lock()
+        try {
+            if (charge.workTurns > usedWorkTurns || charge.modelRequests > usedModelRequests ||
+                charge.internalModelCalls > usedInternalModelCalls ||
+                charge.toolCalls > usedToolCalls || charge.toolsStarted > activeTools ||
+                charge.inputTokens > 0 || charge.outputTokens > 0 ||
+                charge.reasoningTokens > 0 || charge.cacheReadTokens > 0 ||
+                charge.cacheWriteTokens > 0 || charge.costMicros.isSome()) {
+                return Result.Err(AgentError(
+                    AgentErrorKind.Conflict,
+                    "budget.invalid_reservation_release",
+                    "cannot release unreserved or already consumed usage"
+                ))
+            }
+            usedWorkTurns -= charge.workTurns
+            usedModelRequests -= charge.modelRequests
+            usedInternalModelCalls -= charge.internalModelCalls
+            usedToolCalls -= charge.toolCalls
+            activeTools -= charge.toolsStarted
+            Result.Ok(usageLocked())
         } finally {
             usageLock.unlock()
         }
@@ -1117,53 +1330,139 @@ public class ExecutionBudget {
                 ))
             }
             activeTools -= count
-            Result.Ok(usage())
+            Result.Ok(usageLocked())
         } finally {
             usageLock.unlock()
         }
     }
 
-    // Crash recovery replays a durable usage snapshot into the ledger so a
-    // resumed run cannot bypass admission with a fresh budget. This replaces
-    // the cumulative usage instead of adding to it and admits nothing by
-    // itself; the next reserve applies the full admission contract.
-    public func restore(restored: ExecutionUsage): ExecutionUsage {
+    // Crash recovery / resume restores durable usage into the ledger without
+    // resetting or duplicating prior consumption. Preserves knownCostMicros
+    // even when hasUnknownCost is true so maxCostMicros cannot be bypassed.
+    public func restore(
+        restored: ExecutionUsage,
+        stats!: ?RecentModelStats = None,
+        recordedEntries!: Array<RecordedModelUsageEntry> = []
+    ): ExecutionUsage {
         usageLock.lock()
         try {
-            usedTurns = restored.turns
+            usedWorkTurns = restored.workTurns
             usedModelRequests = restored.modelRequests
-            usedDrainModelRequests = restored.drainModelRequests
+            usedInternalModelCalls = restored.internalModelCalls
             usedToolCalls = restored.toolCalls
             usedInputTokens = restored.inputTokens
             usedOutputTokens = restored.outputTokens
-            usedCostMicros = restored.costMicros
-            usage()
+            usedReasoningTokens = restored.reasoningTokens
+            usedCacheReadTokens = restored.cacheReadTokens
+            usedCacheWriteTokens = restored.cacheWriteTokens
+            hasUnknownCost = restored.hasUnknownCost
+            match (restored.costMicros) {
+                case Some(value) =>
+                    knownCostMicros = value
+                    hasPricedSample = true
+                case None =>
+                    knownCostMicros = restored.knownCostMicros
+                    hasPricedSample = restored.knownCostMicros > 0
+            }
+            settledChildInputTokens = restored.settledChild.inputTokens
+            settledChildOutputTokens = restored.settledChild.outputTokens
+            settledChildReasoningTokens = restored.settledChild.reasoningTokens
+            settledChildCacheReadTokens = restored.settledChild.cacheReadTokens
+            settledChildCacheWriteTokens = restored.settledChild.cacheWriteTokens
+            settledChildKnownCostMicros = restored.settledChild.knownCostMicros
+            settledChildHasUnknownCost = restored.settledChild.hasUnknownCost
+            settledChildHasPricedSample = restored.settledChild.hasPricedSample
+            if (!recordedEntries.isEmpty()) {
+                recordedUsageKeys.clear()
+                let start = if (recordedEntries.size > MAX_LEDGER_DEDUP_WINDOW) {
+                    recordedEntries.size - MAX_LEDGER_DEDUP_WINDOW
+                } else { 0 }
+                for (index in start..recordedEntries.size) {
+                    recordedUsageKeys.add(recordedEntries[index])
+                }
+            }
+            if (let Some(value) <- stats) {
+                recentModelStats = value
+            }
+            usageLocked()
         } finally {
             usageLock.unlock()
         }
     }
 
-    // Preserve usage observed after a request was admitted even when charging
-    // that usage would exceed a cumulative hard limit. The caller terminates
-    // the run on the rejected reserve, while the durable usage facts remain
-    // available for audit and recovery.
-    public func recordObservedUsage(observed: ModelUsage): ExecutionUsage {
+    // Records observed model usage irreversibly with optional idempotency key.
+    // Duplicate identical callbacks are no-ops; conflicting usage for the same
+    // requestKey is rejected with Conflict. Unknown cost is preserved as None
+    // and never disguised as zero.
+    public func recordObservedUsage(
+        observed: ModelUsage,
+        requestKey!: String = "",
+        durationMillis!: Int64 = 0,
+        isInternal!: Bool = false
+    ): Result<ExecutionUsage> {
+        if (durationMillis < 0) {
+            return Result.Err(AgentError(
+                AgentErrorKind.InvalidInput,
+                "budget.invalid_duration",
+                "model request duration must not be negative"
+            ))
+        }
+        let normalizedKey = requestKey.trimAscii()
         usageLock.lock()
         try {
-            usedInputTokens = saturatedExecutionBudgetAdd(
-                usedInputTokens, observed.inputTokens
-            )
-            usedOutputTokens = saturatedExecutionBudgetAdd(
-                usedOutputTokens, observed.outputTokens
-            )
-            usedCostMicros = saturatedExecutionBudgetAdd(
-                usedCostMicros,
-                match (observed.costMicros) {
-                    case Some(value) => value
-                    case None => 0
+            if (normalizedKey != "") {
+                for (entry in recordedUsageKeys where entry.key == normalizedKey) {
+                    if (sameModelUsageFacts(entry.usage, observed)) {
+                        return Result.Ok(usageLocked())
+                    }
+                    return Result.Err(AgentError(
+                        AgentErrorKind.Conflict,
+                        "budget.usage_conflict",
+                        "conflicting model usage reported for the same request identity",
+                        fields: [ErrorField("request_key", normalizedKey)]
+                    ))
                 }
-            )
-            usage()
+            }
+            usedInputTokens = saturatedBudgetAdd(usedInputTokens, observed.inputTokens)
+            usedOutputTokens = saturatedBudgetAdd(usedOutputTokens, observed.outputTokens)
+            usedReasoningTokens = saturatedBudgetAdd(usedReasoningTokens, observed.reasoningTokens)
+            usedCacheReadTokens = saturatedBudgetAdd(usedCacheReadTokens, observed.cacheReadTokens)
+            usedCacheWriteTokens = saturatedBudgetAdd(usedCacheWriteTokens, observed.cacheWriteTokens)
+            match (observed.costMicros) {
+                case Some(value) =>
+                    knownCostMicros = saturatedBudgetAdd(knownCostMicros, value)
+                    hasPricedSample = true
+                case None =>
+                    hasUnknownCost = true
+            }
+            if (!isInternal) {
+                recentModelStats = RecentModelStats(
+                    lastInputTokens: observed.inputTokens,
+                    lastOutputTokens: observed.outputTokens,
+                    lastRequestDurationMillis: durationMillis
+                )
+            }
+            if (normalizedKey != "") {
+                if (recordedUsageKeys.size >= MAX_LEDGER_DEDUP_WINDOW) {
+                    recordedUsageKeys.remove(at: 0)
+                }
+                recordedUsageKeys.add(RecordedModelUsageEntry(normalizedKey, observed))
+            }
+            Result.Ok(usageLocked())
+        } finally {
+            usageLock.unlock()
+        }
+    }
+
+    public func checkCumulativeLimits(
+        nowMillis!: Int64 = agentUtcMillis()
+    ): Result<ExecutionUsage> {
+        usageLock.lock()
+        try {
+            match (exhaustedViolationLocked(nowMillis)) {
+                case Some(violation) => resourceBudgetFailure(violation)
+                case None => Result.Ok(usageLocked())
+            }
         } finally {
             usageLock.unlock()
         }
@@ -1172,79 +1471,163 @@ public class ExecutionBudget {
     public func checkDeadline(
         nowMillis!: Int64 = agentUtcMillis()
     ): Result<ExecutionUsage> {
-        reserve(BudgetCharge(), nowMillis: nowMillis)
-    }
-
-    // Conservative projection-based admission for one control-plane drain
-    // request; not a promise of absolute physical cost non-exceedance.
-    // Before provider dispatch the caller supplies the worst-case
-    // incremental usage it projects on top of the currently observed usage
-    // (request-window input estimate, wire output hard limit, priced
-    // accordingly); the probe rejects when the deadline passed or when
-    // observed usage plus that projection would exceed a cumulative hard
-    // limit, and no request is sent in that case. Actual replies are still
-    // accounted ex-post. This is deliberately stricter than the work loop,
-    // whose cumulative token/cost contract stays ex-post. Input estimate
-    // drift and provider consumption that stays unobservable because a
-    // transport failed mid-flight are outside strictly preflightable scope.
-    // Charges nothing and never rejects on per-run turn/tool buckets.
-    public func projectedAdmissionBlocked(
-        projection: ExecutionUsage,
-        nowMillis!: Int64 = agentUtcMillis()
-    ): ?BudgetDimension {
         usageLock.lock()
         try {
-            if (deadlineMillis > 0 && nowMillis >= deadlineMillis) {
-                return Some(BudgetDimension.Deadline)
+            match (deadlineViolationLocked(nowMillis)) {
+                case Some(violation) => resourceBudgetFailure(violation)
+                case None => Result.Ok(usageLocked())
             }
-            if (maxTotalInputTokens > 0 &&
-                saturatedExecutionBudgetAdd(
-                    saturatedExecutionBudgetAdd(usedInputTokens, reservedChildInputTokens),
-                    projection.inputTokens
-                ) >
-                    maxTotalInputTokens) {
-                return Some(BudgetDimension.InputTokens)
-            }
-            if (maxTotalOutputTokens > 0 &&
-                saturatedExecutionBudgetAdd(
-                    saturatedExecutionBudgetAdd(usedOutputTokens, reservedChildOutputTokens),
-                    projection.outputTokens
-                ) >
-                    maxTotalOutputTokens) {
-                return Some(BudgetDimension.OutputTokens)
-            }
-            if (maxCostMicros > 0 &&
-                saturatedExecutionBudgetAdd(
-                    saturatedExecutionBudgetAdd(usedCostMicros, reservedChildCostMicros),
-                    projection.costMicros
-                ) >
-                    maxCostMicros) {
-                return Some(BudgetDimension.Cost)
-            }
-            None
         } finally {
             usageLock.unlock()
         }
     }
 
-    private func usage(): ExecutionUsage {
+    private func deadlineViolationLocked(nowMillis: Int64): ?BudgetViolation {
+        match (effectiveBudget.deadlineMillis) {
+            case Some(deadline) =>
+                if (nowMillis >= deadline) {
+                    Some(BudgetViolation(
+                        BudgetDimension.Deadline,
+                        deadline,
+                        nowMillis,
+                        "budget.deadline_exceeded"
+                    ))
+                } else { None }
+            case None => None
+        }
+    }
+
+    private func exhaustedViolationLocked(nowMillis: Int64): ?BudgetViolation {
+        match (deadlineViolationLocked(nowMillis)) {
+            case Some(violation) => return Some(violation)
+            case None => ()
+        }
+        let admissionInput = saturatedBudgetAdd(usedInputTokens, reservedChildInputTokens)
+        let admissionOutput = saturatedBudgetAdd(usedOutputTokens, reservedChildOutputTokens)
+        let admissionTotal = saturatedBudgetAdd(
+            saturatedBudgetAdd(usedInputTokens, usedOutputTokens),
+            reservedChildTotalTokens
+        )
+        let admissionCost = saturatedBudgetAdd(knownCostMicros, reservedChildCostMicros)
+        ledgerBudgetViolation(
+            effectiveBudget,
+            usedWorkTurns,
+            usedModelRequests,
+            usedToolCalls,
+            activeTools,
+            admissionInput,
+            admissionOutput,
+            admissionTotal,
+            admissionCost
+        )
+    }
+
+    private func pressureSignalLocked(): ?BudgetSignalSnapshot {
+        if (let Some(limit) <- effectiveBudget.maxWorkTurns) {
+            if (limit > 0) {
+                let lead = clampPressureLead(limit)
+                let threshold = if (limit > lead) { limit - lead } else { 1 }
+                if (usedWorkTurns >= threshold) {
+                    let remaining = if (usedWorkTurns >= limit) { 0 } else { limit - usedWorkTurns }
+                    return Some(BudgetSignalSnapshot(
+                        BudgetMode.Pressure, BudgetDimension.WorkTurns, limit, usedWorkTurns, remaining
+                    ))
+                }
+            }
+        }
+        if (let Some(limit) <- effectiveBudget.maxModelRequests) {
+            if (limit > 0) {
+                let threshold = pressureThreshold80(limit)
+                if (usedModelRequests >= threshold) {
+                    let remaining = if (usedModelRequests >= limit) { 0 } else { limit - usedModelRequests }
+                    return Some(BudgetSignalSnapshot(
+                        BudgetMode.Pressure, BudgetDimension.ModelRequests, limit, usedModelRequests, remaining
+                    ))
+                }
+            }
+        }
+        if (let Some(limit) <- effectiveBudget.maxTotalTokens) {
+            if (limit > 0) {
+                let used = saturatedBudgetAdd(usedInputTokens, usedOutputTokens)
+                if (used >= pressureThreshold80(limit)) {
+                    let remaining = if (used >= limit) { 0 } else { limit - used }
+                    return Some(BudgetSignalSnapshot(
+                        BudgetMode.Pressure, BudgetDimension.TotalTokens, limit, used, remaining
+                    ))
+                }
+            }
+        }
+        if (let Some(limit) <- effectiveBudget.maxCostMicros) {
+            if (limit > 0 && knownCostMicros >= pressureThreshold80(limit)) {
+                let remaining = if (knownCostMicros >= limit) { 0 } else { limit - knownCostMicros }
+                return Some(BudgetSignalSnapshot(
+                    BudgetMode.Pressure, BudgetDimension.Cost, limit, knownCostMicros, remaining
+                ))
+            }
+        }
+        None
+    }
+
+    private func usageLocked(): ExecutionUsage {
+        let effectiveCost: ?Int64 = if (hasUnknownCost || !hasPricedSample) {
+            None
+        } else {
+            Some(knownCostMicros)
+        }
         ExecutionUsage(
-            turns: usedTurns,
+            workTurns: usedWorkTurns,
             modelRequests: usedModelRequests,
-            drainModelRequests: usedDrainModelRequests,
+            internalModelCalls: usedInternalModelCalls,
             toolCalls: usedToolCalls,
             activeTools: activeTools,
             inputTokens: usedInputTokens,
             outputTokens: usedOutputTokens,
-            costMicros: usedCostMicros
+            reasoningTokens: usedReasoningTokens,
+            cacheReadTokens: usedCacheReadTokens,
+            cacheWriteTokens: usedCacheWriteTokens,
+            costMicros: effectiveCost,
+            hasUnknownCost: hasUnknownCost,
+            knownCostMicros: knownCostMicros,
+            settledChild: SettledChildUsage(
+                inputTokens: settledChildInputTokens,
+                outputTokens: settledChildOutputTokens,
+                reasoningTokens: settledChildReasoningTokens,
+                cacheReadTokens: settledChildCacheReadTokens,
+                cacheWriteTokens: settledChildCacheWriteTokens,
+                knownCostMicros: settledChildKnownCostMicros,
+                hasUnknownCost: settledChildHasUnknownCost,
+                hasPricedSample: settledChildHasPricedSample
+            )
         )
     }
 }
 
-func remainingExecutionBudgetAmount(limit: Int64, used: Int64, reserved: Int64): Int64 {
-    if (limit == 0) { return 0 }
-    let consumed = saturatedExecutionBudgetAdd(used, reserved)
-    if (consumed >= limit) { 0 } else { limit - consumed }
+func sameModelUsageFacts(left: ModelUsage, right: ModelUsage): Bool {
+    left.inputTokens == right.inputTokens &&
+        left.outputTokens == right.outputTokens &&
+        left.reasoningTokens == right.reasoningTokens &&
+        left.cacheReadTokens == right.cacheReadTokens &&
+        left.cacheWriteTokens == right.cacheWriteTokens &&
+        left.costMicros == right.costMicros
+}
+
+func clampPressureLead(limit: Int64): Int64 {
+    let raw = limit / 8
+    if (raw < 1) { 1 } else if (raw > 4) { 4 } else { raw }
+}
+
+func pressureThreshold80(limit: Int64): Int64 {
+    let threshold = (limit / 5) * 4 + ((limit % 5) * 4) / 5
+    if (threshold < 1) { 1 } else { threshold }
+}
+
+func remainingOptionalLimit(limit: ?Int64, used: Int64, reserved: Int64): ?Int64 {
+    match (limit) {
+        case None => None
+        case Some(cap) =>
+            let consumed = saturatedBudgetAdd(used, reserved)
+            Some(if (consumed >= cap) { 0 } else { cap - consumed })
+    }
 }
 
 func childParentBudgetFailure(
@@ -1264,99 +1647,178 @@ func childParentBudgetFailure(
     ))
 }
 
-public func executionBudgetFrom(resource: ResourceBudget): ExecutionBudget {
-    ExecutionBudget(
-        maxTurns: resource.maxTurns,
-        maxModelRequests: resource.maxModelRequests,
-        maxDrainModelRequests: resource.maxDrainModelRequests,
-        maxToolCalls: resource.maxToolCalls,
-        maxConcurrentTools: resource.maxConcurrentTools,
-        maxInputTokens: resource.maxInputTokens,
-        maxOutputTokens: resource.maxOutputTokens,
-        maxTotalInputTokens: resource.maxTotalInputTokens,
-        maxTotalOutputTokens: resource.maxTotalOutputTokens,
-        maxCostMicros: resource.maxCostMicros,
-        deadlineMillis: resource.deadlineMillis,
-        maxChildren: resource.maxChildren,
-        maxDepth: resource.maxDepth,
-        maxConcurrentChildren: resource.maxConcurrentChildren,
-        processLimits: resource.processLimits
-    )
+public struct SettledChildUsage {
+    public let inputTokens: Int64
+    public let outputTokens: Int64
+    public let reasoningTokens: Int64
+    public let cacheReadTokens: Int64
+    public let cacheWriteTokens: Int64
+    public let knownCostMicros: Int64
+    public let hasUnknownCost: Bool
+    public let hasPricedSample: Bool
+
+    public init(
+        inputTokens!: Int64 = 0,
+        outputTokens!: Int64 = 0,
+        reasoningTokens!: Int64 = 0,
+        cacheReadTokens!: Int64 = 0,
+        cacheWriteTokens!: Int64 = 0,
+        knownCostMicros!: Int64 = 0,
+        hasUnknownCost!: Bool = false,
+        hasPricedSample!: Bool = false
+    ) {
+        if (inputTokens < 0 || outputTokens < 0 || reasoningTokens < 0 ||
+            cacheReadTokens < 0 || cacheWriteTokens < 0 || knownCostMicros < 0) {
+            throw IllegalArgumentException("settled child usage values must not be negative")
+        }
+        this.inputTokens = inputTokens
+        this.outputTokens = outputTokens
+        this.reasoningTokens = reasoningTokens
+        this.cacheReadTokens = cacheReadTokens
+        this.cacheWriteTokens = cacheWriteTokens
+        this.knownCostMicros = knownCostMicros
+        this.hasUnknownCost = hasUnknownCost
+        this.hasPricedSample = hasPricedSample || knownCostMicros > 0
+    }
+
+    public func isEmpty(): Bool {
+        inputTokens == 0 && outputTokens == 0 && reasoningTokens == 0 &&
+            cacheReadTokens == 0 && cacheWriteTokens == 0 &&
+            knownCostMicros == 0 && !hasUnknownCost && !hasPricedSample
+    }
 }
 
 public class ExecutionUsage {
-    public let turns: Int64
+    public let workTurns: Int64
     public let modelRequests: Int64
-    public let drainModelRequests: Int64
+    public let internalModelCalls: Int64
     public let toolCalls: Int64
     public let activeTools: Int64
     public let inputTokens: Int64
     public let outputTokens: Int64
-    public let costMicros: Int64
+    public let reasoningTokens: Int64
+    public let cacheReadTokens: Int64
+    public let cacheWriteTokens: Int64
+    public let costMicros: ?Int64
+    public let hasUnknownCost: Bool
+    public let knownCostMicros: Int64
+    public let settledChild: SettledChildUsage
+
+    public prop totalTokens: Int64 {
+        get() { saturatedBudgetAdd(inputTokens, outputTokens) }
+    }
 
     public init(
-        turns!: Int64 = 0,
+        workTurns!: Int64 = 0,
         modelRequests!: Int64 = 0,
-        drainModelRequests!: Int64 = 0,
+        internalModelCalls!: Int64 = 0,
         toolCalls!: Int64 = 0,
         activeTools!: Int64 = 0,
         inputTokens!: Int64 = 0,
         outputTokens!: Int64 = 0,
-        costMicros!: Int64 = 0
+        reasoningTokens!: Int64 = 0,
+        cacheReadTokens!: Int64 = 0,
+        cacheWriteTokens!: Int64 = 0,
+        costMicros!: ?Int64 = None,
+        hasUnknownCost!: Bool = false,
+        knownCostMicros!: Int64 = 0,
+        settledChild!: SettledChildUsage = SettledChildUsage()
     ) {
-        if (turns < 0 || modelRequests < 0 || drainModelRequests < 0 || toolCalls < 0 || activeTools < 0 || inputTokens < 0 ||
-            outputTokens < 0 || costMicros < 0) {
+        if (workTurns < 0 || modelRequests < 0 || internalModelCalls < 0 ||
+            toolCalls < 0 || activeTools < 0 || inputTokens < 0 ||
+            outputTokens < 0 || reasoningTokens < 0 || cacheReadTokens < 0 ||
+            cacheWriteTokens < 0 || knownCostMicros < 0 || isNegativeOptionalLimit(costMicros)) {
             throw IllegalArgumentException("execution usage values must not be negative")
         }
-        this.turns = turns
+        this.workTurns = workTurns
         this.modelRequests = modelRequests
-        this.drainModelRequests = drainModelRequests
+        this.internalModelCalls = internalModelCalls
         this.toolCalls = toolCalls
         this.activeTools = activeTools
         this.inputTokens = inputTokens
         this.outputTokens = outputTokens
-        this.costMicros = costMicros
+        this.reasoningTokens = reasoningTokens
+        this.cacheReadTokens = cacheReadTokens
+        this.cacheWriteTokens = cacheWriteTokens
+        this.costMicros = if (hasUnknownCost) { None } else { costMicros }
+        this.hasUnknownCost = hasUnknownCost
+        this.knownCostMicros = if (hasUnknownCost) {
+            max(knownCostMicros, costMicros ?? 0)
+        } else {
+            costMicros ?? knownCostMicros
+        }
+        this.settledChild = settledChild
+    }
+
+    public func toModelUsage(): ModelUsage {
+        ModelUsage(
+            inputTokens: inputTokens,
+            outputTokens: outputTokens,
+            reasoningTokens: reasoningTokens,
+            cacheReadTokens: cacheReadTokens,
+            cacheWriteTokens: cacheWriteTokens,
+            costMicros: costMicros
+        )
     }
 }
 
 public class BudgetCharge {
-    public let turns: Int64
+    public let workTurns: Int64
     public let modelRequests: Int64
-    public let chargeClass: BudgetChargeClass
+    public let internalModelCalls: Int64
     public let toolCalls: Int64
     public let toolsStarted: Int64
     public let inputTokens: Int64
     public let outputTokens: Int64
-    public let costMicros: Int64
+    public let reasoningTokens: Int64
+    public let cacheReadTokens: Int64
+    public let cacheWriteTokens: Int64
+    public let costMicros: ?Int64
 
     public init(
-        turns!: Int64 = 0,
+        workTurns!: Int64 = 0,
         modelRequests!: Int64 = 0,
-        chargeClass!: BudgetChargeClass = BudgetChargeClass.Work,
+        internalModelCalls!: Int64 = 0,
         toolCalls!: Int64 = 0,
         toolsStarted!: Int64 = 0,
         inputTokens!: Int64 = 0,
         outputTokens!: Int64 = 0,
-        costMicros!: Int64 = 0
+        reasoningTokens!: Int64 = 0,
+        cacheReadTokens!: Int64 = 0,
+        cacheWriteTokens!: Int64 = 0,
+        costMicros!: ?Int64 = None
     ) {
-        if (turns < 0 || modelRequests < 0 || toolCalls < 0 || toolsStarted < 0 || inputTokens < 0 ||
-            outputTokens < 0 || costMicros < 0) {
+        if (workTurns < 0 || modelRequests < 0 || internalModelCalls < 0 ||
+            toolCalls < 0 || toolsStarted < 0 || inputTokens < 0 ||
+            outputTokens < 0 || reasoningTokens < 0 || cacheReadTokens < 0 ||
+            cacheWriteTokens < 0 || isNegativeOptionalLimit(costMicros)) {
             throw IllegalArgumentException("budget charge values must not be negative")
         }
-        this.turns = turns
+        this.workTurns = workTurns
         this.modelRequests = modelRequests
-        this.chargeClass = chargeClass
+        this.internalModelCalls = internalModelCalls
         this.toolCalls = toolCalls
         this.toolsStarted = toolsStarted
         this.inputTokens = inputTokens
         this.outputTokens = outputTokens
+        this.reasoningTokens = reasoningTokens
+        this.cacheReadTokens = cacheReadTokens
+        this.cacheWriteTokens = cacheWriteTokens
         this.costMicros = costMicros
     }
 }
 
 @Derive[Equatable]
 public enum BudgetDimension {
-    Turns | ModelRequests | ToolCalls | ConcurrentTools | InputTokens | OutputTokens | Cost | Deadline
+    WorkTurns
+    | ModelRequests
+    | ToolCalls
+    | ConcurrentTools
+    | InputTokens
+    | OutputTokens
+    | TotalTokens
+    | Cost
+    | Deadline
 }
 
 public class BudgetViolation {
@@ -1382,59 +1844,76 @@ public enum BudgetDecision {
     Accepted(ExecutionUsage) | Rejected(BudgetViolation)
 }
 
-func executionBudgetViolation(
-    budget: ExecutionBudget,
-    turns: Int64,
+func ledgerBudgetViolation(
+    budget: ResourceBudget,
+    workTurns: Int64,
     modelRequests: Int64,
-    drainModelRequests: Int64,
     toolCalls: Int64,
     activeTools: Int64,
     inputTokens: Int64,
     outputTokens: Int64,
+    totalTokens: Int64,
     costMicros: Int64
 ): ?BudgetViolation {
-    let checks = [
-        (BudgetDimension.Turns, budget.maxTurns, turns, "budget.turns_exceeded"),
-        (BudgetDimension.ModelRequests, budget.maxModelRequests, modelRequests,
-            "budget.model_requests_exceeded"),
-        (BudgetDimension.ModelRequests, budget.maxDrainModelRequests, drainModelRequests,
-            "budget.drain_model_requests_exceeded"),
-        (BudgetDimension.ToolCalls, budget.maxToolCalls, toolCalls,
-            "budget.tool_calls_exceeded"),
-        (BudgetDimension.ConcurrentTools, budget.maxConcurrentTools, activeTools,
-            "budget.concurrent_tools_exceeded")
-    ]
-    for ((dimension, limit, observed, code) in checks where observed > limit) {
-        return Some(BudgetViolation(dimension, limit, observed, code))
+    if (let Some(limit) <- budget.maxWorkTurns) {
+        if (workTurns > limit) {
+            return Some(BudgetViolation(
+                BudgetDimension.WorkTurns, limit, workTurns, "budget.turns_exceeded"
+            ))
+        }
     }
-    if (budget.maxTotalInputTokens > 0 && inputTokens > budget.maxTotalInputTokens) {
+    if (let Some(limit) <- budget.maxModelRequests) {
+        if (modelRequests > limit) {
+            return Some(BudgetViolation(
+                BudgetDimension.ModelRequests, limit, modelRequests, "budget.model_requests_exceeded"
+            ))
+        }
+    }
+    if (let Some(limit) <- budget.maxToolCalls) {
+        if (toolCalls > limit) {
+            return Some(BudgetViolation(
+                BudgetDimension.ToolCalls, limit, toolCalls, "budget.tool_calls_exceeded"
+            ))
+        }
+    }
+    if (activeTools > budget.maxConcurrentTools) {
         return Some(BudgetViolation(
-            BudgetDimension.InputTokens,
-            budget.maxTotalInputTokens,
-            inputTokens,
-            "budget.total_input_tokens_exceeded"
+            BudgetDimension.ConcurrentTools, budget.maxConcurrentTools, activeTools,
+            "budget.concurrent_tools_exceeded"
         ))
     }
-    if (budget.maxTotalOutputTokens > 0 && outputTokens > budget.maxTotalOutputTokens) {
-        return Some(BudgetViolation(
-            BudgetDimension.OutputTokens,
-            budget.maxTotalOutputTokens,
-            outputTokens,
-            "budget.total_output_tokens_exceeded"
-        ))
+    if (let Some(limit) <- budget.maxInputTokens) {
+        if (inputTokens > limit) {
+            return Some(BudgetViolation(
+                BudgetDimension.InputTokens, limit, inputTokens, "budget.total_input_tokens_exceeded"
+            ))
+        }
     }
-    if (budget.maxCostMicros > 0 && costMicros > budget.maxCostMicros) {
-        return Some(BudgetViolation(
-            BudgetDimension.Cost,
-            budget.maxCostMicros,
-            costMicros,
-            "budget.cost_exceeded"
-        ))
+    if (let Some(limit) <- budget.maxOutputTokens) {
+        if (outputTokens > limit) {
+            return Some(BudgetViolation(
+                BudgetDimension.OutputTokens, limit, outputTokens, "budget.total_output_tokens_exceeded"
+            ))
+        }
+    }
+    if (let Some(limit) <- budget.maxTotalTokens) {
+        if (totalTokens > limit) {
+            return Some(BudgetViolation(
+                BudgetDimension.TotalTokens, limit, totalTokens, "budget.total_tokens_exceeded"
+            ))
+        }
+    }
+    if (let Some(limit) <- budget.maxCostMicros) {
+        if (costMicros > limit) {
+            return Some(BudgetViolation(
+                BudgetDimension.Cost, limit, costMicros, "budget.cost_exceeded"
+            ))
+        }
     }
     None
 }
 
-func executionBudgetFailure<T>(violation: BudgetViolation): Result<T> {
+func resourceBudgetFailure<T>(violation: BudgetViolation): Result<T> {
     Result.Err(AgentError(
         AgentErrorKind.BudgetExceeded,
         violation.code,
@@ -1447,20 +1926,36 @@ func executionBudgetFailure<T>(violation: BudgetViolation): Result<T> {
     ))
 }
 
-func budgetDimensionName(value: BudgetDimension): String {
+public func budgetDimensionName(value: BudgetDimension): String {
     match (value) {
-        case BudgetDimension.Turns => "turns"
+        case BudgetDimension.WorkTurns => "work_turns"
         case BudgetDimension.ModelRequests => "model_requests"
         case BudgetDimension.ToolCalls => "tool_calls"
         case BudgetDimension.ConcurrentTools => "concurrent_tools"
         case BudgetDimension.InputTokens => "input_tokens"
         case BudgetDimension.OutputTokens => "output_tokens"
+        case BudgetDimension.TotalTokens => "total_tokens"
         case BudgetDimension.Cost => "cost"
         case BudgetDimension.Deadline => "deadline"
     }
 }
 
-func saturatedExecutionBudgetAdd(left: Int64, right: Int64): Int64 {
+public func budgetDimensionFromName(value: String): BudgetDimension {
+    match (value) {
+        case "work_turns" => BudgetDimension.WorkTurns
+        case "model_requests" => BudgetDimension.ModelRequests
+        case "tool_calls" => BudgetDimension.ToolCalls
+        case "concurrent_tools" => BudgetDimension.ConcurrentTools
+        case "input_tokens" => BudgetDimension.InputTokens
+        case "output_tokens" => BudgetDimension.OutputTokens
+        case "total_tokens" => BudgetDimension.TotalTokens
+        case "cost" => BudgetDimension.Cost
+        case "deadline" => BudgetDimension.Deadline
+        case _ => throw IllegalArgumentException("unknown budget dimension: " + value)
+    }
+}
+
+public func saturatedBudgetAdd(left: Int64, right: Int64): Int64 {
     if (right > Int64.Max - left) { Int64.Max } else { left + right }
 }
 

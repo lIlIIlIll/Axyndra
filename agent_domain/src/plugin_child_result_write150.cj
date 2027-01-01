@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // DATA grammar only. This cannot construct a Source, child Run, grant or ACK.
 // The actual hidden invocation still needs the common frozen-parent verifier.

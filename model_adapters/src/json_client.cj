@@ -1,7 +1,7 @@
 package model_adapters
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.deriving.*
 

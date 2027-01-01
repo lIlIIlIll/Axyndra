@@ -5,8 +5,8 @@ import process4cj.*
 import std.collection.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let NATIVE_PAYLOAD_SCHEMA = "axyndra.logical-json/v1"
 let NATIVE_PAYLOAD_CHUNK_BYTES: Int64 = 16384

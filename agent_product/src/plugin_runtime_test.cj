@@ -1,6 +1,6 @@
 package agent_product
 
-import yjson.*
+import oros.json.*
 
 import agent_plugin_registry
 import agent_plugin_registry.PluginComponentText
@@ -11,7 +11,7 @@ import agent_extension_runtime.*
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson_support.*
+import json_support.*
 import std.fs.*
 import std.env.getVariable
 import std.collection.*
@@ -3055,8 +3055,7 @@ func pluginContractTemporaryBase(): String {
 func pluginContractTemp(label: String): String {
     let base = pluginContractTemporaryBase()
     if (!exists(Path(base))) { Directory.create(base, recursive: true) }
-    base + "/plugin-contract-" + label + "-" +
-        DateTime.nowUTC().toUnixTimeStamp().toMilliseconds().toString()
+    base + "/plugin-contract-" + label + "-" + ProductIds().nextRunId().value
 }
 
 

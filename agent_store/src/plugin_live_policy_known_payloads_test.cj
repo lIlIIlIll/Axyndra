@@ -4,7 +4,7 @@ import agent_domain.*
 import agent_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 private func historyPayloadManifest(total:Int64,count:Int64,raw:String):AgentValue{
     objectValue([ValueField("schema",textValue("fixture-original-effect/v1")),ValueField("kind",textValue("effect")),

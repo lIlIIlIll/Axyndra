@@ -5,7 +5,7 @@ import agent_plugin_registry.*
 import agent_ports.*
 import model_provider_runtime.*
 import sandbox4cj.*
-import yjson.*
+import oros.json.*
 
 // Trusted native composition only. These interfaces are never registered as
 // plugin or SDK ports, and no request can choose the owner or its verifier.

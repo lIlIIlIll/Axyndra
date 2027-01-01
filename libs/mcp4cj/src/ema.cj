@@ -1,7 +1,7 @@
 package mcp4cj
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let MCP_EMA_EXTENSION = "io.modelcontextprotocol/enterprise-managed-authorization"
 public let MCP_EMA_GRANT_PROFILE = "urn:ietf:params:oauth:grant-profile:id-jag"

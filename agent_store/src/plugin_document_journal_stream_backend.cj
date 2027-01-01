@@ -5,8 +5,8 @@ import agent_runtime.*
 import std.collection.*
 import std.convert.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let JOURNAL_STREAM_V2_MAGIC="AXYNDRJ2\n"
 

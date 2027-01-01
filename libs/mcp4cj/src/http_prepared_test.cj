@@ -6,8 +6,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func preparedHttpSchema(header: String): JsonNode {
     jsonObject([JsonObjectEntry("type", jsonString("object")), JsonObjectEntry("properties", jsonObject([

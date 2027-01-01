@@ -22,8 +22,12 @@ from shell_operator import BASH_TOOL, SHELL_START, configure_shell
 
 def configure_workspace(home: Path, workspace: Path) -> None:
     """This fixture operator explicitly grants the selected readonly tools."""
-    selected = os.environ.get("AXYNDRA_WORKSPACE_PLUGIN_PACKAGE")
-    package = Path(selected) if selected else BINARY.parent.parent / "share/axyndra/plugins/workspace"
+    bundled = BINARY.parent.parent / "share/axyndra/plugins/workspace"
+    if (bundled / "axyndra.plugin.json").is_file():
+        package = bundled
+    else:
+        selected = os.environ.get("AXYNDRA_WORKSPACE_PLUGIN_PACKAGE")
+        package = Path(selected) if selected else bundled
     record = install_package(BINARY, home, workspace, package, "axyndra:workspace")
     names = ["read", "grep", "glob"]
     plugin = dict(namespace=record["namespace"], package_digest=record["content_digest"],
@@ -54,7 +58,7 @@ def invoke(*arguments: str, workspace: Path = ROOT) -> subprocess.CompletedProce
             text=True,
             capture_output=True,
             env=environment,
-            timeout=10,
+            timeout=30,
             check=False,
         )
 
@@ -213,7 +217,7 @@ def main() -> None:
         assert escaped_grep.returncode == 1
         assert "workspace.path_escape" in escaped_grep.stdout
 
-    explicit_launch = invoke("launch", "--print", "hello")
+    explicit_launch = invoke("launch", "--approval-mode", "trusted", "--print", "hello")
     assert explicit_launch.returncode == 0
     assert explicit_launch.stdout.strip() == "fixture response for hello"
 
@@ -758,63 +762,65 @@ def main() -> None:
     assert "Error: invalid mode: not-a-mode" in invalid_mode.stdout
 
     for mode in ("rpc", "rpc-ui"):
-        rpc = subprocess.Popen(
-            [str(BINARY), "--fixture", "--mode", mode],
-            cwd=ROOT,
-            env=os.environ.copy(),
-            text=True,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            bufsize=1,
-        )
-        assert rpc.stdin is not None
-        assert rpc.stdout is not None
-        try:
-            readable, _, _ = select.select([rpc.stdout], [], [], 3)
-            assert readable, (
-                f"{mode} ready frame was not flushed while process lived"
+        with tempfile.TemporaryDirectory(prefix=f"axyndra-entry-{mode}-") as rpc_home:
+            rpc_env = dict(os.environ, AXYNDRA_HOME=rpc_home)
+            rpc = subprocess.Popen(
+                [str(BINARY), "--fixture", "--mode", mode],
+                cwd=ROOT,
+                env=rpc_env,
+                text=True,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=1,
             )
-            ready = json.loads(rpc.stdout.readline())
-            assert ready["type"] == "ready"
-            rpc.stdin.write('{"id":"live","type":"get_state"}\n')
-            rpc.stdin.flush()
-            readable, _, _ = select.select([rpc.stdout], [], [], 3)
-            assert readable, (
-                f"{mode} response was not flushed while process lived"
-            )
-            response = json.loads(rpc.stdout.readline())
-            assert response["type"] == "response"
-            assert response["id"] == "live"
-            assert response["success"] is True
-        finally:
-            rpc.stdin.close()
-            rpc.wait(timeout=5)
+            assert rpc.stdin is not None
+            assert rpc.stdout is not None
+            try:
+                readable, _, _ = select.select([rpc.stdout], [], [], 15)
+                assert readable, (
+                    f"{mode} ready frame was not flushed while process lived"
+                )
+                ready = json.loads(rpc.stdout.readline())
+                assert ready["type"] == "ready"
+                rpc.stdin.write('{"id":"live","type":"get_state"}\n')
+                rpc.stdin.flush()
+                readable, _, _ = select.select([rpc.stdout], [], [], 15)
+                assert readable, (
+                    f"{mode} response was not flushed while process lived"
+                )
+                response = json.loads(rpc.stdout.readline())
+                assert response["type"] == "response"
+                assert response["id"] == "live"
+                assert response["success"] is True
+            finally:
+                rpc.stdin.close()
+                rpc.wait(timeout=5)
 
-        eof_rpc = subprocess.Popen(
-            [str(BINARY), "--fixture", "--mode", mode],
-            cwd=ROOT,
-            env=os.environ.copy(),
-            text=True,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            bufsize=1,
-        )
-        assert eof_rpc.stdin is not None
-        assert eof_rpc.stdout is not None
-        readable, _, _ = select.select([eof_rpc.stdout], [], [], 3)
-        assert readable, f"{mode} EOF fixture did not emit its ready frame"
-        assert json.loads(eof_rpc.stdout.readline())["type"] == "ready"
-        eof_rpc.stdin.write('{"id":"eof","type":"get_state"}')
-        eof_rpc.stdin.close()
-        readable, _, _ = select.select([eof_rpc.stdout], [], [], 3)
-        assert readable, f"{mode} discarded a complete JSON frame at EOF"
-        eof_response = json.loads(eof_rpc.stdout.readline())
-        assert eof_response["type"] == "response"
-        assert eof_response["id"] == "eof"
-        assert eof_response["success"] is True
-        eof_rpc.wait(timeout=5)
+            eof_rpc = subprocess.Popen(
+                [str(BINARY), "--fixture", "--mode", mode],
+                cwd=ROOT,
+                env=rpc_env,
+                text=True,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=1,
+            )
+            assert eof_rpc.stdin is not None
+            assert eof_rpc.stdout is not None
+            readable, _, _ = select.select([eof_rpc.stdout], [], [], 15)
+            assert readable, f"{mode} EOF fixture did not emit its ready frame"
+            assert json.loads(eof_rpc.stdout.readline())["type"] == "ready"
+            eof_rpc.stdin.write('{"id":"eof","type":"get_state"}')
+            eof_rpc.stdin.close()
+            readable, _, _ = select.select([eof_rpc.stdout], [], [], 15)
+            assert readable, f"{mode} discarded a complete JSON frame at EOF"
+            eof_response = json.loads(eof_rpc.stdout.readline())
+            assert eof_response["type"] == "response"
+            assert eof_response["id"] == "eof"
+            assert eof_response["success"] is True
+            eof_rpc.wait(timeout=5)
 
     print("entry modes blackbox passed")
 

@@ -3,9 +3,9 @@ package product_thread_runtime_contract
 import agent_host_runtime
 import agent_plugin_registry
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.env.*
 import std.fs.*
@@ -263,16 +263,15 @@ func programBudget(
     maxConcurrentTools: Int64
 ): ResourceBudget {
     ResourceBudget(
+        maxRequestInputTokens: base.maxRequestInputTokens,
+        maxRequestOutputTokens: base.maxRequestOutputTokens,
+        requestOutputBudget: Some(base.requestOutputBudget),
         maxInputTokens: base.maxInputTokens,
         maxOutputTokens: base.maxOutputTokens,
-        requestOutputBudget: Some(base.requestOutputBudget),
-        maxTotalInputTokens: base.maxTotalInputTokens,
-        maxTotalOutputTokens: base.maxTotalOutputTokens,
+        maxTotalTokens: base.maxTotalTokens,
         maxModelRequests: base.maxModelRequests,
-        maxTurns: base.maxTurns,
-        maxDrainModelRequests: base.maxDrainModelRequests,
-        maxDrainTurns: base.maxDrainTurns,
-        maxToolCalls: maxToolCalls,
+        maxWorkTurns: base.maxWorkTurns,
+        maxToolCalls: Some(maxToolCalls),
         maxWallMillis: base.maxWallMillis,
         maxIdleMillis: base.maxIdleMillis,
         maxChildren: base.maxChildren,
@@ -962,10 +961,15 @@ private func runBoundedCallerFrame(product: ProductRuntime, programBinding: Nati
         )
         let boundedResult = product.client.start(boundedRequest, {_ => ()})
         let boundedResultSummary = match (boundedResult) {
-            case Result.Err(error) => error.code
-            case Result.Ok(_) => "success"
+            case Result.Err(error) => "err:" + error.code
+            case Result.Ok(AgentRunOutcome.Suspended(_, reason)) => "suspended:" + suspensionReasonCode(reason)
+            case Result.Ok(AgentRunOutcome.Completed(_)) => "completed"
+            case Result.Ok(AgentRunOutcome.AwaitingApproval(_, _)) => "awaiting_approval"
         }
         expect(match (boundedResult) {
+            case Result.Ok(AgentRunOutcome.Suspended(snapshot, reason)) =>
+                snapshot.status == RunState.Suspended &&
+                suspensionReasonCode(reason) == "budget.tool_calls_exceeded"
             case Result.Err(error) => error.code == "budget.tool_calls_exceeded"
             case _ => false
         }, "parent maxToolCalls blocks the child scheduler reservation; actual=" +
@@ -1150,17 +1154,17 @@ private func runMatchedWorkflowCallerFrame(
                     ptcChildPlansReadOnly = false
                 }
             }
-            let ptcGrepReceipt: ?VNextOperationReceipt = if (ptcChildRows.size == 3) {
+            let ptcGrepReceipt: ?OperationReceipt = if (ptcChildRows.size == 3) {
                 operationStore.loadDerivedOperationReceipt(
                     OperationId(ptcChildRows[0].required(1)), ptcSnapshot.runId
                 ).value().getOrThrow()
             } else { None }
-            let ptcAlphaReceipt: ?VNextOperationReceipt = if (ptcChildRows.size == 3) {
+            let ptcAlphaReceipt: ?OperationReceipt = if (ptcChildRows.size == 3) {
                 operationStore.loadDerivedOperationReceipt(
                     OperationId(ptcChildRows[1].required(1)), ptcSnapshot.runId
                 ).value().getOrThrow()
             } else { None }
-            let ptcBetaReceipt: ?VNextOperationReceipt = if (ptcChildRows.size == 3) {
+            let ptcBetaReceipt: ?OperationReceipt = if (ptcChildRows.size == 3) {
                 operationStore.loadDerivedOperationReceipt(
                     OperationId(ptcChildRows[2].required(1)), ptcSnapshot.runId
                 ).value().getOrThrow()
@@ -1501,7 +1505,7 @@ func runNativeReadCancellationContract(root: String, workspace: String): Unit {
 }
 
 func runAstPluginQuery(product: ProductRuntime, tool: String, id: String, input: AgentValue): ToolResult {
-    let budget = ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1)
+    let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1))
     let result = product.vnext.executeCanonicalTool(SessionId(id),
         CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke), Capability(CapabilityKind.WorkspaceRead)]),
         ToolCall(id, tool, input), budget: budget)
@@ -1600,7 +1604,7 @@ func astPluginEditArguments(): AgentValue {
 }
 
 func astPluginEditPlan(product: ProductRuntime, tool: String, session: String): AgentValue {
-    let budget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1)
+    let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1))
     let result = product.vnext.executeCanonicalTool(SessionId(session),
         CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke), Capability(CapabilityKind.WorkspaceRead)]),
         ToolCall(session, tool, astPluginEditArguments()), budget: budget)
@@ -1920,7 +1924,7 @@ func runBrokerOriginalCases96(
         let progress = ArrayList<String>()
         if (scenario == "all" || scenario == "positive") {
         if (directRoot) {
-            let budget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1))
             let result = product.vnext.executeCanonicalTool(sessionId,
                 CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke),
                     Capability(CapabilityKind.WorkspaceRead)]),
@@ -2129,7 +2133,7 @@ func runBrokerOriginalCases96(
             // The old two-call successful shortcut is physically retired. The
             // actual Native child and worker remain separately charged. This
             // exact budget refuses before any worker execution handoff.
-            let twoCallBudget = ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1)
+            let twoCallBudget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1))
             let twoCallSession = SessionId(caseName + "-two-call-budget-denied")
             let twoCallResult = product.vnext.executeCanonicalTool(twoCallSession,
                 CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke), Capability(CapabilityKind.WorkspaceRead)]),
@@ -2157,7 +2161,7 @@ func runBrokerOriginalCases96(
             } finally { boundedDb.close() }
             }
             if (scenario == "all" || scenario == "one-call") {
-            let exhausted = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+            let exhausted = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1))
             let limitedSession = SessionId(caseName + "-budget-denied")
             let limited = product.vnext.executeCanonicalTool(limitedSession,
                 CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke),
@@ -2219,7 +2223,7 @@ func runBrokerOriginalCases96(
             }
             }
             if (scenario == "all" || scenario == "spent") {
-            let spent = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+            let spent = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1))
             spent.reserve(BudgetCharge(toolCalls: 1)).value().getOrThrow()
             let spentSession = SessionId(caseName + "-root-budget-denied")
             let spentResult = product.vnext.executeCanonicalTool(spentSession,
@@ -2603,12 +2607,6 @@ func runProductCoreAndRecoveryContract96(root: String, workspace: String, alphaS
             product.vnext.addTeamMember(reviewer).isOk() &&
             product.vnext.teamRoster(team.id).value().getOrThrow().size == 2,
             "Product exposes the durable Team roster on real Thread Lanes")
-        let storageLease = product.vnext.storageService.acquire(
-            ComponentScope(RealmKind.Host, "product-host")
-        ).value().getOrThrow()
-        expect(storageLease.value == "sqlite-vnext",
-            "Product resolves its semantic store through the typed host ServiceRegistry")
-        storageLease.release()
 
         let programSessionId = SessionId("durable-product-program-thread")
         runMatchedProductWorkflowContract(product, stateRoot, programSource,programBinding)
@@ -3050,7 +3048,7 @@ func requireProductCoreDurableReadback96(
                 "SELECT COUNT(*) FROM items WHERE thread_id='" + programSessionId.value +
                     "' AND kind='tool_result'"
             )
-            let absentReceipt: ?VNextOperationReceipt = None
+            let absentReceipt: ?OperationReceipt = None
             let grepReceipt = if (childRows.size == 3) {
                 operationStore.loadDerivedOperationReceipt(
                     OperationId(childRows[0].required(1)), RunId(programRunId)
@@ -3460,7 +3458,20 @@ main(): Int64 {
         // diagnosing shared-bank pressure from legacy Raw metadata exports.
         // The focused gate also runs every independent case in a fresh process.
         let isolatedCore = workerArguments.contains("--core-and-recovery-contract")
-        if (!isolatedCore) {
+        let aggregateSharedBank = workerArguments.contains("--aggregate-shared-bank")
+        if (!isolatedCore && !aggregateSharedBank) {
+            runProductThreadIsolatedSubprocesses([
+                "--core-and-recovery-contract",
+                "--javascript-service-broker-contract",
+                "--plugin-acquisition-contract",
+                "--ast-plugin-contract",
+                "--ast-edit-plugin-contract",
+                "--program-cancellation-recovery-contract"
+            ], maxConcurrency: 3)
+            println("product Thread Runtime contract passed")
+            return 0
+        }
+        if (aggregateSharedBank) {
             runJavaScriptPluginServiceBrokerContract(root, workspace)
             runPluginAcquisitionControlContract(root, workspace)
             runAstPluginContract(root, workspace)
@@ -3469,6 +3480,100 @@ main(): Int64 {
         runProductCoreAndRecoveryContract96(root, workspace, alphaSource, skipProgramCancellation: isolatedCore)
     } finally {
         let _ = removeIfExists(root, recursive: true)
+    }
+}
+
+private class IsolatedSubprocessBatchState {
+    let lock = Mutex()
+    var nextIndex: Int64 = 0
+    var firstError: ?Exception = None<Exception>
+}
+
+private func drainSubprocessPipe(stream: InputStream): Array<Byte> {
+    let buffer = Array<Byte>(4096, repeat: 0)
+    let output = ArrayList<Byte>()
+    while (true) {
+        let count = stream.read(buffer)
+        if (count <= 0) { break }
+        for (index in 0..count where output.size < 32768) { output.add(buffer[index]) }
+    }
+    output.toArray()
+}
+
+private func runProductThreadIsolatedSubprocess(flag: String): Unit {
+    let environment = HashMap<String, String>()
+    for ((name, value) in getVariables()) { environment[name] = value }
+    var output: ?Future<Array<Byte>> = None<Future<Array<Byte>>>
+    var error: ?Future<Array<Byte>> = None<Future<Array<Byte>>>
+    var code: Int64 = -1
+    var stdout: Array<Byte> = []
+    var stderr: Array<Byte> = []
+    var waited = false
+    let child = process.startProcess(process.ProcessCommand(
+        canonicalize(Path("/proc/self/exe")).toString(),
+        arguments: [flag],
+        workingDirectory: canonicalize(Path(".")).toString(),
+        environment: environment,
+        maxOutputBytes: 32768
+    ))
+    try {
+        output = Some(spawn { drainSubprocessPipe(child.stdout) })
+        error = Some(spawn { drainSubprocessPipe(child.stderr) })
+        code = child.wait().code
+        waited = true
+    } finally {
+        try {
+            if (!waited) {
+                try { let _ = child.terminate(force: true) }
+                finally { let _ = child.wait() }
+            }
+        } finally {
+            try { match (output) { case Some(value) => stdout = value.get(); case None => () } }
+            finally {
+                try { match (error) { case Some(value) => stderr = value.get(); case None => () } }
+                finally { child.close() }
+            }
+        }
+    }
+    if (code != 0) {
+        println(String.fromUtf8(stdout))
+        println(String.fromUtf8(stderr))
+    }
+    expect(code == 0, "isolated product_thread_runtime_contract case " + flag + " exited with " + code.toString())
+}
+
+private func runProductThreadIsolatedSubprocesses(flags: Array<String>, maxConcurrency!: Int64 = 3): Unit {
+    let workerCount = if (maxConcurrency < 1) { 1 } else if (maxConcurrency > flags.size) { flags.size } else { maxConcurrency }
+    let state = IsolatedSubprocessBatchState()
+    let workers = ArrayList<Future<Unit>>()
+    for (_ in 0..workerCount) {
+        workers.add(spawn {
+            while (true) {
+                var selected: ?String = None<String>
+                state.lock.lock()
+                try {
+                    if (state.firstError.isNone() && state.nextIndex < flags.size) {
+                        selected = Some(flags[state.nextIndex])
+                        state.nextIndex += 1
+                    }
+                } finally { state.lock.unlock() }
+                match (selected) {
+                    case Some(flag) =>
+                        try { runProductThreadIsolatedSubprocess(flag) }
+                        catch (error: Exception) {
+                            state.lock.lock()
+                            try { if (state.firstError.isNone()) { state.firstError = Some(error) } }
+                            finally { state.lock.unlock() }
+                        }
+                    case None => break
+                }
+            }
+        })
+    }
+    for (worker in workers) { worker.get() }
+    match (state.firstError) {
+        case Some(error) => throw error
+        case None => ()
     }
 }
 

@@ -1,8 +1,8 @@
 package agent_embed
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_core.*
 import agent_domain.*
@@ -479,7 +479,7 @@ public class AgentBuilder {
 
 @Derive[Equatable]
 public enum SdkRunStatus {
-    Completed | AwaitingApproval
+    Completed | AwaitingApproval | Suspended
 }
 
 public class SdkPendingApproval {
@@ -684,7 +684,7 @@ public class AgentSdk {
     ): Result<SdkRunResult> {
         let source = CancellationSource(
             parent: parentCancellation,
-            deadlineMillis: configuration.budget.value.deadlineMillis
+            deadlineMillis: configuration.budget.value.deadlineMillis.getOrDefault({ => 0 })
         )
         match (resolvedSdkCancellationReason(source.token, parentCancellation)) {
             case Some(reason) =>
@@ -950,6 +950,11 @@ func sdkOutcome(request: AgentRunRequest, outcome: AgentRunOutcome): SdkRunResul
             snapshot,
             Some(SdkPendingApproval(request, approval))
         )
+        case AgentRunOutcome.Suspended(snapshot, _) => SdkRunResult(
+            SdkRunStatus.Suspended,
+            snapshot,
+            None
+        )
     }
 }
 
@@ -965,25 +970,25 @@ func validateModelConfiguration(
     cacheKey: String,
     parallelToolCalls: Bool
 ): Result<Unit> {
-    if (budget.maxOutputTokens > model.capabilities.maxOutputTokens) {
+    if (budget.maxRequestOutputTokens > model.capabilities.maxOutputTokens) {
         return sdkError<Unit>(
             AgentErrorKind.Configuration,
             "sdk.model_output_limit",
             "configured output budget exceeds model capability",
             fields: [
-                ErrorField("budget", budget.maxOutputTokens.toString()),
+                ErrorField("budget", budget.maxRequestOutputTokens.toString()),
                 ErrorField("model_limit", model.capabilities.maxOutputTokens.toString())
             ]
         )
     }
-    if (budget.maxInputTokens > model.capabilities.contextWindowTokens - budget.maxOutputTokens) {
+    if (budget.maxRequestInputTokens > model.capabilities.contextWindowTokens - budget.maxRequestOutputTokens) {
         return sdkError<Unit>(
             AgentErrorKind.Configuration,
             "sdk.model_context_limit",
             "configured input and output budgets exceed the model context window",
             fields: [
-                ErrorField("input_budget", budget.maxInputTokens.toString()),
-                ErrorField("output_budget", budget.maxOutputTokens.toString()),
+                ErrorField("input_budget", budget.maxRequestInputTokens.toString()),
+                ErrorField("output_budget", budget.maxRequestOutputTokens.toString()),
                 ErrorField("context_window", model.capabilities.contextWindowTokens.toString())
             ]
         )
@@ -994,7 +999,7 @@ func validateModelConfiguration(
         match (cachePolicy) {
             case ModelCachePolicy.StablePrefix => cacheKey
             case ModelCachePolicy.Default => ""
-        }, budget.maxOutputTokens
+        }, budget.maxRequestOutputTokens
     )
 }
 

@@ -5,8 +5,8 @@ import agent_runtime.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Actual same-bank private data fixtures. None Root cannot pass Pipeline
 // Source/policy/SQL/receipt gates; these do not simulate installed acceptance.

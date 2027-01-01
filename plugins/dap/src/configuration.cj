@@ -1,7 +1,7 @@
 package dap_plugin
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class DapConfiguration {
     let adapterId: String

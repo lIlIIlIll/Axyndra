@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_extension_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Independent DATA only, funded by the actual installed Registry descriptor.
 // These values cannot admit a Source, worker, tool or canonical projection.

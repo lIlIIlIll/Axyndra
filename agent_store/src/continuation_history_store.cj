@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A fork copies observed content, not the transient owner or consumed claim.
 // This record is only written inside the new completed Thread's seed Tx after

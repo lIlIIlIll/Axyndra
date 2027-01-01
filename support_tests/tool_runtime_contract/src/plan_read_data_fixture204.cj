@@ -3,8 +3,8 @@ package tool_runtime_contract
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 
 // Actual original-bank DATA accounting for isolated descriptor tests. These

@@ -9,8 +9,8 @@ import agent_runtime.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Compatibility name for the one existing registry's locked data projection.
 type ProductContextComponentSnapshot = agent_plugin_registry.RegistryContextComponentSnapshot
@@ -114,13 +114,17 @@ func contextComponentProfileValid(profile: AgentValue): Bool {
 func contextComponentInputs(host: ProductJavaScriptPluginHost, selection: ProductInitialContextSelection,
     binding: ProductPluginContentBinding, prompt: String, thread: ThreadId, cancellation: CancellationToken,
     ids: ProductIds): Result<ProductInitialContextInputs> {
-    let captured = match (selection.componentSources) {
+    let captured = match (selection.componentSources()) {
         case Some(value) => value
         case None => return Result.Ok(ProductInitialContextInputs(selection.resources(), selection.query(prompt))) }
     match (selection.current()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-    let query = objectValue([ValueField("schema", textValue("axyndra.context-sources-query/v1")),
-        ValueField("components", productRegistryCopyJson83(captured.copyValueJson())), ValueField("query", selection.query(prompt))])
-    let frozen = try { FrozenPluginContentQuery(query, []) } catch (_: Exception) { return initialContextError("context.component_projection_limit") }
+    let frozen = try {
+        productRegistryWithCopiedJson83(captured.copyValueJson(), { componentsValue =>
+            let query = objectValue([ValueField("schema", textValue("axyndra.context-sources-query/v1")),
+                ValueField("components", componentsValue), ValueField("query", selection.query(prompt))])
+            FrozenPluginContentQuery(query, [])
+        })
+    } catch (_: Exception) { return initialContextError("context.component_projection_limit") }
     let response = try { contentProviderQuery(host, binding, frozen.query, thread, cancellation, ids.nextInvocationId()) }
         finally { frozen.close() }
     let output = match (response) { case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
@@ -140,7 +144,13 @@ func contextComponentInputs(host: ProductJavaScriptPluginHost, selection: Produc
             if (aliases.contains(alias) || depth < 0 || depth > maximumDepth) { return initialContextError("context.component_projection_invalid") }
             aliases.add(alias)
             let root = match (captured.root(alias)) {
-                case PluginRegistryResult.Ok(current) => productRegistryCopyText83(PluginRegistryResult.Ok(current))
+                case PluginRegistryResult.Ok(current) =>
+                    try {
+                        let size = current.byteCount
+                        let payment = current.deriveCopiedDataPayment(productRegistryCopyInvoice83(size, 0))
+                        try { String.fromUtf8(Array<UInt8>(size, { idx => current.byteAt(idx) })) }
+                        finally { payment.close() }
+                    } finally { current.close() }
                 case PluginRegistryResult.Err(error) => return Result.Err(AgentError(AgentErrorKind.InvalidInput, error.code,
                     productRegistryErrorText83(error, PluginRegistryErrorText.Message))) }
             let fields = ArrayList<ValueField>([ValueField("source", textValue(root)), ValueField("path", textValue(alias)),

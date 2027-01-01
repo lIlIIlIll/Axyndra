@@ -7,8 +7,8 @@ import agent_host_runtime.*
 import agent_domain.*
 import agent_extension_runtime.*
 import agent_sdk.PluginContributionKind
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import tool_runtime.*
 import process4cj as process
 import std.collection.*

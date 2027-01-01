@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_extension_runtime.*
 import tool_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Package-only resource controller. Actual canonical preparation/admission,
 // execution and terminal SQL remain in the original Pipeline and broker.

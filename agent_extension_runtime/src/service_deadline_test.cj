@@ -4,7 +4,7 @@ import agent_domain.{ServiceProtocolLimits, parseServiceProtocolLimits}
 import agent_sdk.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 func longServiceProfile(): ServiceProtocolLimits {
     parseServiceProtocolLimits(parseUnifiedJson("{\"max_frame_bytes\":524288,\"max_input_bytes\":16384,\"max_prepare_bytes\":131072,\"max_result_bytes\":262144,\"max_directory_bytes\":65536,\"max_tools\":64,\"call_timeout_ms\":1800000}")).value().getOrThrow()

@@ -16,8 +16,8 @@
   "agent_sdk" = { path = "../../agent_sdk", output-type = "static" }
   "agent_testkit" = { path = "../../agent_testkit", output-type = "static" }
   "agent_runtime" = { path = "../../agent_runtime", output-type = "static" }
-  "yjson" = { git = "https://github.com/lIlIIlIll/yjson.git", tag = "0.1.0", output-type = "static" }
-  "yjson_support" = { path = "../../libs/yjson_support", output-type = "static" }
+  "oros" = { path = "../../vendor/oros/src/core", output-type = "static" }
+  "json_support" = { path = "../../libs/json_support", output-type = "static" }
   "tool_runtime" = { path = "../../tool_runtime", output-type = "static" }
   "workspace_search_extension" = { path = "../workspace_search_legacy_oracle", output-type = "static" }
   "workspace_write_extension" = { path = "../workspace_write_legacy_oracle", output-type = "static" }

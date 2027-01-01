@@ -9,7 +9,7 @@ public interface PluginDocumentCommitProof {
     prop parentOperationId: OperationId
     prop operationId: OperationId
     func plan(): NormalizedOperationPlan
-    func receipt(): VNextOperationReceipt
+    func receipt(): OperationReceipt
 }
 
 public interface PluginDocumentCommitParticipant {

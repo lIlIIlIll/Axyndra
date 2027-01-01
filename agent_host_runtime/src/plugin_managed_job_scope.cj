@@ -6,8 +6,8 @@ import agent_ports.*
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A live Runtime seal selects the original resource domain while the actual
 // invocation keeps the child Thread/Run/epoch/token. Descriptive metadata and

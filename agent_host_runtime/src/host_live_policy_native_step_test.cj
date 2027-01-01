@@ -6,8 +6,8 @@ import std.fs.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func step248Require<T>(value:Result<T>):T{
     match(value){case Result.Ok(actual)=>actual;case Result.Err(error)=>throw IllegalStateException(error.code)}

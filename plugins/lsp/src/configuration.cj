@@ -1,7 +1,7 @@
 package lsp_plugin
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class LspConfiguration {
     let rootUri: String

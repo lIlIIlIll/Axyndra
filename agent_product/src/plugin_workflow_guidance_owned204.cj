@@ -5,8 +5,8 @@ import agent_plugin_registry.*
 import agent_sdk.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The actual Catalog lends only copied names and immutable publication pins.
 // Every escaped String gets an independent original-bank allocation retained
@@ -50,9 +50,17 @@ private class ProductWorkflowTextCopies204 {
     func copyGuidance204(name: String, guide: String, system: String, correction: String,
         version: String, fingerprint: String, pin: ProductWorkflowPin): ProductWorkflowGuidance {
         fundReturned204([name, guide, system, correction, version, fingerprint], 6)
-        ProductWorkflowGuidance(String.fromUtf8(name.toArray()), String.fromUtf8(guide.toArray()),
-            String.fromUtf8(system.toArray()), String.fromUtf8(correction.toArray()), pin: Some(pin),
-            planVersion: String.fromUtf8(version.toArray()), planFingerprint: String.fromUtf8(fingerprint.toArray()))
+        let ownedPayment = retained
+        retained = None<LogicalJsonOwnerReservation>
+        try {
+            ProductWorkflowGuidance(String.fromUtf8(name.toArray()), String.fromUtf8(guide.toArray()),
+                String.fromUtf8(system.toArray()), String.fromUtf8(correction.toArray()), pin: Some(pin),
+                planVersion: String.fromUtf8(version.toArray()), planFingerprint: String.fromUtf8(fingerprint.toArray()),
+                payment: ownedPayment)
+        } catch (error: Exception) {
+            match (ownedPayment) { case Some(p) => p.close(); case None => () }
+            throw error
+        }
     }
     func copyError204(error: AgentError): AgentError {
         // Native workflow policy failures here have scalar error fields. An
@@ -178,9 +186,14 @@ private func productWorkflowGuidanceFrame204(runtime: ProductRuntime, sessionId:
                 return workflowConsumerError("workflow.source_changed") }
             let value = copies.copyGuidance204(selected[0], text[0], text[1], text[2],
                 selected[1], selected[2], query.pin)
-            match (value.validateCurrent()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+            match (value.validateCurrent()) {
+                case Result.Err(error) => value.close(); return Result.Err(error)
+                case Result.Ok(_) => ()
+            }
             if (!runtime.workflowPublishedIdentityMatches204(sessionId, value.planTool, value.planVersion, value.planFingerprint)) {
-                return workflowConsumerError("workflow.source_changed") }
+                value.close()
+                return workflowConsumerError("workflow.source_changed")
+            }
             Result.Ok(value)
         } finally { query.close() }
     } finally { cancellation.close() }

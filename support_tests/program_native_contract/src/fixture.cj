@@ -11,8 +11,8 @@ import std.env.*
 import std.fs.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Descriptive names come from actual installed and ready contributions. This
 // lookup performs no admission, authorization, execution or installation.

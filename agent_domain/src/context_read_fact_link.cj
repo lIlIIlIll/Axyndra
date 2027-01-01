@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Immutable descriptive reference. Constructing or decoding one conveys no
 // authority. Store rereads the exact Completed facts in each admission Tx.

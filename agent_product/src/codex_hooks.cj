@@ -2,8 +2,8 @@ package agent_product
 
 import agent_plugin_registry.*
 
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 import agent_core.*
 import agent_domain.*
 import agent_extension_runtime.*
@@ -615,7 +615,7 @@ func invokePiHook(
             AgentErrorKind.Cancelled, "extension.cancelled", "Pi hook invocation was cancelled"
         ))
     }
-    let deadline = context.budget.deadlineMillis
+    let deadline = productLedgerDeadline(context.budget)
     let remainingMillis = if (deadline > 0) { deadline - agentUtcMillis() }
         else { handler.timeoutMillis }
     if (remainingMillis < 1) {
@@ -953,7 +953,7 @@ func runCodexHook(
             "Codex hook execution was cancelled"
         ))
     }
-    let deadline = context.budget.deadlineMillis
+    let deadline = productLedgerDeadline(context.budget)
     let remainingMillis = if (deadline > 0) {
         deadline - agentUtcMillis()
     } else {

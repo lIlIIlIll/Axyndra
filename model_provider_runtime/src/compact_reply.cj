@@ -2,8 +2,8 @@ package model_provider_runtime
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A reference is only a serialization optimization. It names a contiguous
 // range of text already received by this one ProviderStream, never a file,

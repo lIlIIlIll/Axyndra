@@ -1,6 +1,6 @@
 # Public Native testkit
 
-`axyndra_agent_testkit` 3.0.0 tests Native plugin data handlers independently of
+`axyndra_agent_testkit` 4.0.0 tests Native plugin data handlers independently of
 Product. It exposes deterministic clock, ID and cancellation controls plus
 `NativePluginContractHarness`, `PreparedNativePluginCase`, `requireSdkOk`, and
 capability declaration assertions. FaultPlan/FaultRule remain experimental.
@@ -28,6 +28,6 @@ production authority. All original v2 cooperative SDK/Host/runtime/harness
 oracles remain runnable under explicit `support_tests/legacy_*` packages; the
 default Product and Minimal dependency graphs must exclude them.
 
-Version 3 baselines preserve future stable source changes under the standard
-major-version diff policy. Historical v2 baselines stay unchanged. Native wire
+Version 4 baselines use `oros.json.JsonNode` for Native plugin data.
+Recompile consumers with `agent_sdk` 5.0.0 and `json_support`. Native wire
 compatibility still uses the actual AGENT_SDK_VERSION 2.1.0.

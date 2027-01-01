@@ -3,8 +3,8 @@ package workflow_plugin
 import agent_domain.*
 import pure_provider_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure content only. The Host supplies its completed canonical document fact
 // and observed usage; this worker owns no Source, repository or user control.

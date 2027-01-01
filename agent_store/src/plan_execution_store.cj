@@ -1,7 +1,7 @@
 package agent_store
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
@@ -710,12 +710,12 @@ public class DurablePlanExecutionStore <: PlanExecutionPort & PlanExecutionDataP
 
 class PlanActionFact {
     let actionId: String
-    let receipt: ?VNextOperationReceipt
+    let receipt: ?OperationReceipt
     let retryDisposition: OperationRetryDisposition
     let sequence: Int64
     let mutating: Bool
     let operation: NormalizedOperationPlan
-    init(actionId: String, receipt: ?VNextOperationReceipt, retryDisposition: OperationRetryDisposition,
+    init(actionId: String, receipt: ?OperationReceipt, retryDisposition: OperationRetryDisposition,
         sequence: Int64, mutating: Bool, operation: NormalizedOperationPlan) {
         this.actionId = actionId
         this.receipt = receipt
@@ -758,8 +758,8 @@ func planReadFacts(tx: SqliteTransaction, execution: String): Array<PlanActionFa
         "WHERE a.execution_id=? ORDER BY a.action_id,a.attempt_no", [SqlParameter.Text(execution)])
     let facts = ArrayList<PlanActionFact>()
     for (row in rows) {
-        let receipt: ?VNextOperationReceipt = match (row[2]) {
-            case Some(id) => Some(VNextOperationReceipt(id, OperationId(row.required(1)),
+        let receipt: ?OperationReceipt = match (row[2]) {
+            case Some(id) => Some(OperationReceipt(id, OperationId(row.required(1)),
                 planParseOutcome(row.required(3)), decodeStoredValue(row.required(4)),
                 planRegisteredArtifactVerification(tx, decodeStoredValue(row.required(5))), Int64.parse(row.required(6))))
             case None => None
@@ -1252,7 +1252,7 @@ func allowPlanReviewControlOperation(tx: SqliteTransaction, runId: RunId,
 // This certificate is emitted by the controlled network probe adapter only.
 // It describes a stopped, bounded attempt, not proof of zero mutations and
 // never grants a retry. A model message/stdout cannot create these fields.
-func planCertifiedProbeFallback(action: PlanAction, fact: PlanActionFact, receipt: VNextOperationReceipt): Bool {
+func planCertifiedProbeFallback(action: PlanAction, fact: PlanActionFact, receipt: OperationReceipt): Bool {
     if (fact.operation.toolName != "command_probe" || fact.operation.networkPolicy.mode == NetworkPolicyMode.Denied ||
         (receipt.outcome != OperationOutcome.Failed && receipt.outcome != OperationOutcome.TimedOut) ||
         !planOptionalBool(receipt.detail, "fallback_allowed") || !planOptionalBool(receipt.detail, "target_stopped")) { return false }

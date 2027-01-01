@@ -1,8 +1,8 @@
 package agent_store
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.collection.*
 import std.convert.*
@@ -289,62 +289,23 @@ public class SqliteContextManifestStore {
                         contextWitness.getOrThrow().text != expected) {
                         throw IllegalStateException("Context Manifest prompt-data snapshot is stale or inconsistent") }
                 }
-                let continuation = preserveRunContinuationProjection(
-                    transaction,
-                    sealDurableRunContinuation(DurableRunContinuationV1(
+                let continuation = sealRunContinuation(RunContinuation(
                     runId,
                     manifest.laneId,
                     manifest.turnId,
                     stepOrdinal,
-                    RunExecutionPhase.ContextReady(DurablePhaseState(objectValue([
-                        ValueField("context_manifest_id", textValue(manifest.id.value)),
-                        ValueField("context_manifest_digest", textValue(manifest.digest))
-                    ]))),
+                    RunExecutionPhase.ContextReady(manifest.id, current.contextBoundary()),
                     CompositionSnapshotId(run[0].required(2)),
                     current.modelLaneSnapshotId,
+                    request: current.request,
                     contextManifestId: Some(manifest.id),
-                    semanticRequestId: current.semanticRequestId,
-                    attemptId: current.attemptId,
-                    reservedDecisionId: current.reservedDecisionId,
-                    reservedUsageId: current.reservedUsageId,
-                    reservedItemIds: current.reservedItemIds,
                     toolBatch: current.toolBatch,
-                    pendingOperationId: current.pendingOperationId,
-                    pendingApprovalId: current.pendingApprovalId,
-                    waitingExternal: current.waitingExternal,
+                    toolLoopState: current.toolLoopState,
                     workDebt: current.workDebt,
                     recoveryPolicyVersion: current.recoveryPolicyVersion
-                )))
-                let revision = contextManifestInt(transaction.query(
-                    "SELECT COALESCE(MAX(revision),0) FROM run_continuation_facts WHERE run_id=?",
-                    [SqlParameter.Text(runId.value)]
-                )[0].required(0)) + 1
-                let sequence = nextLegacyCommitSequence(transaction, manifest.threadId)
-                let payload = encodeDurableRunContinuation(continuation)
-                transaction.execute(
-                    "INSERT INTO run_continuation_facts(" +
-                        "run_id,thread_id,revision,commit_sequence,phase,payload,digest,created_at_millis" +
-                        ") VALUES (?,?,?,?,?,?,?,?)",
-                    [
-                        SqlParameter.Text(runId.value), SqlParameter.Text(manifest.threadId.value),
-                        SqlParameter.Int64Value(revision), SqlParameter.Int64Value(sequence),
-                        SqlParameter.Text("context_ready"), SqlParameter.Text(payload),
-                        SqlParameter.Text(continuation.digest),
-                        SqlParameter.Int64Value(observedAtMillis)
-                    ]
-                )
-                transaction.execute(
-                    "INSERT INTO run_continuations(" +
-                        "run_id,schema_version,revision,phase,payload,digest,updated_commit_sequence" +
-                        ") VALUES (?,1,?,'context_ready',?,?,?) ON CONFLICT(run_id) DO UPDATE SET " +
-                        "schema_version=1,revision=excluded.revision,phase=excluded.phase," +
-                        "payload=excluded.payload,digest=excluded.digest," +
-                        "updated_commit_sequence=excluded.updated_commit_sequence",
-                    [
-                        SqlParameter.Text(runId.value), SqlParameter.Int64Value(revision),
-                        SqlParameter.Text(payload), SqlParameter.Text(continuation.digest),
-                        SqlParameter.Int64Value(sequence)
-                    ]
+                ))
+                let _ = persistContinuation(
+                    transaction, manifest.threadId, None, continuation, observedAtMillis
                 )
             }
             Result.Ok(())

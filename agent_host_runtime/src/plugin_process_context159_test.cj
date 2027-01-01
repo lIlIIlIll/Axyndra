@@ -5,7 +5,7 @@ import agent_runtime.*
 import tool_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 private func processContextSnapshotProducer159(owner: OwnedToolSetSnapshot159): Unit {
     let schema = objectValue([])
@@ -32,7 +32,7 @@ class HostProcessCancellationContext159Tests {
         producer.returnedSnapshotProducer159()
         let shared = producer.transferSharedSnapshot159()
         let original = CancellationSource(); let replacement = CancellationSource()
-        let budget = ExecutionBudget(maxToolCalls: 2, deadlineMillis: 123456)
+        let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), deadlineMillis: Some(123456)))
         let context = ToolInvocationContext(RunId("process-context-run"), SessionId("process-context-session"),
             CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead, resource: "src")]), epoch: 7,
             toolContext: ToolContextDescriptor(workspaceRoot: "/workspace", cwd: "/workspace/src"),
@@ -45,7 +45,7 @@ class HostProcessCancellationContext159Tests {
             @Expect(projected.workspaceRoot, "/workspace")
             @Expect(projected.cwd, "/workspace")
             @Expect(refEq(projected.budget, budget), true)
-            @Expect(projected.budget.deadlineMillis, 123456)
+            @Expect(projected.budget.budget().deadlineMillis.getOrThrow(), 123456)
             @Expect(projected.capabilities.allows(CapabilityKind.WorkspaceRead, resource: "src"), true)
             @Expect(projected.capabilities.allows(CapabilityKind.WorkspaceWrite, resource: "src"), false)
             @Expect(projected.toolSetSnapshot.isNone(), true)

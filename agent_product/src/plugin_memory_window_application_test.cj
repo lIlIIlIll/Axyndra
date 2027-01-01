@@ -12,8 +12,8 @@ import std.env.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func memoryWindowProviderGrant(f:MemoryPolicyFixture,provider:String):AgentValue{
     let record=f.record.getOrThrow()

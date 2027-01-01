@@ -12,8 +12,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Uses Product's sole public manager and the actual packaged native plugin.
 // Only the HTTP origin is a fixture; no broker/transport/catalog/Receipt fake.
@@ -142,16 +142,16 @@ class McpHttpProductFixture {
     func command(): String { "/plugins service start " + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + " session session" }
     func start(thread: String): Result<ToolInvocationResult> {
         product.startPluginService(SessionId(thread), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), "session", "session",
-            approvalDecision: ApprovalDecision.Approve, budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            approvalDecision: ApprovalDecision.Approve, budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
     }
     func call(thread: String, id: String, name!: String = "", input!: AgentValue = objectValue([]), maxCalls!: Int64 = 2): Result<ToolInvocationResult> {
         product.vnext.executeCanonicalTool(SessionId(thread), productCapabilities(),
             ToolCall(id, if (name == "") { this.name } else { name }, input),
-            budget: ExecutionBudget(maxToolCalls: maxCalls, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(maxCalls), maxConcurrentTools: 1)))
     }
     func refresh(thread: String): Result<ToolInvocationResult> {
         product.refreshPluginService(SessionId(thread), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), "session",
-            approvalDecision: ApprovalDecision.Approve, budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            approvalDecision: ApprovalDecision.Approve, budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
     }
     func observed(): Array<AgentValue> {
         parseUnifiedJson(String.fromUtf8(File.readFrom(root + "/origin/observed.json")), maxBytes: 16777216).items.toArray()

@@ -6,8 +6,8 @@ import agent_rpc.*
 import agent_runtime.*
 import std.time.*
 import std.sync.{Mutex, Condition}
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 
 // Use the already bounded frontend slots as the wait queue. A new CLI
 // request cannot take the next place ahead of an older blocked client.

@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only the real DB assembly can bind the one-shot native-abort witness.
 // This function re-authorizes the ORIGINAL executing child and full Source
@@ -50,7 +50,7 @@ func settlePluginLivePolicyNativeAbortFailedChild328(tx:SqliteTransaction,witnes
                     journalStreamAdd(bindingExtent.bytes,readExtent.bytes)),12)))
                 let sequence=journalStreamInteger(childPlan.canonicalArguments.field("sequence").getOrThrow().asNumberText())
                 let revision=journalStreamAdd(before.events,1);let observed=agentUtcMillis()
-                let receipt=VNextOperationReceipt("receipt-"+child.value,child,OperationOutcome.Failed,detail,nullValue(),observed)
+                let receipt=OperationReceipt("receipt-"+child.value,child,OperationOutcome.Failed,detail,nullValue(),observed)
                 let detailEncoded=encodeStoredValue(detail);let planDigest=modelPolicySha256Text(encoded)
                 if(detailEncoded.size!=detailExtent.bytes){throw IllegalStateException("actual original error encoding changed its paid extent")}
                 let rollback=livePolicyNativeAbortWitnessValue328(parent,child,run,sequence,receipt.receiptId,planDigest,
@@ -79,7 +79,7 @@ func settlePluginLivePolicyNativeAbortFailedChild328(tx:SqliteTransaction,witnes
                 requireStoreChanged(tx,"native-abort child lost its real reserved Failed Receipt")
                 tx.execute("UPDATE operations SET state='failed',revision=revision+1 WHERE id=? AND run_id=? AND state='executing'",
                     [SqlParameter.Text(child.value),SqlParameter.Text(run.value)])
-                requireStoreChanged(tx,"native-abort child lost its original executing state");mirrorOperationState(tx,child,"failed")
+                requireStoreChanged(tx,"native-abort child lost its original executing state")
                 for(pair in [("plugin_live_write_rollback_settled_v1",rollbackEncoded),("plugin_live_journal_causal_v1",causalEncoded)]){
                     tx.execute("INSERT INTO audit_events(thread_id,run_id,operation_id,kind,payload,created_at_millis) VALUES(?,?,?,?,?,?)",
                         [SqlParameter.Text(thread.value),SqlParameter.Text(run.value),SqlParameter.Text(child.value),

@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_store.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Actual installed provider, actual committed ToolResult/Receipt and real
 // post-canonical Store TX. No test constructs a Prepared plan or Root Source.

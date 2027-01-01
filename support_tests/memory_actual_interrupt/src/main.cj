@@ -10,8 +10,8 @@ import std.env.*
 import std.fs.*
 import std.io.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func requireFixture(value:Bool,message:String):Unit{if(!value){throw IllegalStateException(message)}}
 func opened<T>(value:Result<T>):T{match(value){case Result.Ok(item)=>item;case Result.Err(error)=>throw IllegalStateException(error.code+": "+error.message)}}
@@ -42,7 +42,7 @@ func configure(product:ProductRuntime,root:String):ProductPluginRecord{
 }
 func actualCall(product:ProductRuntime,namespace:String,thread:String,name:String,input:AgentValue):ToolResult{
     completed(product.vnext.executeCanonicalTool(SessionId(thread),capabilities(),ToolCall("actual-memory-"+name,
-        "plugin."+namespace+"."+name,input),budget:ExecutionBudget(maxToolCalls:10,maxConcurrentTools:1)))
+        "plugin."+namespace+"."+name,input),budget:ResourceLedger(budget:ResourceBudget(maxToolCalls:Some(10),maxConcurrentTools:1))))
 }
 main():Int64{
     let root=getVariable("AXYNDRA_MEMORY_INTERRUPT_ROOT").getOrThrow()

@@ -4,8 +4,8 @@ import std.collection.*
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Actual canonical Thread sources, User approvals, Root/Derived handoffs and
 // SQLite facts precede warmup. A fresh Store is the full-validator oracle.
@@ -13,11 +13,10 @@ func channelWriteExecutionReadMemoContracts(): Unit {
     let changes = [
         "UPDATE operations SET normalized_plan='broken' WHERE id='channel-parent'",
         "UPDATE operation_effect_records SET normalized_plan='broken' WHERE operation_id='channel-parent'",
-        "UPDATE operation_state_registers SET state='failed' WHERE operation_id='channel-parent'",
+        "UPDATE operations SET state='failed' WHERE id='channel-parent'",
         "UPDATE operations SET state='failed' WHERE id='channel-child'",
         "UPDATE operations SET normalized_plan='broken' WHERE id='channel-child'",
         "UPDATE operation_effect_records SET normalized_plan='broken' WHERE operation_id='channel-child'",
-        "UPDATE operation_state_registers SET state='failed' WHERE operation_id='channel-child'",
         "UPDATE derived_operation_admissions SET request_key='changed' WHERE operation_id='channel-child'",
         "UPDATE derived_operation_admissions SET request_digest='changed' WHERE operation_id='channel-child'",
         "DELETE FROM audit_events WHERE kind='operation_execution_handoff' AND operation_id='channel-child'",
@@ -83,6 +82,6 @@ func channelWriteExecutionReadMemoContracts(): Unit {
             cases += 1
         } finally { f.close() }
     }
-    expect(cases == 91, "all current-write proof corruption and mutable-input scenarios execute")
-    println("Channel write execution read memo contract passed: 91 actual SQLite scenarios")
+    expect(cases == 87, "all current-write proof corruption and mutable-input scenarios execute")
+    println("Channel write execution read memo contract passed: 87 actual SQLite scenarios")
 }

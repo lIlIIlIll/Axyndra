@@ -2,8 +2,8 @@ package agent_core
 
 import agent_domain.*
 import agent_ports.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.time.*
 
 // Called inside the original paid Model action. No provider sees this input

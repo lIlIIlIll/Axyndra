@@ -6,8 +6,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 @Test
 class WorkspaceReadonlyGrantTests {
@@ -25,7 +25,7 @@ class WorkspaceReadonlyGrantTests {
             workspaceReadViewConfigure(root, record, ["read", "grep", "glob", "write"])
             let result = workspacePluginCall(product, record, "readonly-write-negative", "write", objectValue([
                 ValueField("path", textValue("unapplied.txt")), ValueField("content", textValue("proposal only"))]),
-                ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+                ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
             try {
                 @Expect(result.isError)
                 @Expect(result.output.field("error").getOrThrow().text, "read_view.service_denied")

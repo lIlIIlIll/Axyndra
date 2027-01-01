@@ -1,7 +1,7 @@
 package agent_store
 
 import agent_domain.*
-import yjson_support.*
+import json_support.*
 
 // Actual read-input validation within the caller's existing transaction.
 // This returns no Source, approval, admission, artifact path or effect grant.

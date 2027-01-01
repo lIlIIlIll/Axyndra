@@ -11,8 +11,8 @@ import std.collection.*
 import std.fs.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func selectedCutContext(text: String): InvocationContextProjection {
     InvocationContextProjection(contributions: [InvocationContextContribution("fixture/context", "guide", "fixture:guide", text,
@@ -33,9 +33,7 @@ class ContextCutManifest <: ModelContextManifestRuntimePort {
         snapshots.add(request.contextSnapshot)
         if (snapshots.size == 2 && database.scalarInt(
             "SELECT COUNT(*) FROM audit_events WHERE kind='context_snapshot_safe_cut'") == 1) {
-            let durable = decodeDurableRunContinuation(database.query(
-                "SELECT payload FROM run_continuations WHERE run_id=?",
-                [SqlParameter.Text(request.runId.value)])[0].required(0))
+            let durable = database.transaction { tx => loadRunContinuation(tx, request.runId) }.getOrThrow()
             let reopened = SqliteDatabase(databasePath)
             try {
                 let stored = contextSnapshotFromValue(decodeStoredValue(reopened.query(
@@ -44,7 +42,7 @@ class ContextCutManifest <: ModelContextManifestRuntimePort {
                     SqliteRunRepository(reopened).pendingRecoveryContinuation(request.sessionId).value().getOrThrow().isNone() &&
                     reopened.query("SELECT state FROM runs WHERE id=?", [SqlParameter.Text(request.runId.value)])[0].required(0) == "running" &&
                     contextReadProjectionDigest(stored) == contextReadProjectionDigest(request.contextSnapshot) &&
-                    durable.attemptId.isNone() && durable.pendingApprovalId.isNone() &&
+                    durable.activeAttemptId().isNone() && durable.pendingApprovalId().isNone() &&
                     durable.workDebt.activeAttempts.isEmpty() && durable.workDebt.pendingApprovals.isEmpty() &&
                     (match (durable.phase) { case RunExecutionPhase.ContextCompiling(_) => true; case _ => false }) &&
                     reopened.query("SELECT s.id FROM run_composition_bindings b JOIN composition_snapshots s ON s.id=b.snapshot_id " +
@@ -132,12 +130,21 @@ class ContextCutModel <: ModelPort {
             }
         }
         if (requests.size == 2 && (scenario == "apply" || scenario == "empty" || (scenario == "approval" || scenario == "approval-batch"))) {
-            let before = database.query("SELECT payload FROM run_continuations WHERE run_id='context-cut-run'")[0].required(0)
+            let beforeRow = database.query(
+                "SELECT f.payload,f.request_snapshot_digest,s.payload FROM run_continuations c " +
+                    "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+                    "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+                    "WHERE c.run_id='context-cut-run'"
+            )[0]
+            let before = beforeRow.required(0)
             staleManifestDenied = SqliteContextManifestStore(database).recordContextReady(active.runId,
                 manifests.manifests[0], agentUtcMillis()).isError() &&
-                database.query("SELECT payload FROM run_continuations WHERE run_id='context-cut-run'")[0].required(0) == before
-            let durable = decodeDurableRunContinuation(before)
-            let projected = optionalRunRequestSnapshotFromDurableContinuation(durable).getOrThrow().field("skill_stack").getOrThrow()
+                database.query(
+                    "SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+                        "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='context-cut-run'"
+                )[0].required(0) == before
+            let durable = decodeRunContinuationFact(before, requestPayload: beforeRow[2], expectedRequestDigest: beforeRow[1])
+            let projected = durable.request.getOrThrow().contextSnapshotPayload
             currentRequestSnapshot = contextReadProjectionDigest(contextSnapshotFromValue(projected)) ==
                 contextReadProjectionDigest(active.contextSnapshot)
         }

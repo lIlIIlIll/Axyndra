@@ -7,8 +7,8 @@ import agent_host_runtime.*
 import agent_domain.*
 import agent_extension_runtime.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 type ProductPluginPolicyBinding = HostPluginPolicyBinding
 

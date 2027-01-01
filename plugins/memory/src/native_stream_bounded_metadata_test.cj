@@ -4,8 +4,8 @@ import pure_provider_runtime.*
 import stdx.crypto.digest.SHA256
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func boundedMetadataTestDecode(raw:String,width:Int64):MemoryStreamEventTestOwner{
     let owner=reservePurePolicyRawData()

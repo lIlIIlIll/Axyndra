@@ -2,8 +2,8 @@ package tool_runtime_contract
 
 import agent_domain.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func contextResourcePolicyPlan(special: Bool): NormalizedOperationPlan {
     let args = objectValue([ValueField("schema", textValue(CONTEXT_READ_RESOURCE_SCHEMA)), ValueField("binding", objectValue([])),

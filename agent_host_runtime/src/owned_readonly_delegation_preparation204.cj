@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 
 func hostPrepareReadonlyDelegationOwned204(host: HostJavaScriptPluginHost, settingsRoot: String,
     namespace: String, contribution: String, generation: UInt64, context: ToolInvocationContext,

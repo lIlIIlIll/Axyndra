@@ -6,8 +6,8 @@ import agent_store.*
 import std.fs.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func pluginDocumentReadContracts(): Unit {
     for (committed in [false, true]) {
@@ -157,7 +157,7 @@ func documentReadScenario(committed: Bool, scenario: String, payloadMode!: Strin
                 Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call.callId, value))),
                 "receipt-" + operation.value, 13, expectedRunId: Some(run), expectedEpoch: Some(active.epoch)), label + " actual journal receipt")
             let fact = httpContractRequire(store.loadContextReadFact(operation, run), label + " durable journal fact")
-            expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()) &&
+            expect(isStoreResolutionCommitted(resolved) &&
                 fact.origin.parentCallItemId == parentItem.value && fact.outputDigest == modelPolicySha256Text(stringifyUnifiedJson(value)), label + " journal fact bound to the actual parent")
             return
         }
@@ -186,7 +186,7 @@ func documentReadScenario(committed: Bool, scenario: String, payloadMode!: Strin
                     CanonicalToolCallId(call.callId), plan, OperationAttemptStage.Executing,
                     Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call.callId, value))),
                     "receipt-" + operation.value, 13, expectedRunId: Some(run), expectedEpoch: Some(active.epoch)), label + " real compact Receipt")
-                expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()), label + " real compact fact commit")
+                expect(isStoreResolutionCommitted(resolved), label + " real compact fact commit")
                 let fact = httpContractRequire(store.loadContextReadFact(operation, run), label + " reload compact fact")
                 expect(fact.origin.parentCallItemId == parentItem.value && fact.outputDigest == modelPolicySha256Text(stringifyUnifiedJson(value)),
                     label + " same actual parent and complete output digest")
@@ -244,7 +244,7 @@ func documentReadScenario(committed: Bool, scenario: String, payloadMode!: Strin
                 CanonicalToolCallId(call.callId), plan, OperationAttemptStage.Executing,
                 Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call.callId, value))),
                 "receipt-" + operation.value, 13, expectedRunId: Some(run), expectedEpoch: Some(active.epoch)), label + " canonical result")
-            expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()), label + " actual read Receipt and Item")
+            expect(isStoreResolutionCommitted(resolved), label + " actual read Receipt and Item")
             let fact = httpContractRequire(store.loadContextReadFact(operation, run), label + " reload actual read fact")
             expect(fact.origin.parentCallItemId == parentItem.value && fact.outputDigest == modelPolicySha256Text(stringifyUnifiedJson(value)), label + " fact fixed to original parent")
         } else {

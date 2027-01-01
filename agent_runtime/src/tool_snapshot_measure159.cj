@@ -2,7 +2,7 @@ package agent_runtime
 
 import agent_domain.*
 import logical_json_payload.LogicalJsonOwnerReservation as ImportedLogicalJsonOwnerReservation
-import yjson.*
+import oros.json.*
 import std.convert.*
 
 // Original-bank DATA accounting only. Canonical framing is the original

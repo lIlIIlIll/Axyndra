@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Completed historical DATA. This DTO, its origin description and digests
 // provide NO Run admission, capability, Direct source or continuation claim.

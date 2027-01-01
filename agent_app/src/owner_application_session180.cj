@@ -5,8 +5,8 @@ import agent_domain.*
 import agent_product.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This helper is entered only after the existing broker authenticates the
 // operator peer. The request contains original operator flag DATA, not Source

@@ -1,7 +1,7 @@
 package mcp4cj
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import jsonrpc4cj.*
 import process4cj.*
 import std.collection.*
@@ -274,7 +274,11 @@ public class StreamableHttpMcpTransport <: McpTransport {
                 { => removeActive(activeRequest) },
                 { => let _ = closeHttpSubscription(request) }
             ))
-        } catch (error: Exception) {
+        } catch (tlsError: StdXMcpTlsFailure) {
+            try { client.close() } catch (_: Exception) {}; removeActive(activeRequest)
+            if (isHttpCancelled(activeRequest)) { return cancelledHttpMcp<McpSubscriptionHandle>() }
+            httpMcpFailure<McpSubscriptionHandle>(McpErrorKind.Transport, tlsError.code, tlsError.message, retrySafe: false)
+        } catch (_: Exception) {
             try { client.close() } catch (_: Exception) {}; removeActive(activeRequest)
             if (isHttpCancelled(activeRequest)) { return cancelledHttpMcp<McpSubscriptionHandle>() }
             httpMcpFailure<McpSubscriptionHandle>(McpErrorKind.Transport, "mcp.http_subscription_open_failed", "MCP HTTP subscription exchange failed", retrySafe: true)
@@ -377,6 +381,9 @@ public class StreamableHttpMcpTransport <: McpTransport {
                 response, operation, expectedId, notificationSink: notificationSink
             ) } finally { try { response.close() } catch (_: Exception) {} }
             if (isHttpCancelled(activeRequest)) { cancelledHttpMcp<?JsonRpcResponse>() } else { result }
+        } catch (tlsError: StdXMcpTlsFailure) {
+            if (isHttpCancelled(activeRequest)) { return cancelledHttpMcp<?JsonRpcResponse>() }
+            httpMcpFailure<?JsonRpcResponse>(McpErrorKind.Transport, tlsError.code, tlsError.message, retrySafe: false)
         } catch (_: Exception) {
             if (isHttpCancelled(activeRequest)) { return cancelledHttpMcp<?JsonRpcResponse>() }
             ambiguousHttpMcp<?JsonRpcResponse>(operation, "HTTP exchange failed")

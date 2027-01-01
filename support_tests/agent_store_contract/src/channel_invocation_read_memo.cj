@@ -3,8 +3,8 @@ package agent_store_contract
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real canonical startup, approved parent and handoff precede every warmup.
 // Fresh Store instances serve as the non-memoized original-validator oracle.
@@ -12,7 +12,7 @@ func channelInvocationReadMemoContracts(): Unit {
     let changes = [
         "UPDATE operations SET normalized_plan='broken' WHERE id='channel-parent'",
         "UPDATE operation_effect_records SET normalized_plan='broken' WHERE operation_id='channel-parent'",
-        "UPDATE operation_state_registers SET state='failed' WHERE operation_id='channel-parent'",
+        "UPDATE operations SET state='failed' WHERE id='channel-parent'",
         "UPDATE runs SET state='completed' WHERE id='channel-target-run'",
         "UPDATE runs SET epoch=epoch+1 WHERE id='channel-target-run'",
         "UPDATE threads SET active_turn_id=NULL WHERE id='channel-target-thread'",

@@ -3,8 +3,8 @@ package agent_app
 import agent_domain.*
 import agent_product.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These are DATA payments for copied maintenance/presentation values. They
 // confer no registration, Source, effect, approval or I/O authority. Existing

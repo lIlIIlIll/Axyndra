@@ -2,7 +2,7 @@ package agent_product
 
 import agent_domain.*
 import agent_host_runtime.*
-import yjson.*
+import oros.json.*
 
 type ProductNeutralModelPolicy = HostNeutralModelPolicy
 type ProductModelConfiguration = HostModelConfiguration

@@ -51,7 +51,7 @@ python3 "$root/scripts/package_readiness.py" materialize-consumers "$work_root/p
 python3 "$root/scripts/package_readiness.py" materialize-validation "$work_root/packages" "$work_root/validation"
 
 public_packages=(
-  yjson_support jsonrpc4cj process4cj mcp4cj sandbox4cj
+  json_support jsonrpc4cj process4cj mcp4cj sandbox4cj
   lsp4cj dap4cj agent_sdk axyndra_agent_testkit
 )
 for package in "${public_packages[@]}"; do
@@ -75,7 +75,7 @@ for consumer in "${public_packages[@]}"; do
   fi
 done
 
-if "$RG" -n 'learn_agent_cj|\.\./libs/|\.\./agent_sdk|\.\./axyndra_agent_testkit' "$work_root/packages" "$work_root/consumers" --glob '!target/**' --glob '!package-inventory.json'; then
+if "$RG" -n 'learn_agent_cj|\.\./libs/|\.\./vendor/|\.\./agent_sdk|\.\./axyndra_agent_testkit|^\s*import\s+yjson[._]|yjson\.git' "$work_root/packages" "$work_root/consumers" --glob '!target/**' --glob '!package-inventory.json'; then
   printf 'package readiness: monorepo fallback found in staged package or consumer\n' >&2
   exit 1
 fi

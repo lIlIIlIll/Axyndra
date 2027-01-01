@@ -3,8 +3,8 @@ package workflow_plugin
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func yieldWriterSlot150(hasError!: Bool = false, available!: Bool = true): AgentValue {
     objectValue([ValueField("available", boolValue(available)), ValueField("revision", integerValue(if(available){7}else{-1})),

@@ -13,8 +13,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let PLUGIN_READONLY_PROCESS_TOOL = agent_host_runtime.PLUGIN_READONLY_PROCESS_TOOL
 

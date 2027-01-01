@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Plugin business continuation only. These inputs are untrusted data; the
 // Host must independently reload the precise actual child Receipt before

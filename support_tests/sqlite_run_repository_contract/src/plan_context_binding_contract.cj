@@ -1,7 +1,7 @@
 package sqlite_run_repository_contract
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_domain.*
 import agent_runtime.*
 import agent_ports.*
@@ -85,7 +85,7 @@ func planContextBindingFrame204(database: SqliteDatabase, original: LogicalJsonO
         case Result.Err(error) => throw IllegalStateException("same-context pending transition: " + error.describe())
         case Result.Ok(_) => ()
     }
-    expect(repository.continuation(runId).value().getOrThrow().approval.operationId.value == nextApproval.operationId.value,
+    expect(repository.continuation(runId).value().getOrThrow().approvalCheckpoint().getOrThrow().operationId.value == nextApproval.operationId.value,
         "the existing decision receipt authorizes a same-context next approval transition")
     expect(repository.recordDecision(ApprovalDecisionReceipt(nextApproval.operationId, runId, sessionId,
         nextApproval.callId, nextApproval.argumentHash, ApprovalDecision.Approve)).isOk(),
@@ -94,9 +94,10 @@ func planContextBindingFrame204(database: SqliteDatabase, original: LogicalJsonO
     let runningBaseline = planBindingStorage(database, runId, operationId)
     let semanticId = SemanticModelRequestId("plan-binding-semantic")
     let attemptId = ModelAttemptId("plan-binding-attempt")
-    let checkpoint = RunningModelCheckpoint(semanticId,
+    let checkpoint = ModelCheckpoint(semanticId,
         objectValue([ValueField("model", textValue("fixture"))]), "plan-binding-semantic-digest",
-        "plan-binding-wire-digest", attemptId, attemptId, turnId.value, "plan-binding-request", 0)
+        "plan-binding-wire-digest", attemptId, attemptId, ModelDecisionId("decision-" + attemptId.value),
+        UsageRecordId("usage-" + attemptId.value), turnId.value, "plan-binding-request", 0)
     let attempt = DurableModelAttempt(attemptId, semanticId, runId, 1, ModelAttemptLifecycle.Created,
         objectValue([]), "initial", 0, 0, providerRequestId: "plan-binding-request",
         semanticRequestDigest: "plan-binding-semantic-digest", wirePolicyDigest: "plan-binding-wire-digest")
@@ -115,7 +116,7 @@ func planContextBindingFrame204(database: SqliteDatabase, original: LogicalJsonO
         case Result.Err(error) => throw IllegalStateException("same-context model transition: " + error.describe())
         case Result.Ok(_) => ()
     }
-    expect(repository.continuation(runId).value().getOrThrow().kind == RunContinuationKind.RunningModel &&
+    expect(repository.continuation(runId).value().getOrThrow().modelCheckpoint().isSome() &&
         repository.modelAttempt(attemptId).isOk(),
         "a matching decision authorizes actual model Attempt preparation with the original trusted plan context")
     expect(database.query("SELECT state FROM operations WHERE id=" + sqliteText(operationId.value))[0].required(0) ==
@@ -149,23 +150,52 @@ func planBindingCapabilities(): ModelExecutionCapabilitiesSnapshot {
 
 func planBindingWaiting(runId: RunId, sessionId: SessionId, approval: ApprovalRequest,
     context: AgentValue): RunContinuation {
-    RunContinuation(runId, sessionId, "fixture", "continue approved plan", approval,
-        thinking: ThinkingLevel.High, budget: ResourceBudget(maxOutputTokens: 8192, maxToolCalls: 3),
-        requestedPolicy: planBindingPolicy(), modelCapabilitiesSnapshot: planBindingCapabilities(),
-        contextSnapshotPayload: contextSnapshotValue(InvocationContextProjection()), toolContextPayload: context)
+    let _ = sessionId
+    RunContinuation(
+        runId, LaneId("main"), SemanticTurnId("turn-" + runId.value), 0,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+            ApprovalId("approval-" + approval.operationId.value), approval
+        )),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "continue approved plan",
+            thinking: ThinkingLevel.High,
+            initialBudget: ResourceBudget(maxOutputTokens: Some(8192), maxToolCalls: Some(3)),
+            requestedPolicy: Some(planBindingPolicy()),
+            modelCapabilitiesSnapshot: Some(planBindingCapabilities()),
+            contextSnapshotPayload: contextSnapshotValue(InvocationContextProjection()),
+            toolContextPayload: context
+        ))
+    )
 }
 
-func planBindingRunning(runId: RunId, sessionId: SessionId, checkpoint: RunningModelCheckpoint,
+func planBindingRunning(runId: RunId, sessionId: SessionId, checkpoint: ModelCheckpoint,
     context: AgentValue): RunContinuation {
-    RunContinuation(RunContinuationKind.RunningModel, runId, sessionId, "fixture", "continue approved plan",
-        checkpoint, planBindingPolicy(), planBindingCapabilities(), thinking: ThinkingLevel.High,
-        budget: ResourceBudget(maxOutputTokens: 8192, maxToolCalls: 3),
-        contextSnapshotPayload: contextSnapshotValue(InvocationContextProjection()), toolContextPayload: context)
+    let _ = sessionId
+    RunContinuation(
+        runId, LaneId("main"), SemanticTurnId(checkpoint.stableTurnId), 0,
+        RunExecutionPhase.ModelEffectPending(checkpoint),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "continue approved plan",
+            thinking: ThinkingLevel.High,
+            initialBudget: ResourceBudget(maxOutputTokens: Some(8192), maxToolCalls: Some(3)),
+            requestedPolicy: Some(planBindingPolicy()),
+            modelCapabilitiesSnapshot: Some(planBindingCapabilities()),
+            contextSnapshotPayload: contextSnapshotValue(InvocationContextProjection()),
+            toolContextPayload: context
+        ))
+    )
 }
 
 func planBindingStorage(database: SqliteDatabase, runId: RunId, operationId: OperationId): String {
     let run = database.query("SELECT state,budget,usage,app_snapshot FROM runs WHERE id=" + sqliteText(runId.value))[0]
-    let pending = database.query("SELECT payload FROM run_continuations WHERE run_id=" + sqliteText(runId.value))[0]
+    let pending = database.query(
+        "SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+            "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id=" + sqliteText(runId.value)
+    )[0]
     let operation = database.query("SELECT state,revision,normalized_plan FROM operations WHERE id=" + sqliteText(operationId.value))[0]
     let admission = database.query("SELECT attempt_no,binding_digest FROM plan_action_admissions WHERE operation_id=" +
         sqliteText(operationId.value))[0]
@@ -228,6 +258,8 @@ func planBindingSettle(runtime: AgentThreadRuntime, operations: DurableOperation
         OperationAttemptStage.Executing,
         Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call, objectValue([])))),
         call + "-receipt", 25).value().getOrThrow()
-    expect(result.semanticCommit.isSome() && repositoryFixtureCommitted(result.semanticCommit.getOrThrow()),
-        "a genuine canonical ToolResult and Receipt discharge foreground approval debt")
+    expect(match (result) {
+        case OperationResolutionOutcome.Committed(_, _, _) => true
+        case _ => false
+    }, "a genuine canonical ToolResult and Receipt discharge foreground approval debt")
 }

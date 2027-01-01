@@ -8,8 +8,8 @@ import agent_domain.*
 import agent_extension_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // No provider names, endpoint defaults or environment discovery belong here.
 // The native executable computes pure request data; the operator configuration

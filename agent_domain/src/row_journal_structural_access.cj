@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let ROW_JOURNAL_STRUCTURAL_ACCESS_SCHEMA="axyndra.row-journal-structural-access/v2"
 

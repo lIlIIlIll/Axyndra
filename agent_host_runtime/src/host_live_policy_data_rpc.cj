@@ -5,8 +5,8 @@ import agent_extension_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A private codec on ONE actual captured pure loan. It provides no file,
 // Source, effect, approval or receipt lookup. The caller must obtain each

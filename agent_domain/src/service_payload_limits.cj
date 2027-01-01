@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Explicit operator transport bounds. They grant neither an operation nor a
 // byte write. Store must compare them to the completed startup's exact grant.

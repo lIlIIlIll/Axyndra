@@ -65,7 +65,7 @@ func requireNotDirectPreparationRejection(transaction: SqliteTransaction, operat
         throw IllegalStateException("Direct rejection plan cannot acquire execution or approval") }
 }
 func requireDirectPreparationRejectionOutcome(transaction: SqliteTransaction, transition: ThreadTransition,
-    item: ThreadItem, receipt: VNextOperationReceipt): Unit {
+    item: ThreadItem, receipt: OperationReceipt): Unit {
     let rows = transaction.query("SELECT o.normalized_plan,o.tool_call_item_id,o.state,call.payload,call.provenance,r.epoch,r.state " +
         "FROM operations o JOIN runs r ON r.id=o.run_id JOIN items call ON call.id=o.tool_call_item_id " +
         "AND call.thread_id=r.thread_id AND call.turn_id=r.turn_id WHERE o.id=? AND o.run_id=?",
@@ -86,7 +86,7 @@ func requireDirectPreparationRejectionOutcome(transaction: SqliteTransaction, tr
     if (evidence.size != 1 || evidence[0].required(0) != item.threadId.value ||
         evidence[0].required(1) != item.provenance.runId.getOrThrow().value || evidence[0].required(2) != encodeStoredValue(expected) ||
         plan.implementation.implementationFingerprint != DIRECT_PREPARATION_REJECTION || row.required(2) != "prepared" ||
-        row.required(5) != transition.before.activeEpoch.toString() || row.required(6) != "running" || transition.nextRunState != "running" ||
+        row.required(5) != transition.before.activeEpoch.toString() || row.required(6) != "running" || transition.runTransition.isSome() ||
         encodeOperationPlan(plan) != encodeOperationPlan(rejectedDirectPreparationPlan(item.provenance.runId.getOrThrow(), ItemId(row.required(1)), call)) ||
         provenance.runId.isNone() || provenance.runId.getOrThrow().value != item.provenance.runId.getOrThrow().value ||
         provenance.source != "direct_tool" || provenance.operationId.isNone() || provenance.operationId.getOrThrow().value != receipt.operationId.value ||

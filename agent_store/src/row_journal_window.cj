@@ -6,8 +6,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class OpaqueRowJournalWindowCatalog{
     let manifest:AgentValue

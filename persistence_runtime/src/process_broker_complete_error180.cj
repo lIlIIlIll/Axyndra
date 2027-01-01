@@ -1,8 +1,8 @@
 package persistence_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The transport caller prepays its input text, original grammar/DOM and
 // independently retained output before this synchronous DATA-only decoder.

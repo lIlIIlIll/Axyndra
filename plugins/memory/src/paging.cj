@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Stateless page algebra. All carried values are proposals, not durable facts
 // or capabilities. The Host binds complete source coverage and current revisions.

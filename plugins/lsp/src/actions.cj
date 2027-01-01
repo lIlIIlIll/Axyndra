@@ -2,8 +2,8 @@ package lsp_plugin
 
 import lsp4cj.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func actionNames(): Array<String> { ["definition", "type_definition", "implementation", "references", "hover", "symbols", "diagnostics", "rename", "code_actions", "rename_file", "request", "notify"] }
 func actionDirectory(): JsonNode {

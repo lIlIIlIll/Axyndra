@@ -5,8 +5,8 @@ import process4cj.*
 import process4cj as receiver_process209
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func contentReceiverEnvelope209(kind: String, header: AgentValue): AgentValue {
     objectValue([ValueField("type",textValue(kind)),ValueField("protocol",textValue("axyndra.native/v2")),

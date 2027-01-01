@@ -2,7 +2,7 @@ package agent_core
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
+import oros.json.*
 import std.sync.*
 
 private let corePlanRequestDebts204 = CorePlanRequestDebts204()

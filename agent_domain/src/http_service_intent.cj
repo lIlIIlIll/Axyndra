@@ -4,8 +4,8 @@ import logical_json_payload as payload
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Protocol-neutral HTTP request data, not a provider adapter or a grant. A
 // request becomes executable only after the host binds it to an operator

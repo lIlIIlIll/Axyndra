@@ -9,8 +9,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real canonical background child and actual installed Native hub. The only
 // fixture Tool is a real held child executor; no job/Receipt/Source is seeded.

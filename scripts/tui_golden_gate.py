@@ -127,10 +127,11 @@ def main() -> int:
         temporary_home = tempfile.TemporaryDirectory(prefix="axyndra-tui-golden-")
         atexit.register(temporary_home.cleanup)
         isolated_home = pathlib.Path(temporary_home.name)
-        for name in ("config.yml", "models.yml", "providers.yml"):
-            source = source_home / name
-            if source.is_file():
-                shutil.copy2(source, isolated_home / name)
+        if "--fixture" not in command:
+            for name in ("config.yml", "models.yml", "providers.yml"):
+                source = source_home / name
+                if source.is_file():
+                    shutil.copy2(source, isolated_home / name)
         themes = source_home / "themes"
         if themes.is_dir():
             shutil.copytree(themes, isolated_home / "themes")
@@ -157,8 +158,14 @@ def main() -> int:
             sys.path.insert(0, str(root / "support_tests"))
             from tui_workflow_operator import prepare_todo
             home = pathlib.Path(environment["AXYNDRA_HOME"])
-            record = prepare_todo(pathlib.Path(command[0]), home, root,
-                                  args.workflow_package.resolve(strict=True))
+            candidate_path = pathlib.Path(command[0])
+            bundled_workflow = candidate_path.parent.parent / "share" / "axyndra" / "plugins" / "workflow"
+            workflow_pkg = (
+                bundled_workflow.resolve(strict=True)
+                if (bundled_workflow / "axyndra.plugin.json").is_file()
+                else args.workflow_package.resolve(strict=True)
+            )
+            record = prepare_todo(candidate_path, home, root, workflow_pkg)
             target = diagnostics / name
             target.mkdir(parents=True, exist_ok=True)
             (target / "workflow-operator.json").write_text(json.dumps(record, indent=2) + "\n")

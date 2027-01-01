@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_testkit.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func threadCatalogCapabilities(): CapabilitySet {
     CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)])

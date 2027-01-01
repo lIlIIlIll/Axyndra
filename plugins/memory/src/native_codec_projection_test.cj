@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure projection fixture only. It contains no Source/grant/Host callback.
 // Real generic streaming parser and actual Root/fact provenance gates remain

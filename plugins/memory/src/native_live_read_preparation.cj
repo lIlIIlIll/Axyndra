@@ -2,8 +2,8 @@ package memory_plugin
 
 import agent_domain.*
 import pure_provider_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An operator may select this small pure preparation dialect on the existing
 // actual prepare_document Provider. It receives only the published local Tool

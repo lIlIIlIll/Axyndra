@@ -2,8 +2,8 @@ package skill_runtime
 
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Experimental: the runtime semantics are reusable, but no ecosystem-wide
 // SKILL.md format is declared stable by this package.

@@ -10,8 +10,8 @@ import std.collection.*
 import agent_product.*
 import tool_runtime.*
 import memory_legacy_oracle.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let memoryPolicyHosts = ArrayList<ProductRuntime>()
 main(): Int64 {

@@ -6,8 +6,8 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func peerResumeStoreRequire111<T>(value:Result<T>):T {
     match(value){case Result.Ok(found)=>found;case Result.Err(error)=>throw IllegalStateException(error.code)}
@@ -96,7 +96,7 @@ private class PeerResumeStoreFixture111 {
         let resolution=peerResumeStoreRequire111(runtime.resolveOperation(ItemId("result-"+readId.value),readId,CanonicalToolCallId(readCall.callId),readPlan,
             OperationAttemptStage.Executing,Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(readCall.callId,output))),
             "receipt-"+readId.value,14,expectedRunId:Some(run),expectedEpoch:Some(active.epoch)))
-        @Expect(match(resolution.semanticCommit.getOrThrow()){case SemanticCommitDecision.Committed(_,_)=>true;case _=>false})
+        @Expect(match(resolution){case OperationResolutionOutcome.Committed(_,_,_)=>true;case _=>false})
         let fact=peerResumeStoreRequire111(store.loadContextReadFact(readId,run));let link=fact.link()
         let proposal=objectValue([ValueField("schema",textValue("axyndra.peer-resume-proposal/v1")),ValueField("fact_sha256",textValue(modelPolicySha256Text(canonicalAgentValue(output)))),
             ValueField("target",target),ValueField("message",objectValue([ValueField("id",textValue("message-1")),ValueField("body",textValue("actual message")),
@@ -145,7 +145,7 @@ class PluginPeerResumeScopeTests111 {
             @Expect(duplicate.value,f.child.value)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions"),1)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"),1)
-            peerResumeStoreRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run,f.parent,VNextOperationReceipt("receipt-"+f.child.value,f.child,
+            peerResumeStoreRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run,f.parent,OperationReceipt("receipt-"+f.child.value,f.child,
                 OperationOutcome.Completed,objectValue([]),objectValue([]),19)))
             @Expect(f.verify().isError());@Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts"),2)
         }finally{f.close()}

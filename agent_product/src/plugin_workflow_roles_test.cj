@@ -12,8 +12,8 @@ import std.env.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class WorkflowRolesFixture {
     let root: String
@@ -86,24 +86,23 @@ class InstalledWorkflowRoleTests {
             let seed = f.product.request("child facts")
             let actual = AgentRunRequest(seed.runId, seed.sessionId, seed.model, seed.prompt,
                 modelCapabilitiesSnapshot: Some(seed.modelCapabilitiesSnapshot),
-                budget: ResourceBudget(maxOutputTokens: 9000, minVisibleResponseTokens: 77,
-                    maxModelRequests: 3, maxTurns: 2, maxToolCalls: 4, maxChildren: 0, maxDepth: 0,
-                    maxDrainModelRequests: 1, maxDrainTurns: 1, maxWallMillis: 1000),
+                budget: ResourceBudget(maxRequestOutputTokens: 9000, minVisibleResponseTokens: 77,
+                    maxModelRequests: Some(3), maxWorkTurns: Some(2), maxToolCalls: Some(4), maxChildren: 0, maxDepth: 0,
+                    maxWallMillis: Some(1000)),
                 contextWindow: 12345, providerSafetyMargin: 123, executionLaneId: LaneId("other-data-lane"))
             let ceiling = CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead, resource: "one-file")])
-            let child = productSubagentRequest(actual, role, ceiling, ExecutionBudget(maxTotalInputTokens: 100,
-                maxTotalOutputTokens: 200, maxCostMicros: 300), sharedContext: "external inherited text")
+            let child = productSubagentRequest(actual, role, ceiling, ResourceLedger(budget: ResourceBudget(maxInputTokens: Some(100),
+                maxOutputTokens: Some(200), maxCostMicros: Some(300))), sharedContext: "external inherited text")
             @Expect(child.capabilities.values.size, 1)
             @Expect(child.capabilities.values[0].resource, "one-file")
             @Expect(!child.capabilities.allows(CapabilityKind.Delegate))
             @Expect(!child.capabilities.allows(CapabilityKind.ProcessSpawn))
-            @Expect(child.budget.maxOutputTokens, 8000); @Expect(child.budget.maxChildren, 0)
-            @Expect(child.budget.maxDepth, 0); @Expect(child.budget.maxTurns, 2)
-            @Expect(child.budget.maxModelRequests, 3); @Expect(child.budget.maxToolCalls, 4)
-            @Expect(child.budget.maxWallMillis, 1000); @Expect(child.budget.maxTotalInputTokens, 100)
-            @Expect(child.budget.maxTotalOutputTokens, 200); @Expect(child.budget.maxCostMicros, 300)
+            @Expect(child.budget.maxRequestOutputTokens, 8000); @Expect(child.budget.maxChildren, 0)
+            @Expect(child.budget.maxDepth, 0); @Expect(child.budget.maxWorkTurns, Some(2))
+            @Expect(child.budget.maxModelRequests, Some(3)); @Expect(child.budget.maxToolCalls, Some(4))
+            @Expect(child.budget.maxWallMillis, Some(1000)); @Expect(child.budget.maxInputTokens, Some(100))
+            @Expect(child.budget.maxOutputTokens, Some(200)); @Expect(child.budget.maxCostMicros, Some(300))
             @Expect(child.budget.requestOutputBudget.minVisibleResponseTokens, 77)
-            @Expect(child.budget.maxDrainModelRequests, 1); @Expect(child.budget.maxDrainTurns, 1)
             @Expect(refEq(child.modelCapabilitiesSnapshot, actual.modelCapabilitiesSnapshot))
             @Expect(child.contextWindow, 12345); @Expect(child.providerSafetyMargin, 123)
             @Expect(child.executionLaneId.value, "other-data-lane")

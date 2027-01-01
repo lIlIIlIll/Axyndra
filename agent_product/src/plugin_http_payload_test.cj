@@ -6,8 +6,8 @@ import agent_store.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func httpPayloadText(size: Int64): String { String.fromUtf8(Array<Byte>(size, repeat: b'x')) }
 func httpPayloadRequest(fixture: McpHttpProductFixture, call: String): AgentValue {

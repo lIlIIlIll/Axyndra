@@ -1,8 +1,8 @@
 package agent_extension_runtime
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An immutable route declaration. It is neither a Tool nor a host service grant.
 public class PluginServiceDescriptor {

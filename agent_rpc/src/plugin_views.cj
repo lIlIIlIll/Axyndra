@@ -1,8 +1,8 @@
 package agent_rpc
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The decoded RPC graph is private and immutable after dispatch. Pay its real
 // captured UTF-8/DOM and worker carriers before spawning; no serialized copy or

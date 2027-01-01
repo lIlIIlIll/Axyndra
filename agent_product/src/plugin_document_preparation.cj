@@ -12,8 +12,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func prepareProductDocumentRead(host: ProductJavaScriptPluginHost, context: ToolInvocationContext,
     args: AgentValue): Result<AgentValue> {

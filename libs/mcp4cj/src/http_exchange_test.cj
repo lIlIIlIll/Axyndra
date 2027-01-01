@@ -7,8 +7,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func awaitHttpExchangeFlag(flag: AtomicBool): Unit {
     let deadline = MonoTime.now() + Duration.millisecond * 3000
@@ -110,6 +110,9 @@ class ControlledMcpHttpExchange <: McpHttpExchange {
             while (!closed.load()) { sleep(Duration.millisecond * 5) }
             if (mode == "late-headers") { return response }
             throw IllegalStateException("private-http-fixture headers cancelled")
+        }
+        if (mode == "tls-spoof") {
+            throw IllegalStateException("private-http-fixture certificate verification failed")
         }
         if (closed.load()) { throw IllegalStateException("private-http-fixture closed before send") }
         response
@@ -420,6 +423,16 @@ class McpInjectedHttpTests {
             } finally { let _ = handle.close() }
             awaitHttpExchangeFlag(port.exchange.response.closed)
             @Expect(port.exchange.response.closed.load(), true)
+        } finally { let _ = transport.close() }
+    }
+
+    @TestCase
+    func injectedSendTlsLikeExceptionCannotLeakOrForgeTlsCode() {
+        let port = ControlledMcpHttpPort("tls-spoof")
+        let transport = injectedHttpTransport(port)
+        try {
+            expectHttpExchangeError(transport.request(exchangeTestRequest()), "mcp.http_response_lost")
+            @Expect(port.exchange.entered.load(), true)
         } finally { let _ = transport.close() }
     }
 }

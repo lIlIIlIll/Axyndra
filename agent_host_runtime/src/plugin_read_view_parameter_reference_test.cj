@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_extension_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func parameterTestBinding(): AgentValue {
     objectValue([ValueField("thread_id",textValue("actual-call-thread")),ValueField("run_id",textValue("actual-call-run")),

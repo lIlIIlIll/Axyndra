@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Physical allocation only. No Source/plan/Root is created or recovered.
 // Default old source owns no phase here. True can share the exact actual

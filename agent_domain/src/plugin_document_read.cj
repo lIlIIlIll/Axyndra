@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let PLUGIN_DOCUMENT_READ_SCHEMA = "axyndra.plugin-document-read/v1"
 public let PLUGIN_DOCUMENT_READ_RESULT_SCHEMA = "axyndra.plugin-document-read-result/v1"

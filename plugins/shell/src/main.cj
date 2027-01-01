@@ -3,8 +3,8 @@ package shell_plugin
 import std.env.*
 import std.io.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class InvocationJob {
     let invocation: JsonNode

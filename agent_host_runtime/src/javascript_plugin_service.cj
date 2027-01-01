@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_plugin_registry.*
 import agent_ports.*
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
@@ -799,7 +799,10 @@ public class HostJavaScriptPluginServiceBroker {
         this.executionControlError = if (readonlyTree) {
             match (initializedChildContext159.inheritExecutionControlFrom(rootContext)) {
                 case Result.Err(error) => Some(error); case Result.Ok(_) => None }
-        } else { None }
+        } else {
+            let _ = initializedChildContext159.inheritPlanDataOwnershipFrom204(rootContext)
+            None
+        }
     }
 
     // Only exact document parents use this fence. A terminal cannot pass an
@@ -1715,9 +1718,9 @@ public class HostJavaScriptPluginServiceBroker {
     private func admitPrepared(
         prepared: PreparedToolInvocation, executionContext: ToolInvocationContext,
         execTarget: ?HostPluginReadOnlyExecTarget
-    ): Result<?VNextOperationReceipt> {
+    ): Result<?OperationReceipt> {
         match (operations.loadPlan(prepared.operationId, rootContext.runId)) {
-            case Result.Ok(_) => return hostPluginServiceAgentResult<?VNextOperationReceipt>(AgentError(
+            case Result.Ok(_) => return hostPluginServiceAgentResult<?OperationReceipt>(AgentError(
                 AgentErrorKind.Conflict,
                 "operation.derived_id_collision",
                 "host-generated JavaScript service Operation ID is already in use"
@@ -1743,10 +1746,10 @@ public class HostJavaScriptPluginServiceBroker {
             readonlyCompletionLock.lock()
             try { readonlyAdmitted.add(admitted) } finally { readonlyCompletionLock.unlock() }
         }
-        if (admitted.value == prepared.operationId.value) { return Result.Ok(Option<VNextOperationReceipt>.None) }
+        if (admitted.value == prepared.operationId.value) { return Result.Ok(Option<OperationReceipt>.None) }
         match (operations.loadDerivedOperationReceipt(admitted, rootContext.runId)) {
             case Result.Ok(Some(receipt)) => Result.Ok(Some(receipt))
-            case Result.Ok(None) => hostPluginServiceAgentResult<?VNextOperationReceipt>(AgentError(
+            case Result.Ok(None) => hostPluginServiceAgentResult<?OperationReceipt>(AgentError(
                 AgentErrorKind.RecoveryRequired,
                 "operation.derived_receipt_missing",
                 "duplicate JavaScript service request has no durable child Receipt; execution was not repeated"
@@ -1764,7 +1767,7 @@ public class HostJavaScriptPluginServiceBroker {
         requestKey: String,
         result: ToolResult
     ): JavaScriptHostResult<String> {
-        let receipt = VNextOperationReceipt(
+        let receipt = OperationReceipt(
             "receipt-" + prepared.operationId.value,
             prepared.operationId,
             if (result.isError) { OperationOutcome.Failed } else { OperationOutcome.Completed },
@@ -1808,7 +1811,7 @@ public class HostJavaScriptPluginServiceBroker {
         if (outcome == OperationOutcome.Unknown) {
             match (executionDiagnostic) { case Some(value) => verification.put("execution_observation_diagnostic", value); case None => () }
         }
-        let receipt = VNextOperationReceipt(
+        let receipt = OperationReceipt(
             "receipt-" + prepared.operationId.value,
             prepared.operationId,
             outcome,
@@ -1888,7 +1891,7 @@ public class HostJavaScriptPluginServiceBroker {
         service: String,
         call: ToolCall,
         requestKey: String,
-        receipt: VNextOperationReceipt
+        receipt: OperationReceipt
     ): JavaScriptHostResult<String> {
         if (receipt.operationId.value == "" ||
             hostPluginReceiptText(receipt.detail, "call_id") != call.callId ||

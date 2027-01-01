@@ -4,8 +4,8 @@ import logical_json_payload as payload
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_CHANNEL_WRITE_TOOL = "host.process.channel.write"
 public let HOST_CHANNEL_INTENT_VERSION = "process-channel-intent-v1"

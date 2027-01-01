@@ -10,8 +10,8 @@ import std.env.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func documentFixtureConfigure(root: String, record: ProductPluginRecord, write: Bool): Unit {
     if (!exists(Path(root + "/settings/plugins"))) {
@@ -60,7 +60,7 @@ class PluginDocumentServiceTests {
         try {
             let record = documentFixtureInstall(product, root)
             let name = "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".update"
-            let budget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1))
             let direct = product.vnext.executeCanonicalTool(SessionId("doc-direct"),
                 CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke, resource: productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)))]),
                 ToolCall("doc-direct", name, documentFixtureArguments()), budget: budget)
@@ -156,7 +156,7 @@ class PluginDocumentServiceTests {
             @Expect(database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='context_read_admitted'"), 0)
             let skipped = product.vnext.executeCanonicalTool(SessionId("doc-skipped"),
                 CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke, resource: productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)))]),
-                ToolCall("doc-skipped", name, documentFixtureArguments(mode: "skip")), budget: ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+                ToolCall("doc-skipped", name, documentFixtureArguments(mode: "skip")), budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
             @Expect(skipped.isError())
             @Expect(database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'"), 1)
             @Expect(database.scalarInt("SELECT COUNT(*) FROM derived_operation_admissions"), 0)

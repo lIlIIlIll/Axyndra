@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func resourceTestPlan(permission!: String = "workspace.read", approval!: Bool = false): AgentValue {
     objectValue([ValueField("schema", textValue(CONTEXT_READ_RESOURCE_SCHEMA)), ValueField("binding", objectValue([])),

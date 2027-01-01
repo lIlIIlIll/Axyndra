@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Descriptive durable data only. Runtime's current owner must mint the sealed
 // admission and Store must verify the exact read plan. Decoding this DTO cannot

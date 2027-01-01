@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An operator assertion about an exact local contribution. Remote annotations
 // are not consulted. This data alone grants neither a root nor a child effect;

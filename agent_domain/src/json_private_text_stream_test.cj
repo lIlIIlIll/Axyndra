@@ -1,11 +1,11 @@
 package agent_domain
 
-import yjson.*
+import oros.json.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson_support.*
+import json_support.*
 
 class PrivateTextTestCollector {
     let raw=ArrayList<Byte>()

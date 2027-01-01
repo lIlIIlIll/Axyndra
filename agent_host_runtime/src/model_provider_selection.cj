@@ -9,8 +9,8 @@ import model_provider_runtime.*
 import std.collection.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class HostSelectedModelProvider {
     let grant: HostInstalledModelProviderGrant
@@ -317,16 +317,18 @@ public open class HostInstalledModelPort <: ModelPort & ReturningModelInputPort1
         funding: ModelInputDataBudget159): ModelInputReturn159 {
         // choose pays its own persistent identity copy for transcript and
         // execution alike; funding below belongs only to this actual request.
+        // Pre-dispatch selection and cleanup-retry refusals never pass request
+        // or funding to any provider, so the input frame has returned cleanly.
         match (choose(request.model)) {
-            case Result.Err(error) => ModelInputReturn159.Held(Result<ModelReply>.Err(error))
-            case Result.Ok(None) => ModelInputReturn159.Held(Result<ModelReply>.Err(
+            case Result.Err(error) => ModelInputReturn159.Returned(Result<ModelReply>.Err(error))
+            case Result.Ok(None) => ModelInputReturn159.Returned(Result<ModelReply>.Err(
                 AgentError(AgentErrorKind.Configuration, "model.provider_not_configured",
                     "An installed ModelProvider contribution is required")))
             case Result.Ok(Some(value)) =>
                 match (value.endpoint.retryCleanup()) {
-                    case Result.Err(error) => return ModelInputReturn159.Held(Result<ModelReply>.Err(error)); case Result.Ok(_) => () }
+                    case Result.Err(error) => return ModelInputReturn159.Returned(Result<ModelReply>.Err(error)); case Result.Ok(_) => () }
                 match (value.factory.retryCleanup()) {
-                    case Result.Err(error) => return ModelInputReturn159.Held(Result<ModelReply>.Err(error)); case Result.Ok(_) => () }
+                    case Result.Err(error) => return ModelInputReturn159.Returned(Result<ModelReply>.Err(error)); case Result.Ok(_) => () }
                 value.port.executeReturningInput159(request, events, funding)
         }
     }

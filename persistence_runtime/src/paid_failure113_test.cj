@@ -7,8 +7,8 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class Failure113Estimator <: ThreadTokenEstimator {
     public func estimateSystemInstructions(_:String):Int64{1}

@@ -5,8 +5,8 @@ import agent_extension_runtime.*
 import std.collection.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These aliases describe effective installed data roots, not a capability.
 // Only this host snapshot can resolve an alias to a physical root. Every read

@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A paid private preparation reader, not an Operation or execution Source.
 // The only public consumer returns existing same-root Task metadata. Neither

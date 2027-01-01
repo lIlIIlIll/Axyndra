@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only readPluginDocuments creates this finite transaction proof, after the
 // actual private source, complete plan, pending parent and handoff checks.

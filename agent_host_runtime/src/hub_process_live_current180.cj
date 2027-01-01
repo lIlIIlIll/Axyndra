@@ -7,8 +7,8 @@ import agent_domain.LogicalJsonOwnerReservation as ProcessCurrentOwner180
 import std.collection.*
 import std.net.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This endpoint is registered in an actual admission-created Host lease
 // BEFORE its one-use Store ticket is issued. It lends that existing Host's

@@ -3,8 +3,8 @@ package dap_plugin
 import process4cj.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Finite Native parsing between actual Host read operations. This parser owns
 // no fd and cannot poll, launch or write a process. Header interpretation is

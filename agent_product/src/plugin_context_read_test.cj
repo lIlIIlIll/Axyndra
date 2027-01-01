@@ -7,8 +7,8 @@ import std.convert.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func lspPathInput(fixture: LspProductFixture, path!: String = "main.py", version!: Int64 = 1): AgentValue {
     let input = fixture.input("")

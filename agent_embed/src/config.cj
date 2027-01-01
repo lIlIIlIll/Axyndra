@@ -187,12 +187,19 @@ func cachePolicyDescription(value: ModelCachePolicy): String {
     }
 }
 
+func optionalBudgetLimitText(value: ?Int64): String {
+    match (value) {
+        case Some(limit) => limit.toString()
+        case None => "unbounded"
+    }
+}
+
 func budgetDescription(value: ResourceBudget): String {
-    "turns=" + value.maxTurns.toString() +
-        ",tool_calls=" + value.maxToolCalls.toString() +
-        ",input_tokens=" + value.maxInputTokens.toString() +
-        ",output_tokens=" + value.maxOutputTokens.toString() +
-        ",deadline_ms=" + value.deadlineMillis.toString()
+    "turns=" + optionalBudgetLimitText(value.maxWorkTurns) +
+        ",tool_calls=" + optionalBudgetLimitText(value.maxToolCalls) +
+        ",request_input_tokens=" + value.maxRequestInputTokens.toString() +
+        ",request_output_tokens=" + value.maxRequestOutputTokens.toString() +
+        ",deadline_ms=" + optionalBudgetLimitText(value.deadlineMillis)
 }
 
 func promptDescription(value: PromptBuild): String {

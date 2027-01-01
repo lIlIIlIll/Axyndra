@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func frozenDocumentResultTestParent():AgentValue{
     objectValue([ValueField("input",objectValue([])),ValueField("configuration",objectValue([])),ValueField("host_plan",objectValue([

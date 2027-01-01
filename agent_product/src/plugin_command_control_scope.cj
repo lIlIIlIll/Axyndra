@@ -9,8 +9,8 @@ import agent_sdk.*
 import std.convert.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let PRODUCT_COMMAND_PROPOSAL_SCHEMA = "axyndra.command-proposal/v1"
 

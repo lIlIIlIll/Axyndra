@@ -6,8 +6,8 @@ import tool_runtime.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func applicationServiceCommand(fixture: McpProductFixture): String {
     "/plugins service start " + productRegistryCopyText83(fixture.record.descriptor.copyText(PluginDescriptorText.Namespace)) + " stdio session"

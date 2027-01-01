@@ -4,8 +4,8 @@ import agent_core.*
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Normal runtime budget boundaries, using the exact production guard. No IPC
 // worker, alternate pool, fabricated source or completion witness is created.
@@ -14,8 +14,7 @@ class PlanChildDepth204Tests {
     @TestCase
     func defaultRuntimeDepthAcceptsFourAndRejectsFive(): Unit {
         let resource = ResourceBudget()
-        let canonical = executionBudgetFrom(resource)
-        @Expect(canonical.maxDepth, 4)
+        @Expect(resource.maxDepth, 4)
         @Expect(requirePluginChildDepth204(4, resource).isOk())
         match (requirePluginChildDepth204(5, resource)) {
             case Result.Err(error) =>
@@ -42,7 +41,7 @@ class PlanChildDepth204Tests {
                 ValueField("capability_ceiling", listValue([])), ValueField("requested_limits", limits)]), ThinkingLevel.Medium)
             let base = AgentRunRequest(RunId("depth-budget-run"), SessionId("depth-budget-session"), "fixture", "bounded depth",
                 budget: ResourceBudget(maxDepth: baseDepth))
-            let child = productPluginChildRequest111(base, description, base.capabilities, ExecutionBudget(maxDepth: parentDepth))
+            let child = productPluginChildRequest111(base, description, base.capabilities, ResourceLedger(budget: ResourceBudget(maxDepth: parentDepth)))
             @Expect(child.budget.maxDepth, expected)
             @Expect(requirePluginChildDepth204(expected, child.budget).isOk())
             @Expect(requirePluginChildDepth204(expected + 1, child.budget).isError())

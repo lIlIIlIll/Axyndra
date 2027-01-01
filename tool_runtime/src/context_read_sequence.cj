@@ -1,8 +1,8 @@
 package tool_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This callback can only be attached by the actual in-process catalog
 // assembly. A Read result is still powerless data until the original Runtime,

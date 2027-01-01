@@ -6,8 +6,8 @@ import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real original Session/file/decoder/metadata/physical close, not an
 // execution/Source/Receipt or fake pending publication fixture.

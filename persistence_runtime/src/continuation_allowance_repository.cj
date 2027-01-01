@@ -3,8 +3,8 @@ package persistence_runtime
 import agent_domain.*
 import agent_store.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These are persisted accounting/control descriptions. No type in this file
 // is a Runtime admission, user authorization, cancellation owner or budget

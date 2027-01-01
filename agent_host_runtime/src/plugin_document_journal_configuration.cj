@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This separate operator document describes a mechanical storage/read purpose.
 // Neither it nor either policy object creates a Source, capability or ReadGrant.

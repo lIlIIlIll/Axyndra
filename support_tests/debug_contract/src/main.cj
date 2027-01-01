@@ -1,8 +1,8 @@
 package debug_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_runtime.*
 import agent_domain.*
@@ -16,9 +16,13 @@ main(): Int64 {
     if (!exists(Path("target"))) {
         Directory.create("target", recursive: true)
     }
-    let root = Directory.createTemp("target").toString()
+    let tempRoot = Directory.createTemp("target").toString()
+    let root = tempRoot + "/workspace"
+    let settings = tempRoot + "/settings"
+    let state = tempRoot + "/state"
     var opened: ?DebugInstalledContract = None
     try {
+        Directory.create(root, recursive: true)
         File.writeTo(root + "/note.txt", "before\n".toArray())
         File.writeTo(root + "/debug-target", "target\n".toArray())
         Directory.create(root + "/.omp", recursive: true)
@@ -36,7 +40,7 @@ main(): Int64 {
                 "\"attachDefaults\":{}}}}"
             ).toArray()
         )
-        let pipeline = DebugInstalledContract(root, adapter)
+        let pipeline = DebugInstalledContract(root, settings, state, adapter)
         opened = Some(pipeline)
         expect(pipeline.installed(), "install debug tool")
         expectDebugSchema(pipeline)
@@ -46,7 +50,11 @@ main(): Int64 {
             CapabilitySet(values: [
                 Capability(CapabilityKind.WorkspaceRead),
                 Capability(CapabilityKind.WorkspaceWrite),
-                Capability(CapabilityKind.ProcessSpawn)
+                Capability(CapabilityKind.ProcessSpawn),
+                Capability(CapabilityKind.NetworkAccess),
+                Capability(CapabilityKind.ExtensionInvoke),
+                Capability(CapabilityKind.PeerMessage),
+                Capability(CapabilityKind.Delegate)
             ])
         )
         let empty = run(
@@ -55,9 +63,10 @@ main(): Int64 {
             debugCall("sessions-empty", "sessions")
         )
         expect(
-            empty.output.field("sessions")
-                .getOrThrow().items.isEmpty(),
-            "debug session registry starts empty"
+            !empty.isError && empty.output.field("sessions").isSome() &&
+                empty.output.field("sessions").getOrThrow().items.isEmpty(),
+            "debug session registry starts empty: isError=" + empty.isError.toString() +
+                " output=" + stringifyUnifiedJson(empty.output)
         )
         let launched = run(
             pipeline,
@@ -136,7 +145,7 @@ main(): Int64 {
         0
     } finally {
         match (opened) { case Some(value) => value.close(); case None => () }
-        let _ = removeIfExists(root, recursive: true)
+        let _ = removeIfExists(tempRoot, recursive: true)
     }
 }
 

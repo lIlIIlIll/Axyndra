@@ -12,8 +12,8 @@ import std.convert.*
 import std.env.*
 import std.fs.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Read-only test view. This is deliberately not a ToolResult, Source, grant,
 // prepared plan or Receipt. receiptId is the original acquired owner's string.
@@ -36,7 +36,7 @@ public class NativeShellContractBinding {
     private let invocations=ArrayList<ProductNativeToolInvocation>()
     public init(product: ProductRuntime, readOnly!: Bool=false, mountReadOnly!: Bool=false,
         capturedOutputBytes!: Int64=0, openFiles!: Int64=64,
-        readOnlyMounts!: Array<String>=[], pathEnvironment!: String="") {
+        readOnlyMounts!: Array<String>=[], pathEnvironment!: String="", reopen!: Bool=false) {
         this.product=product;this.readOnly=readOnly
         if(readOnly){
             // An independent ordinary Native read-view Root, not the mutable
@@ -44,62 +44,29 @@ public class NativeShellContractBinding {
             // their own actual canonical command and same-owner ACK.
             let selected=NativeReadonlyShellContractBinding(product)
             this.namespace=selected.namespace;this.name=selected.name
+        }else if(reopen){
+            let snapshots=product.pluginSnapshots()
+            var found=false
+            try{
+                for(i in 0..snapshots.size){
+                    let record=snapshots.take(i)
+                    try{
+                        if(record.enabled && record.descriptor.textEquals(PluginDescriptorText.Namespace,"axyndra:shell")){found=true;break}
+                    }finally{record.close()}
+                }
+            }finally{snapshots.close()}
+            if(!found){throw IllegalStateException("reopened Shell fixture lacks its installed axyndra:shell plugin")}
+            this.namespace="axyndra:shell"
+            this.name="plugin.axyndra:shell.service.stdio.bash"
         }else{
-        let record=match(product.importLocalPlugin(getVariable("AXYNDRA_SHELL_PLUGIN_PACKAGE").getOrThrow())){
-            case PluginRegistryResult.Ok(value)=>supportRegistryRecord96(value);case PluginRegistryResult.Err(error)=>throw IllegalStateException(supportRegistryExclusiveErrorCode96(error))}
-        if(supportRegistryDescriptor96(record,"namespace")!="axyndra:shell"){throw IllegalStateException("actual packaged Shell required")}
-        match(product.setPluginEnabled(supportRegistryDescriptor96(record,"namespace"),true)){
-            case PluginRegistryResult.Ok(discard96)=>supportRegistryDiscard96(discard96);case PluginRegistryResult.Err(error)=>throw IllegalStateException(supportRegistryExclusiveErrorCode96(error))}
-        this.namespace=supportRegistryDescriptor96(record,"namespace")
-        this.name="plugin."+namespace+".service.stdio."+if(readOnly){"bash_readonly"}else{"bash"}
-        let args=ArrayList<AgentValue>([textValue("-u"),textValue(supportRegistryDescriptor96(record,"root")+"/backend/shell_backend.py"),
-            textValue("--workspace"),textValue(product.workspace.rootPath()),textValue("--stream-output")])
-        if(readOnly){args.add(textValue("--readonly"))}
-        if(capturedOutputBytes>0){args.add(textValue("--output-bytes"));args.add(textValue(capturedOutputBytes.toString()))}
-        let service=objectValue([
-            ValueField("id",textValue("stdio")),ValueField("executable",textValue("/usr/bin/python3")),
-            ValueField("arguments",listValue(args.toArray())),
-            ValueField("read_only_mounts",listValue(readOnlyMounts.map{value=>textValue(value)})),
-            ValueField("workspace_mode",textValue(if(readOnly || mountReadOnly){"workspace_readonly"}else{"workspace_readwrite"})),
-            ValueField("network",networkPolicyCanonicalValue(NetworkPolicy(NetworkPolicyMode.Denied))),
-            ValueField("resources",objectValue([
-                ValueField("max_output_bytes",integerValue(16777216)),ValueField("address_space_bytes",integerValue(536870912)),
-                ValueField("file_size_bytes",integerValue(1048576)),ValueField("open_files",integerValue(openFiles)),
-                ValueField("processes",integerValue(32)),ValueField("cpu_seconds",integerValue(10))])),
-            ValueField("lifetime_ms",integerValue(180000)),ValueField("max_input_bytes",integerValue(262144)),
-            ValueField("max_output_bytes",integerValue(16777216)),ValueField("startup",objectValue([
-                ValueField("timeout_ms",integerValue(30000)),ValueField("max_input_bytes",integerValue(4096)),
-                ValueField("max_output_bytes",integerValue(16384)),ValueField("max_writes",integerValue(4))])),
-            ValueField("protocol_limits",objectValue([
-                ValueField("max_frame_bytes",integerValue(524288)),ValueField("max_input_bytes",integerValue(16384)),
-                ValueField("max_prepare_bytes",integerValue(131072)),ValueField("max_result_bytes",integerValue(262144)),
-                ValueField("max_directory_bytes",integerValue(65536)),ValueField("max_tools",integerValue(64)),
-                ValueField("call_timeout_ms",integerValue(60000))])),
-            ValueField("environment",if(pathEnvironment==""){objectValue([])}else{
-                objectValue([ValueField("PATH",textValue(pathEnvironment))])}),ValueField("credential_refs",listValue([]))])
-        if(readOnly || mountReadOnly){service.put("read_only_tools",listValue([textValue(if(readOnly){"bash_readonly"}else{"bash"})]))}
-        let document=objectValue([ValueField("version",integerValue(1)),ValueField("plugins",listValue([
-            objectValue([ValueField("namespace",textValue(namespace)),ValueField("package_digest",textValue(supportRegistryDescriptor96(record,"content_digest"))),
-                ValueField("configuration",objectValue([ValueField("version",integerValue(1)),ValueField("request_timeout_ms",integerValue(60000))])),
-                ValueField("max_instances",integerValue(16)),ValueField("services",listValue([service]))])]))])
-        if(!exists(Path(product.settingsRoot+"/plugins"))){Directory.create(product.settingsRoot+"/plugins",recursive:true)}
-        // Keep other actual installed operator profiles. This fixture only
-        // replaces its own exact namespace; it does not recreate their grants.
-        let lifecyclePath=product.settingsRoot+"/plugins/lifecycle.json"
-        if(exists(Path(lifecyclePath))){
-            let original=parseUnifiedJson(String.fromUtf8(File.readFrom(lifecyclePath)),maxBytes:1048576)
-            if(original.field("version").getOrThrow().asNumberText()!="1" ||
-                original.field("plugins").getOrThrow().unifiedKind!=ValueKind.List){
-                throw IllegalStateException("actual operator lifecycle shape")}
-            let retained=ArrayList<AgentValue>()
-            for(entry in original.field("plugins").getOrThrow().items
-                where entry.field("namespace").getOrThrow().text!=namespace){retained.add(entry)}
-            retained.add(document.field("plugins").getOrThrow().items[0])
-            document.put("plugins",listValue(retained.toArray()))}
-        File.writeTo(lifecyclePath,stringifyUnifiedJson(document).toArray())
-        let selection=objectValue([ValueField("schema",textValue("axyndra.shell-tools/v1")),ValueField("namespace",textValue(namespace)),
-            ValueField("package_digest",textValue(supportRegistryDescriptor96(record,"content_digest"))),ValueField("service_id",textValue("stdio")),ValueField("route",textValue("session"))])
-        File.writeTo(product.settingsRoot+"/plugins/shell-tools.json",stringifyUnifiedJson(selection).toArray())
+            let record=match(product.importLocalPlugin(getVariable("AXYNDRA_SHELL_PLUGIN_PACKAGE").getOrThrow())){
+                case PluginRegistryResult.Ok(value)=>value;case PluginRegistryResult.Err(error)=>throw IllegalStateException(supportRegistryExclusiveErrorCode96(error))}
+            try{
+                let configuredNamespace=nativeShellConfigureInstalledRecordScoped(product,record,readOnly,
+                    mountReadOnly,capturedOutputBytes,openFiles,readOnlyMounts,pathEnvironment)
+                this.namespace=configuredNamespace
+                this.name="plugin."+configuredNamespace+".service.stdio."+if(readOnly){"bash_readonly"}else{"bash"}
+            }finally{record.close()}
         }
     }
     public func start(thread: SessionId): Unit {
@@ -111,7 +78,7 @@ public class NativeShellContractBinding {
             started.add(thread.value);return
         }
         let actual=product.startPluginService(thread,namespace,"stdio","session",approvalDecision:ApprovalDecision.Approve,
-            budget:ExecutionBudget(maxToolCalls:1,maxConcurrentTools:1))
+            budget:ResourceLedger(budget:ResourceBudget(maxToolCalls:Some(1),maxConcurrentTools:1)))
         match(actual){
             case Result.Ok(ToolInvocationResult.Completed(value))=>
                 try{if(value.isError){throw IllegalStateException("actual Shell startup rejected")};started.add(thread.value)}
@@ -147,7 +114,7 @@ public class NativeShellContractBinding {
         actual.close().value().getOrThrow();text
     }
     public func observe(thread: SessionId, actual: ProductNativeToolInvocation,
-        readArtifactDecision!: ?ApprovalDecision=None): NativeShellObservedResult {
+        readArtifactDecision!: ?ApprovalDecision=None, closeAfterObserve!: Bool=true): NativeShellObservedResult {
         if(actual.approval().isSome()){throw IllegalStateException("actual command approval still pending")}
         let envelope=actual.observedOutput().value().getOrThrow()
         if(readOnly){
@@ -158,7 +125,8 @@ public class NativeShellContractBinding {
             let view=parseUnifiedJson(encodeAgentValue(envelope), maxBytes:8388608, maxDepth:64)
             let result=NativeShellObservedResult(view,actual.receiptId(),actual.failure().isSome(),
                 if(actual.failure().isSome()){"failed"}else{"complete"})
-            actual.close().value().getOrThrow();return result
+            if(closeAfterObserve){actual.close().value().getOrThrow()}
+            return result
         }
         if(envelope.field("schema").getOrThrow().text!="axyndra.service-call-result/v1"){
             throw IllegalStateException("not a correlated native Shell observation")}
@@ -181,7 +149,8 @@ public class NativeShellContractBinding {
             ValueField("timed_out",value.field("timedOut").getOrThrow()),ValueField("pty",value.field("pty").getOrThrow()),
             ValueField("truncated",value.field("truncated").getOrThrow())])
         let result=NativeShellObservedResult(view,actual.receiptId(),actual.failure().isSome(),status)
-        actual.close().value().getOrThrow();result
+        if(closeAfterObserve){actual.close().value().getOrThrow()}
+        result
     }
     public func observedResult(thread: SessionId, arguments: AgentValue): Result<NativeShellObservedResult> {
         start(thread)
@@ -257,7 +226,7 @@ public class NativeShellContractScope {
                 stateRoot:prior.root+"/state",fixture:true,approvalMode:approvalMode,asyncEnabled:false))){
                 case Result.Err(error)=>throw IllegalStateException(error.code);case Result.Ok(value)=>value}
             opened=Some(actual)
-            let binding=NativeShellContractBinding(actual,mountReadOnly:mountReadOnly,capturedOutputBytes:capturedOutputBytes,openFiles:openFiles)
+            let binding=NativeShellContractBinding(actual,mountReadOnly:mountReadOnly,capturedOutputBytes:capturedOutputBytes,openFiles:openFiles,reopen:true)
             entries.add(NativeShellOwnedContractEntry(prior.root,false,binding));binding
         }catch(error:Exception){
             match(opened){case Some(actual)=>
@@ -307,6 +276,88 @@ public func nativeShellObservedCall(binding: NativeShellContractBinding,
 // The source Registry byte carrier pays its complete copied graph before
 // allocating an Array/String/DOM. Original configuration/public fixture text
 // has no retirement protocol, so those independent loans remain paid.
+func nativeShellConfigureInstalledRecordScoped(product: ProductRuntime, record: ProductPluginRecord,
+    readOnly: Bool, mountReadOnly: Bool, capturedOutputBytes: Int64, openFiles: Int64,
+    readOnlyMounts: Array<String>, pathEnvironment: String): String {
+    let nsSrc = match (record.descriptor.copyText(PluginDescriptorText.Namespace)) {
+        case PluginRegistryResult.Ok(v) => v
+        case PluginRegistryResult.Err(e) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(e))
+    }
+    try {
+        let rootSrc = match (record.descriptor.copyText(PluginDescriptorText.Root)) {
+            case PluginRegistryResult.Ok(v) => v
+            case PluginRegistryResult.Err(e) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(e))
+        }
+        try {
+            let digestSrc = match (record.descriptor.copyText(PluginDescriptorText.ContentDigest)) {
+                case PluginRegistryResult.Ok(v) => v
+                case PluginRegistryResult.Err(e) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(e))
+            }
+            try {
+                let payment = nsSrc.deriveCopiedDataPayment(
+                    (nsSrc.byteCount + rootSrc.byteCount + digestSrc.byteCount) * 256 + 2097152)
+                try {
+                    let ns = String.fromUtf8(Array<UInt8>(nsSrc.byteCount, { i => nsSrc.byteAt(i) }))
+                    if (ns != "axyndra:shell") { throw IllegalStateException("actual packaged Shell required") }
+                    let root = String.fromUtf8(Array<UInt8>(rootSrc.byteCount, { i => rootSrc.byteAt(i) }))
+                    let digest = String.fromUtf8(Array<UInt8>(digestSrc.byteCount, { i => digestSrc.byteAt(i) }))
+                    match (product.setPluginEnabled("axyndra:shell", true)) {
+                        case PluginRegistryResult.Ok(discard96) => supportRegistryDiscard96(discard96)
+                        case PluginRegistryResult.Err(error) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(error))
+                    }
+                    let args = ArrayList<AgentValue>([textValue("-u"), textValue(root + "/backend/shell_backend.py"),
+                        textValue("--workspace"), textValue(product.workspace.rootPath()), textValue("--stream-output")])
+                    if (readOnly) { args.add(textValue("--readonly")) }
+                    if (capturedOutputBytes > 0) { args.add(textValue("--output-bytes")); args.add(textValue(capturedOutputBytes.toString())) }
+                    if (pathEnvironment != "") { args.add(textValue("--path")); args.add(textValue(pathEnvironment)) }
+                    let service = objectValue([
+                        ValueField("id", textValue("stdio")), ValueField("executable", textValue("/usr/bin/python3")),
+                        ValueField("arguments", listValue(args.toArray())),
+                        ValueField("read_only_mounts", listValue(readOnlyMounts.map { value => textValue(value) })),
+                        ValueField("workspace_mode", textValue(if (readOnly || mountReadOnly) { "workspace_readonly" } else { "workspace_readwrite" })),
+                        ValueField("network", networkPolicyCanonicalValue(NetworkPolicy(NetworkPolicyMode.Denied))),
+                        ValueField("resources", objectValue([
+                            ValueField("max_output_bytes", integerValue(16777216)), ValueField("address_space_bytes", integerValue(536870912)),
+                            ValueField("file_size_bytes", integerValue(1048576)), ValueField("open_files", integerValue(openFiles)),
+                            ValueField("processes", integerValue(32)), ValueField("cpu_seconds", integerValue(10))])),
+                        ValueField("lifetime_ms", integerValue(180000)), ValueField("max_input_bytes", integerValue(262144)),
+                        ValueField("max_output_bytes", integerValue(16777216)), ValueField("startup", objectValue([
+                            ValueField("timeout_ms", integerValue(30000)), ValueField("max_input_bytes", integerValue(4096)),
+                            ValueField("max_output_bytes", integerValue(16384)), ValueField("max_writes", integerValue(4))])),
+                        ValueField("protocol_limits", objectValue([
+                            ValueField("max_frame_bytes", integerValue(524288)), ValueField("max_input_bytes", integerValue(16384)),
+                            ValueField("max_prepare_bytes", integerValue(131072)), ValueField("max_result_bytes", integerValue(262144)),
+                            ValueField("max_directory_bytes", integerValue(65536)), ValueField("max_tools", integerValue(64)),
+                            ValueField("call_timeout_ms", integerValue(60000))])),
+                        ValueField("environment", objectValue([])), ValueField("credential_refs", listValue([]))])
+                    if (readOnly || mountReadOnly) { service.put("read_only_tools", listValue([textValue(if (readOnly) { "bash_readonly" } else { "bash" })])) }
+                    let document = objectValue([ValueField("version", integerValue(1)), ValueField("plugins", listValue([
+                        objectValue([ValueField("namespace", textValue("axyndra:shell")), ValueField("package_digest", textValue(digest)),
+                            ValueField("configuration", objectValue([ValueField("version", integerValue(1)), ValueField("request_timeout_ms", integerValue(60000))])),
+                            ValueField("max_instances", integerValue(16)), ValueField("services", listValue([service]))])]))])
+                    if (!exists(Path(product.settingsRoot + "/plugins"))) { Directory.create(product.settingsRoot + "/plugins", recursive: true) }
+                    let lifecyclePath = product.settingsRoot + "/plugins/lifecycle.json"
+                    if (exists(Path(lifecyclePath))) {
+                        let original = parseUnifiedJson(String.fromUtf8(File.readFrom(lifecyclePath)), maxBytes: 1048576)
+                        if (original.field("version").getOrThrow().asNumberText() != "1" ||
+                            original.field("plugins").getOrThrow().unifiedKind != ValueKind.List) {
+                            throw IllegalStateException("actual operator lifecycle shape") }
+                        let retained = ArrayList<AgentValue>()
+                        for (entry in original.field("plugins").getOrThrow().items
+                            where entry.field("namespace").getOrThrow().text != "axyndra:shell") { retained.add(entry) }
+                        retained.add(document.field("plugins").getOrThrow().items[0])
+                        document.put("plugins", listValue(retained.toArray())) }
+                    File.writeTo(lifecyclePath, stringifyUnifiedJson(document).toArray())
+                    let selection = objectValue([ValueField("schema", textValue("axyndra.shell-tools/v1")), ValueField("namespace", textValue("axyndra:shell")),
+                        ValueField("package_digest", textValue(digest)), ValueField("service_id", textValue("stdio")), ValueField("route", textValue("session"))])
+                    File.writeTo(product.settingsRoot + "/plugins/shell-tools.json", stringifyUnifiedJson(selection).toArray())
+                    "axyndra:shell"
+                } finally { payment.close() }
+            } finally { digestSrc.close() }
+        } finally { rootSrc.close() }
+    } finally { nsSrc.close() }
+}
+
 class SupportRegistryCopyDebt96 {
     let payment:LogicalJsonOwnerReservation
     let previous:?SupportRegistryCopyDebt96

@@ -3,17 +3,17 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Data retention only. Neither this encoder nor the GC pin mints a Source,
 // approval, child admission, address grant, callback or effect permission.
 let LIVE_POLICY_INPUT_PIN_KIND="plugin_live_policy_input_payload_prepared"
 let LIVE_POLICY_INPUT_PIN_SCHEMA="axyndra.plugin-live-policy-input-payload-prepared/v1"
 
-// Exact UTF-8 output extent of the pinned c91859... writer. String bytes are
+// Exact UTF-8 output extent of the default Oros writer. String bytes are
 // inspected in place, including every object name. No escaped copy is made.
-// The concrete array/object checks and non-open scalar getters mirror yjson;
+// The concrete array/object checks and non-open scalar getters mirror oros.json;
 // custom nodes and invalid numbers still reach the ORIGINAL whole writer.
 private class LivePolicyInputJsonExtent {
     let options:JsonWriteOptions
@@ -486,7 +486,6 @@ private func livePolicyInputRequireWaitingState(tx:SqliteTransaction,parent:Oper
         "AND ((p.state='waiting_approval' AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.operation_id=p.id "+
         "AND a.kind='operation_execution_handoff')) OR (p.state='executing' AND "+
         "(SELECT count(*) FROM derived_operation_admissions a JOIN operations c ON c.id=a.operation_id "+
-        "JOIN operation_state_registers s ON s.operation_id=c.id AND s.state=c.state AND s.revision=c.revision "+
         "WHERE a.parent_operation_id=p.id AND a.root_operation_id=p.id AND c.run_id=p.run_id "+
         "AND c.state='waiting_approval' AND typeof(a.call_sequence)='integer' AND a.call_sequence>0 AND a.child_call_id<>'' "+
         "AND NOT EXISTS(SELECT 1 FROM operation_receipts receipt WHERE receipt.operation_id=c.id) "+

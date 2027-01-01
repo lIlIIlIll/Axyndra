@@ -2,8 +2,8 @@ package workflow_plugin
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Native-owned schemas. Not registered until the actual canonical bridge is present.
 func workflowProductTaskToolDefinition111(): ModelToolDefinition {

@@ -3,8 +3,8 @@ package agent_product
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func initialWindowTestSelection(version!:Int64=7):AgentValue{
     let value=objectValue([ValueField("version",integerValue(version)),ValueField("namespace",textValue("memory")),

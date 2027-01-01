@@ -162,11 +162,51 @@ def main() -> None:
                     ],
                 },
             )
-            completed, prompt_frames = wait_for(
-                process,
-                lambda frame: frame.get("id") == 5,
+            prompt_frames: list[dict[str, Any]] = []
+            context_read_permissions = 0
+            while True:
+                frame, batch = wait_for(
+                    process,
+                    lambda item: item.get("id") == 5
+                    or item.get("method") == "session/request_permission",
+                    timeout=30.0,
+                )
+                prompt_frames.extend(batch)
+                if frame.get("id") == 5:
+                    completed = frame
+                    break
+                tool_title = (
+                    frame.get("params", {})
+                    .get("toolCall", {})
+                    .get("title")
+                )
+                assert tool_title == "host.context.read", frame
+                context_read_permissions += 1
+                write_frame(
+                    process,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": frame["id"],
+                        "result": {
+                            "outcome": {
+                                "outcome": "selected",
+                                "optionId": "allow_once",
+                            }
+                        },
+                    },
+                )
+            assert "result" in completed, completed
+            assert completed["result"]["stopReason"] == "end_turn", completed
+            distribution_file = (
+                BINARY.parent.parent / "share" / "axyndra" / "distribution.json"
             )
-            assert completed["result"]["stopReason"] == "end_turn"
+            if distribution_file.is_file():
+                distribution = json.loads(distribution_file.read_text())
+                if distribution.get("context"):
+                    assert context_read_permissions >= 1, (
+                        "bundled coding distribution must request explicit "
+                        "host.context.read permission under default AlwaysAsk"
+                    )
             deltas = [
                 frame["params"]["update"]["content"]["text"]
                 for frame in prompt_frames

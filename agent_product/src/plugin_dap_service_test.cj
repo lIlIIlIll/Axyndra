@@ -13,8 +13,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // DAP uses its own installed registry and executable. The lifecycle parser's
 // unrelated test plugin, generation and execution pin are not DAP resources.
@@ -107,14 +107,14 @@ class DapProductFixture {
     func name(action: String): String { "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".service.stdio." + action }
     func start(thread: String, decision!: ApprovalDecision = ApprovalDecision.Approve): Result<ToolInvocationResult> {
         product.startPluginService(SessionId(thread), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), "stdio", "session", approvalDecision: decision,
-            budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
     }
     func input(arguments: AgentValue, command!: String = "", following!: Array<AgentValue> = []): AgentValue {
         objectValue([ValueField("arguments", arguments), ValueField("command", textValue(command)), ValueField("following_requests", listValue(following))])
     }
     func call(thread: String, id: String, action: String, input: AgentValue, maxCalls!: Int64 = 2): Result<ToolInvocationResult> {
         product.vnext.executeCanonicalTool(SessionId(thread), productCapabilities(), ToolCall(id, name(action), input),
-            budget: ExecutionBudget(maxToolCalls: maxCalls, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(maxCalls), maxConcurrentTools: 1)))
     }
     func observed(): Array<AgentValue> {
         let bytes = File.readFrom(transcript)

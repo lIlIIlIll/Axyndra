@@ -8,8 +8,8 @@ import agent_extension_runtime.*
 import tool_runtime.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Trusted application composition only. IPC never receives this interface,
 // invocation context, admission object or a canonical Source. The only backend
@@ -17,7 +17,7 @@ import yjson_support.*
 public interface HostPluginChildBackend111 {
     func start(context: ToolInvocationContext, request: AgentValue,
         admission: HostPluginChildAdmission111): Result<ToolResult>
-    func wait(context: ToolInvocationContext, receipt: VNextOperationReceipt,
+    func wait(context: ToolInvocationContext, receipt: OperationReceipt,
         admission: HostPluginChildAdmission111): Result<ToolResult>
     func observeJobs165(context: ToolInvocationContext, admission: HostPluginChildAdmission111): Result<ToolResult>
     func waitJobs166(context: ToolInvocationContext, request: AgentValue,
@@ -67,7 +67,7 @@ public class HostPluginChildAdmission111 {
     private let originalRun180: RunId
     private let originalSession180: SessionId
     private let originalEpoch180: Int64
-    private let originalBudget180: ExecutionBudget
+    private let originalBudget180: ResourceLedger
     private let originalCancellation180: CancellationToken
 
     private var preparedData204: ?PreparedToolInvocation
@@ -706,19 +706,19 @@ public class HostPluginChildAdmission111 {
         if(result.receiptId!="receipt-"+parent.value){return Option<OperationId>.None}
         Some(parent)
     }
-    public func startReceipt(): Result<VNextOperationReceipt> {
+    public func startReceipt(): Result<OperationReceipt> {
         if (liveContext180.isNone()) { return hostPluginResourceError("child.live_context_retired", "retired metadata cannot authorize a child execution") }
         if (closedTask204) { return withLiveTaskPlan204({ plan => startReceiptTaskPlanFrame204(plan) }) }
         startReceiptTaskPlanFrame204(prepared.operationPlan)
     }
-    private func startReceiptTaskPlanFrame204(plan: NormalizedOperationPlan): Result<VNextOperationReceipt> {
+    private func startReceiptTaskPlanFrame204(plan: NormalizedOperationPlan): Result<OperationReceipt> {
         match (check()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         withStoredPluginChildPlan(plan, { proof => operations.pluginChildStartReceipt111(prepared.source.operationRoot.getOrThrow(),
             prepared.source.parentOperationId.getOrThrow(), prepared.operationId, context.runId,
             ThreadId(context.sessionId.value), context.epoch, proof) })
     }
     // Matches an already-live actual start owner, never a deserialized DTO.
-    public func selectsStart(start: HostPluginChildAdmission111, receipt: VNextOperationReceipt): Bool {
+    public func selectsStart(start: HostPluginChildAdmission111, receipt: OperationReceipt): Bool {
         if (closedTask204 && start.taskHistory204.isSome()) {
             start.lock.lock()
             try { return withLiveTaskInput({ input => start.taskHistory204.getOrThrow().withData({ data =>
@@ -1335,6 +1335,20 @@ func hostExecuteTaskChildFrame204(catalog: ToolCatalog, pipeline: ToolPipeline, 
         return hostPluginServiceError("child.intent_service_changed","requested service differs from the exact frozen intent") }
     let childContext = match (hostChildTaskServiceContextFrame204(root, context, plan)) {
         case Result.Err(error) => return hostPluginServiceAgentError(error); case Result.Ok(item) => item }
+    let result = hostExecuteTaskChildContext204(catalog, pipeline, operations, context, childContext,
+        root, invocationId, requestId, service, value, admitted)
+    if (childContext.hasOwnedToolSetSnapshot159()) {
+        match (result) {
+            case JavaScriptHostResult.Ok(_) => childContext.returnPrivateChildAfterExecution()
+            case JavaScriptHostResult.Err(_) => ()
+        }
+    }
+    result
+}
+private func hostExecuteTaskChildContext204(catalog: ToolCatalog, pipeline: ToolPipeline, operations: OperationRuntimePort,
+    context: ToolInvocationContext, childContext: ToolInvocationContext, root: PreparedToolInvocation,
+    invocationId: String, requestId: String, service: String, value: AgentValue,
+    admitted: (OperationId) -> Unit): JavaScriptHostResult<String> {
     let (childId, key) = root.withCallInput({ input => resolverChildServiceIds(input, requestId) })
     let call = ToolCall(childId, HOST_PLUGIN_CHILD_TOOL111, value)
     let child = match (pipeline.prepareDerived(context, childContext, call, root, key)) {
@@ -1356,7 +1370,7 @@ func hostExecuteTaskChildFrame204(catalog: ToolCatalog, pipeline: ToolPipeline, 
     try {
         if (output.isError) { return hostFailPluginChild111(operations, context, root, child,
             AgentError(AgentErrorKind.RecoveryRequired, "child.outcome_unknown", "child backend did not acknowledge the actual launch")) }
-        let receipt = VNextOperationReceipt("receipt-" + child.operationId.value, child.operationId,
+        let receipt = OperationReceipt("receipt-" + child.operationId.value, child.operationId,
             OperationOutcome.Completed, output.output, objectValue([ValueField("request_key", textValue(key)),
                 ValueField("parent_operation_id", textValue(root.operationId.value)), ValueField("invocation_id", textValue(invocationId)),
                 ValueField("request_id", textValue(requestId)), ValueField("service", textValue(service))]), agentUtcMillis())
@@ -1387,7 +1401,7 @@ func hostExecuteLegacyChildFrame204(catalog: ToolCatalog, pipeline: ToolPipeline
     // The private process child has no later consumer of this wrapper.
     // Long-lived process leases capture independent origin facts; callbacks
     // that retain an invocation own their own shares. Unknown exits stay held.
-    if ((service == "process.observe" || service == "process.service") && childContext.hasOwnedToolSetSnapshot159()) {
+    if ((service == "process.observe" || service == "process.service" || service == "child.result.write") && childContext.hasOwnedToolSetSnapshot159()) {
         match (result) {
             case JavaScriptHostResult.Ok(_) => childContext.returnPrivateChildAfterExecution()
             case JavaScriptHostResult.Err(_) => ()
@@ -1424,7 +1438,7 @@ private func hostExecuteLegacyChildContext(catalog: ToolCatalog, pipeline: ToolP
     try {
         if (output.isError) { return hostFailPluginChild111(operations, context, root, child,
             AgentError(AgentErrorKind.RecoveryRequired, "child.outcome_unknown", "child backend did not acknowledge the actual launch")) }
-        let receipt = VNextOperationReceipt("receipt-" + child.operationId.value, child.operationId,
+        let receipt = OperationReceipt("receipt-" + child.operationId.value, child.operationId,
             OperationOutcome.Completed, output.output, objectValue([ValueField("request_key", textValue(key)),
                 ValueField("parent_operation_id", textValue(root.operationId.value)), ValueField("invocation_id", textValue(invocationId)),
                 ValueField("request_id", textValue(requestId)), ValueField("service", textValue(service))]), agentUtcMillis())
@@ -1444,7 +1458,7 @@ func hostFailPluginChild111(operations: OperationRuntimePort, context: ToolInvoc
     let state = match (operations.loadDerivedOperationState(child.operationId, context.runId)) {
         case Result.Err(stateError) => return hostPluginServiceAgentError(stateError); case Result.Ok(value) => value }
     let outcome = if (state == "prepared" || state == "waiting_approval") { OperationOutcome.Rejected } else { OperationOutcome.Unknown }
-    let receipt = VNextOperationReceipt("receipt-" + child.operationId.value, child.operationId, outcome,
+    let receipt = OperationReceipt("receipt-" + child.operationId.value, child.operationId, outcome,
         objectValue([ValueField("error_code", textValue(error.code))]), objectValue([]), agentUtcMillis())
     match (child.withReceiptBinding(false, { binding =>
             operations.settleDerivedOperation(context.runId, root.operationId, receipt, binding) })) {

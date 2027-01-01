@@ -18,8 +18,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real installed Product assembly, real Session -> Client -> RunService ->
 // Core/Pipeline/SQLite. The fixture only proposes a ToolCall and its actual
@@ -244,7 +244,7 @@ class ActualContinuationOwnedStartup11318Tests {
                 let session = product.applicationSession(sessionId: Some(SessionId("continuation-thread11318")))
                 let continuation = product.pendingContinuation(session.id()).value().getOrThrow().getOrThrow()
                 let approval = session.approval().getOrThrow()
-                @Expect(approval.operationId.value, continuation.approval.operationId.value)
+                @Expect(approval.operationId.value, continuation.approvalCheckpoint().getOrThrow().operationId.value)
                 @Expect(String.fromUtf8(File.readFrom(root + "/approval-ready11318")), approval.operationId.value)
                 let original = database.query("SELECT o.normalized_plan,e.reserved_receipt_id,e.reserved_result_item_id " +
                     "FROM operations o JOIN operation_effect_records e ON e.operation_id=o.id WHERE o.id=?",

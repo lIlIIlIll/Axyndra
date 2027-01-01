@@ -11,8 +11,8 @@ import std.collection.*
 import std.fs.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An explicit operator policy asks for this read. AlwaysAsk alone deliberately
 // does not turn a ReadOnly operation into a write or require its approval.
@@ -36,7 +36,7 @@ class ContextReadCoreProbe <: ToolExecutor {
     var parentCalls: Int64 = 0
     var resolverCalls: Int64 = 0
     var continuationCalls: Int64 = 0
-    var ledger: ?ExecutionBudget = None
+    var ledger: ?ResourceLedger = None
     var parent: ?PreparedToolInvocation = None
     var oldContext: ?ToolInvocationContext = None
     var revokeAfterRead: ?ToolCatalog = None

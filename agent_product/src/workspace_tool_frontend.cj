@@ -7,8 +7,8 @@ import agent_plugin_registry.*
 import agent_sdk.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This config selects an actual installed contribution. It grants no access.
 class ProductWorkspaceSelection {
@@ -118,7 +118,7 @@ public class ProductWorkspaceInvocation {
                 else if(resourceTool=="read_resource"){CapabilitySet(values:[Capability(CapabilityKind.WorkspaceRead)])}
                 else{CapabilitySet(values:[Capability(CapabilityKind.WorkspaceRead),Capability(CapabilityKind.WorkspaceWrite)])},
             ToolCall("workspace-"+product.nextWorkspaceCallId(),if(resourceTool==""){selection.tool}else{resourceTool},arguments),owner,cancellation.token,
-            budget:ExecutionBudget(maxToolCalls:if(resourceTool==""){3}else{1},maxConcurrentTools:1),operatorOptions180:operatorOptions180))
+            budget:productLedger(maxToolCalls:Some(if(resourceTool==""){3}else{1}),maxConcurrentTools:1),operatorOptions180:operatorOptions180))
     }
     public func approval(): ?ApprovalRequest { owner.approval() }
     public func decide(operationId: String, decision: ApprovalDecision): Result<Unit> {

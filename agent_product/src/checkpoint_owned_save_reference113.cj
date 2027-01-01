@@ -7,8 +7,8 @@ import agent_core.OwnedCanonicalModelDataError113
 import agent_runtime.*
 import agent_store.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A Unit synchronous DATA loan, not a source grant. The real Runtime's caller
 // retains the actual original prepared plan/canonical result. Store independently

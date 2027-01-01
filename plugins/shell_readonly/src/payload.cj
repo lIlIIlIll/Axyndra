@@ -5,8 +5,8 @@ import process4cj.*
 import std.collection.*
 import std.io.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let srPayloadOwner = LogicalJsonOwnerBudget()
 let srPayloadProcess = LogicalJsonProcessBudget(srPayloadOwner)

@@ -98,11 +98,17 @@ def approved_restart(scope, daemon, request):
             send(proc, 2, 'session/resume', dict(cwd=cwd, mcpServers=[], sessionId=session))
             assert result(2) is not None
             send(proc, 3, 'session/prompt', dict(sessionId=session, prompt=[dict(type='text', text='Restart the process with networking denied.')]))
-            review, _ = wait_for(proc, lambda f: f.get('method') == 'session/request_permission' or
-                                 (f.get('id') == 3 and 'method' not in f), 20)
-            assert review.get('method') == 'session/request_permission', review
-            params = review['params']
-            tool = params['toolCall']
+            while True:
+                review, _ = wait_for(proc, lambda f: f.get('method') == 'session/request_permission' or
+                                     (f.get('id') == 3 and 'method' not in f), 30)
+                assert review.get('method') == 'session/request_permission', review
+                params = review['params']
+                tool = params['toolCall']
+                if tool['title'] == 'host.context.read':
+                    [ctx_once] = [option for option in params['options'] if option['kind'] == 'allow_once']
+                    write_frame(proc, dict(jsonrpc='2.0', id=review['id'], result=dict(outcome=dict(outcome='selected', optionId=ctx_once['optionId']))))
+                    continue
+                break
             assert params['sessionId'] == session and tool['title'] == TOOL and tool['rawInput']['input'] == request
             assert tool['rawInput']['host_plan']['binding']['namespace'] == 'axyndra:workflow'
             [once] = [option for option in params['options'] if option['kind'] == 'allow_once']

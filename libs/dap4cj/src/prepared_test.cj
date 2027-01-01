@@ -6,8 +6,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func dapPreparedRequire<T>(result: DapResult<T>): T {
     match (result) { case DapResult.Ok(value) => value; case DapResult.Err(error) => throw error }

@@ -5,8 +5,8 @@ import model_provider_runtime.*
 import std.collection.*
 import std.io.*
 import std.env.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func rawWrite(value: AgentValue): Unit {
     let encoded = value.stringify(); need(encoded.size <= MODEL_NATIVE_FRAME)

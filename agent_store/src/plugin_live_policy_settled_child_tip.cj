@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These callbacks inspect the actual reserved Receipt BEFORE Core commits
 // the Parent canonical ToolResult Item. They create no Source, admission,

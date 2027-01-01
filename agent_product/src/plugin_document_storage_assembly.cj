@@ -6,8 +6,8 @@ import agent_host_runtime.*
 import agent_store.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class ProductDocumentContextProfileCache {
     let lock = Mutex()

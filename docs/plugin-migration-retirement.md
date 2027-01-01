@@ -7,7 +7,7 @@ plan: issue #48 T0-02 asks for the list, and removal scope is the maintainer's
 decision.
 
 Regenerate with `python3 scripts/plugin_retirement_inventory.py` (`--json` for
-the machine form). On the current tree: **22 candidates, 20 live, 2 test-only, 0 dead.**
+the machine form). On the current tree: **21 candidates, 19 live, 2 test-only, 0 dead.**
 
 ## How a row qualifies and how usage is measured
 
@@ -35,7 +35,6 @@ authority, cancellation, recovery and isolation requirements still apply.
 
 | Group | Count | Verdict | Note |
 |-------|-------|---------|------|
-| `agent_store/src/legacy_continuation_bridge.cj` | 1 | **live** (196 refs) | Pre-v21 continuation reader; see below |
 | `agent_store/src/plugin_document_latest_journal_compatibility.cj` | 1 | **live** (4 refs) | latest-journal window adapter |
 | `agent_store/src/readonly_exec_bridge.cj` | 1 | **live** (3 refs) | Current native readonly admission bridge; its name does not establish an obsolete compatibility path |
 | `plugins/workflow/src/goal_legacy_migration.cj` | 1 | **live** (3 refs) | goal-form migration reader |
@@ -48,15 +47,10 @@ authority, cancellation, recovery and isolation requirements still apply.
 
 Two reasons, both measured.
 
-1. **The adapters are load-bearing.** `legacy_continuation_bridge.cj` states its
-   own contract — *"New writes keep the complete request snapshot as a
-   structured canonical value; the opaque legacy JSON form remains readable
-   only for pre-v21 migration input"* — and its read side is called from
-   production code: `persistence_runtime/src/sqlite_run_repository.cj` invokes
-   `consumeLegacyRunContinuationSource` (`:131`) and
-   `optionalLegacyPayloadFromDurableContinuation` (`:1660`). Deleting it would
-   drop the current pre-v21 reader. That reader exists; continued old-format
-   support is not required by the accepted #48 §0 scope.
+1. **Retired bridge.** `legacy_continuation_bridge.cj` has been deleted as part
+   of the schema v31 execution/persistence/recovery refactoring; production code
+   now uses the sole unified `RunContinuation` domain model and Option B pointer
+   `run_continuations` register directly.
 2. **The remaining rows are `live` only because they are test oracles.** They
    are referenced from their own suites, which is why the script's conservative
    filter still finds external mentions; retiring them means retiring the

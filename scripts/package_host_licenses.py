@@ -16,11 +16,16 @@ def publish(root, sdk_root, stdx_root, repository_license):
         raise ValueError('host license output must be a real directory')
     binary = root / 'bin/axyndra'
     binary_before = digest(binary)
+    vendor = Path(repository_license).parent / 'vendor'
     source_files = {
         'cangjie/LICENSE': sdk_root / 'LICENSE',
         'stdx/LICENSE': stdx_root.parent.parent / 'LICENSE',
         'stdx/Open_Source_Software_Notice.docx': stdx_root.parent.parent / 'Open_Source_Software_Notice.docx',
         'axyndra/LICENSE': Path(repository_license),
+        'oros/LICENSE': vendor / 'oros/LICENSE',
+        'oros/THIRD_PARTY_NOTICES.md': vendor / 'oros/THIRD_PARTY_NOTICES.md',
+        'oros/third_party/yjson/LICENSE': vendor / 'oros/third_party/yjson/LICENSE',
+        'llm4cj/LICENSE': vendor / 'llm4cj/LICENSE',
     }
     frozen = {name: digest(path) for name, path in source_files.items()}
     destination = root / 'licenses'

@@ -6,8 +6,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func lspPreparedRequire<T>(result: LspResult<T>): T {
     match (result) { case LspResult.Ok(value) => value; case LspResult.Err(error) => throw error }

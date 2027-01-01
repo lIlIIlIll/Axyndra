@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A distinct v2 shape view only. The original v1 validators, old frozen
 // service dispatch and Source/admission paths remain byte-for-byte unchanged.

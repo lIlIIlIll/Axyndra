@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 @Test
 class NativeMemoryLiveReadPreparationTests {

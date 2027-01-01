@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public class WorkflowGoalState {
     public let id: String

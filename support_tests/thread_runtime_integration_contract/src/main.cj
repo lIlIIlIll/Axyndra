@@ -1,8 +1,8 @@
 package thread_runtime_integration_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.fs.*
 import std.sync.*
@@ -79,9 +79,10 @@ main(): Int64 {
             ))),
             "receipt-a", 2
         ).value().getOrThrow()
-        expect(operation.semanticCommit.isSome() &&
-            isCommitted(operation.semanticCommit.getOrThrow()) &&
-            runtime.projectContext().value().getOrThrow().recentItems.size == 3,
+        expect(match (operation) {
+            case OperationResolutionOutcome.Committed(_, _, _) => true
+            case _ => false
+        } && runtime.projectContext().value().getOrThrow().recentItems.size == 3,
             "resolved Tool outcome commits Receipt and paired ToolResult through Runtime")
         let usage = RunModelUsageSample(
             ThreadId("thread"), SemanticTurnId("turn-a"), RunId("run-a"), first.epoch, 1,
@@ -273,10 +274,8 @@ main(): Int64 {
             )),
             "receipt-d", 110
         ).value().getOrThrow()
-        expect(unknown.semanticCommit.isSome() &&
-            isCommitted(unknown.semanticCommit.getOrThrow()) &&
-            match (unknown.resolution) {
-                case OperationResolution.Terminal(value) =>
+        expect(match (unknown) {
+                case OperationResolutionOutcome.Committed(value, _, _) =>
                     value.error.getOrThrow().kind == AgentErrorKind.RecoveryRequired &&
                         value.toolResult.getOrThrow().isError
                 case _ => false

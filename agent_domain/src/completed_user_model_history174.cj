@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is a description of the closed original Turn and ALL its Runs. The
 // latest-epoch Run identifies the description, not a replay or admission.

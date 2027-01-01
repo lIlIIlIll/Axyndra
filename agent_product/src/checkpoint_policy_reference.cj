@@ -3,8 +3,8 @@ package agent_product
 import agent_domain.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure, current installed-policy data. The actual prepared operation, Thread
 // read, Receipt commit and context cut remain in their existing kernel paths.

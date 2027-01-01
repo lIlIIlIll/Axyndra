@@ -6,8 +6,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func taskWaitOutputCopyFrame204(source: HostPaidValueProjection151, target: HostPaidValueProjection151,
     entered: AtomicBool, release: AtomicBool): Unit {

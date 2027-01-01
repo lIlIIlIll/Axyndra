@@ -2,13 +2,13 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The original generic Derived settlement has already proved its exact
 // canonical parent, actual admitted child, reserved unique Receipt, execution
 // handoff and current Host guard. This fixed primitive uses that same TX.
-func settlePluginRowJournalInTransaction(tx:SqliteTransaction,run:RunId,parent:OperationId,receipt:VNextOperationReceipt,
+func settlePluginRowJournalInTransaction(tx:SqliteTransaction,run:RunId,parent:OperationId,receipt:OperationReceipt,
     plan:NormalizedOperationPlan,allocate:?(Int64)->LogicalJsonOwnerReservation,committer:?PluginDocumentPayloadCommitter,
     guard:()->Result<Unit>):Unit{
     if(!isPluginDocumentRowJournalChildPlan(plan)){throw IllegalStateException("invalid strict row journal settlement plan")}
@@ -44,7 +44,7 @@ func requireCompletedRowJournalPayload(tx:SqliteTransaction,plan:NormalizedOpera
     allocate:?(Int64)->LogicalJsonOwnerReservation):Unit{
     if(allocate.isNone() || !isPluginDocumentRowJournalChildPlan(plan)){throw IllegalStateException("row journal completion has no original paid owner")}
     let intent=parsePluginDocumentRowJournalIntent(plan.canonicalArguments).value().getOrThrow();let run=RunId(httpIntentText(intent.binding(),"run_id"))
-    let child=tx.query("SELECT o.id,a.parent_operation_id,r.id FROM operations o JOIN operation_effect_records e ON e.operation_id=o.id AND e.normalized_plan=o.normalized_plan AND e.run_id=o.run_id JOIN derived_operation_admissions a ON a.operation_id=o.id JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state JOIN operation_receipts r ON r.operation_id=o.id AND r.id=e.reserved_receipt_id WHERE o.run_id=? AND o.normalized_plan=? AND o.state='committed' AND r.outcome='completed' AND r.detail=? LIMIT 2",
+    let child=tx.query("SELECT o.id,a.parent_operation_id,r.id FROM operations o JOIN operation_effect_records e ON e.operation_id=o.id AND e.normalized_plan=o.normalized_plan AND e.run_id=o.run_id JOIN derived_operation_admissions a ON a.operation_id=o.id JOIN operation_receipts r ON r.operation_id=o.id AND r.id=e.reserved_receipt_id WHERE o.run_id=? AND o.normalized_plan=? AND o.state='committed' AND r.outcome='completed' AND r.detail=? LIMIT 2",
         [SqlParameter.Text(run.value),SqlParameter.Text(encodeOperationPlan(plan)),SqlParameter.Text(encodeStoredValue(intent.result()))])
     if(child.size!=1){throw IllegalStateException("row journal completion has no exact actual committed child Receipt")}
     let parents=tx.query("SELECT normalized_plan FROM operations WHERE id=? AND run_id=?",[SqlParameter.Text(child[0].required(1)),SqlParameter.Text(run.value)])

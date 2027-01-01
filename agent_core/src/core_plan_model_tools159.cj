@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Filtering changes only request visibility. Frozen registry identities and
 // the original independent request-copy DATA owner remain authoritative.

@@ -11,8 +11,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func hostPrepareDocumentRead(host: HostJavaScriptPluginHost, context: ToolInvocationContext,
     args: AgentValue): Result<AgentValue> {
@@ -73,7 +73,7 @@ public func hostQueryDocumentPreparation(host: HostJavaScriptPluginHost, namespa
     host.invoke(namespace, localTool, stringifyUnifiedJson(objectValue([ValueField("input", call.arguments)])),
         identity: JavaScriptHostInvocationIdentity(threadId: context.sessionId.value, runId: context.runId.value,
             epoch: context.epoch, operationId: "", callId: call.callId, kind: "prepare"),
-        cancellation: context.cancellation, processLimits: context.budget.processLimits, timeoutMillis: 5000,
+        cancellation: context.cancellation, processLimits: context.budget.budget().processLimits, timeoutMillis: 5000,
         expectedInstanceGeneration: generation, authorityScope: "pure-document:" + configuration.digest)
 }
 

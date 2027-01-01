@@ -10,8 +10,8 @@ import std.convert.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Diagnostic-only: print bounded metadata, never prompt, body, arguments or credentials.
 func contextDiagnosticFacts(f: SkillsProviderProductFixture, label: String): Unit {
@@ -50,6 +50,8 @@ func contextDiagnosticRun(f: SkillsProviderProductFixture, label: String,
             println("CONTEXT_DIAGNOSTIC " + label + " Completed " + runStateName(snapshot.status))
         case Result.Ok(AgentRunOutcome.AwaitingApproval(snapshot, approval)) =>
             println("CONTEXT_DIAGNOSTIC " + label + " AwaitingApproval " + approval.toolName)
+        case Result.Ok(AgentRunOutcome.Suspended(snapshot, reason)) =>
+            println("CONTEXT_DIAGNOSTIC " + label + " Suspended " + runStateName(snapshot.status) + " " + suspensionReasonCode(reason))
     }
     contextDiagnosticFacts(f, label)
     result

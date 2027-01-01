@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let PLUGIN_DOCUMENT_LATEST_JOURNAL_STREAM_READ_SCHEMA="axyndra.plugin-document-journal-stream-read/v3"
 public let PLUGIN_DOCUMENT_CONTEXT_LATEST_JOURNAL_STREAM_READ_SCHEMA="axyndra.plugin-document-context-journal-stream-read/v3"

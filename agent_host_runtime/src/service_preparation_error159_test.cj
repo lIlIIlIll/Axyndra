@@ -3,7 +3,7 @@ package agent_host_runtime
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 @Test
 class HostServicePreparationError159Tests {

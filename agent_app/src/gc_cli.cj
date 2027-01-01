@@ -1,8 +1,8 @@
 package agent_app
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_product.*
@@ -20,12 +20,12 @@ func runGcCli(
     }
     let parseError = gcParseError(arguments)
     if (parseError != "") {
-        eprintln("error: " + parseError)
-        eprintln("")
-        eprintln("USAGE")
-        eprintln("  $ axyndra gc [FLAGS]")
-        eprintln("")
-        eprintln("Run `axyndra gc --help` for details.")
+        io.eprintln("error: " + parseError)
+        io.eprintln("")
+        io.eprintln("USAGE")
+        io.eprintln("  $ axyndra gc [FLAGS]")
+        io.eprintln("")
+        io.eprintln("Run `axyndra gc --help` for details.")
         return 2
     }
     let selected =
@@ -84,11 +84,11 @@ func runGcCli(
     }
     let errors = collectGcResultErrors(result)
     if (!errors.isEmpty()) {
-        eprintln(
+        io.eprintln(
             "GC completed with " + errors.size.toString() + " error" +
                 if (errors.size == 1) { ":" } else { "s:" }
         )
-        for (error in errors) { eprintln("- " + error) }
+        for (error in errors) { io.eprintln("- " + error) }
         return 1
     }
     0

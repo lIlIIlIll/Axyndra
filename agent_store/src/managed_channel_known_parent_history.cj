@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let MANAGED_ACTUAL_TERMINAL_AUDIT="managed_channel_actual_terminal_v1"
 let MANAGED_KNOWN_CANONICAL_AUDIT="managed_channel_known_parent_canonical_v1"
@@ -210,9 +210,6 @@ func managedChannelKnownImmutableQueries(parent:OperationId,run:RunId,item:ItemI
             "(SELECT operation_id FROM derived_operation_admissions WHERE parent_operation_id=?)",
             ["r.id","r.operation_id","r.outcome","r.detail","r.verification","r.created_at_millis"],
             [false,false,false,true,true,false],[SqlParameter.Text(run.value),SqlParameter.Text(parent.value)]),
-        LiveKnownHistoryQuery("s.rowid"," FROM operation_state_registers s JOIN operations o ON o.id=s.operation_id WHERE o.run_id=? AND o.id IN "+
-            "(SELECT operation_id FROM derived_operation_admissions WHERE parent_operation_id=?)",
-            ["s.operation_id","s.state","s.revision"],[false,false,false],[SqlParameter.Text(run.value),SqlParameter.Text(parent.value)]),
         LiveKnownHistoryQuery("a.rowid"," FROM audit_events a WHERE a.run_id=? AND (a.operation_id=? OR a.operation_id IN "+
             "(SELECT operation_id FROM derived_operation_admissions WHERE parent_operation_id=?)) AND a.kind<>? AND a.id IS NOT ?",
             // Only the close marker stores a raw lease ID. Frame that exact

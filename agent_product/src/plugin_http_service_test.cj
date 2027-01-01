@@ -12,8 +12,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class PluginHttpProductFixture {
     let root: String
@@ -433,7 +433,7 @@ class PluginHttpServiceTests {
             let completed = fixture.product.vnext.executeCanonicalTool(SessionId("http-get"),
                 CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke), Capability(CapabilityKind.NetworkAccess)]),
                 ToolCall("http-get-call", fixture.tool(), objectValue([])),
-                budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
             let output = match (completed) {
                 case Result.Ok(ToolInvocationResult.Completed(value)) => value.output
                 case Result.Err(error) => throw IllegalStateException(error.describe())
@@ -501,7 +501,7 @@ class PluginHttpServiceTests {
             let spent = fixture.product.vnext.executeCanonicalTool(SessionId("http-budget"),
                 CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke), Capability(CapabilityKind.NetworkAccess)]),
                 ToolCall("http-budget-call", fixture.tool(), objectValue([])),
-                budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
             @Expect(match (spent) {
                 case Result.Ok(ToolInvocationResult.Completed(value)) => value.isError
                 case Result.Err(_) => true
@@ -542,15 +542,13 @@ class PluginHttpServiceTests {
                     @Expect(fixture.database.scalarInt("SELECT COUNT(*) FROM runs WHERE thread_id='http-revoke-cancel' AND state='cancelled'"), 1)
                 }
                 let children = fixture.database.query(
-                    "SELECT o.state,COALESCE(s.state,''),COALESCE(r.outcome,'') FROM operations o " +
+                    "SELECT o.state,COALESCE(r.outcome,'') FROM operations o " +
                     "JOIN operation_effect_records e ON e.operation_id=o.id JOIN runs run ON run.id=o.run_id " +
-                    "LEFT JOIN operation_state_registers s ON s.operation_id=o.id " +
                     "LEFT JOIN operation_receipts r ON r.operation_id=o.id " +
                     "WHERE run.thread_id='http-revoke-" + mode + "' AND e.tool_id='host.network.http'")
                 @Expect(children.size, 1)
                 @Expect(children[0].required(0), "recovery_required")
-                @Expect(children[0].required(1), "recovery_required")
-                @Expect(children[0].required(2), "unknown")
+                @Expect(children[0].required(1), "unknown")
                 let deadline = agentUtcMillis() + 2000
                 while (!exists(Path(fixture.root + "/origin/closed-1")) && agentUtcMillis() < deadline) {
                     sleep(Duration.millisecond * 10)

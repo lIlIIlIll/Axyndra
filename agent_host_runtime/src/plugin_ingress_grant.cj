@@ -7,8 +7,8 @@ import tool_runtime.*
 import std.collection.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Explicit operator file, loaded only by the local stdio composition root.
 // A peer cannot choose a principal, package, export list or target Thread.
@@ -140,7 +140,7 @@ class HostStdioIngressGrant <: HostNativeServiceEndpointGrant {
         let deadline = agentUtcMillis() + lifetime
         context = ToolInvocationContext(RunId("ingress-binding-probe"), SessionId(targetThread.value),
             CapabilitySet(values: capabilities.toArray()), toolContext: contextForRoot(workspaceRoot),
-            budget: ExecutionBudget(maxConcurrentTools: 1, deadlineMillis: deadline))
+            budget: hostLedger(maxConcurrentTools: 1, deadlineMillis: if (deadline > 0) { Some(deadline) } else { None }))
         let names = selectedGrant.field("exports").getOrThrow()
         hostLifecycleRequire(names.unifiedKind == ValueKind.List && names.items.size <= 256)
         let namesSeen = HashSet<String>(); let exports = ArrayList<String>()

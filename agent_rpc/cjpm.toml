@@ -13,8 +13,8 @@
   "agent_runtime" = { path = "../agent_runtime", output-type = "static" }
   "logical_json_payload" = { path = "../libs/logical_json_payload", output-type = "static" }
   "agent_embed" = { path = "../agent_embed", output-type = "static" }
-  "yjson_support" = { path = "../libs/yjson_support", output-type = "static" }
-  "yjson" = { git = "https://github.com/lIlIIlIll/yjson.git", tag = "0.1.0", output-type = "static" }
+  "json_support" = { path = "../libs/json_support", output-type = "static" }
+  "oros" = { path = "../vendor/oros/src/core", output-type = "static" }
   "agent_cli" = { path = "../agent_cli", output-type = "static" }
   "agent_core" = { path = "../agent_core", output-type = "static" }
   "agent_product" = { path = "../agent_product", output-type = "static" }

@@ -9,8 +9,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func contentPayloadIdentity(): JavaScriptHostInvocationIdentity {
     JavaScriptHostInvocationIdentity(threadId: "content-thread", runId: "", epoch: 0,

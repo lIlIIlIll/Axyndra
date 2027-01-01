@@ -6,8 +6,8 @@ import agent_domain as domain
 import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The ordered wrapper selects only existing typed providers. Each child uses
 // the original strict v1..v5 parser and the whole configuration digest; no
@@ -19,7 +19,7 @@ func loadInitialContextSelections(settingsRoot: String, runtime!: ?ProductPlugin
 }
 func initialContextSelectionMaximumReads(selection: ProductInitialContextSelection): Int64 {
     if (selection.windowProtocol) { return 8 }
-    if (selection.preparationProtocol) { if (selection.componentSources.isSome()) { 3 } else { 2 } } else { 1 }
+    if (selection.preparationProtocol) { if (selection.hasComponentSources) { 3 } else { 2 } } else { 1 }
 }
 func parseInitialContextSelections(settingsRoot: String, text: String,
     runtime: ?ProductPluginRuntime): Result<Array<ProductInitialContextSelection>> {
@@ -35,16 +35,27 @@ func parseInitialContextSelections(settingsRoot: String, text: String,
             value.field("selections").getOrThrow().items.size < 1 || value.field("selections").getOrThrow().items.size > 8) {
             return initialContextError("context.initial_configuration_invalid") }
         let selections = ArrayList<ProductInitialContextSelection>(); let owners = HashSet<String>(); var reads: Int64 = 0
-        for (entry in value.field("selections").getOrThrow().items) {
-            let selection = match (parseInitialContextSelection(settingsRoot, stringifyUnifiedJson(entry), runtime,
-                configurationText: Some(text))) {
-                case Result.Err(error) => return Result.Err(error); case Result.Ok(item) => item }
-            let owner = selection.namespace + "/context/" + selection.provider
-            reads += initialContextSelectionMaximumReads(selection)
-            if (owners.contains(owner) || reads > 8) { return initialContextError("context.initial_configuration_invalid") }
-            owners.add(owner); selections.add(selection)
+        try {
+            for (entry in value.field("selections").getOrThrow().items) {
+                let selection = match (parseInitialContextSelection(settingsRoot, stringifyUnifiedJson(entry), runtime,
+                    configurationText: Some(text))) {
+                    case Result.Err(error) =>
+                        for (existing in selections) { existing.close() }
+                        return Result.Err(error)
+                    case Result.Ok(item) => item }
+                let owner = selection.namespace + "/context/" + selection.provider
+                reads += initialContextSelectionMaximumReads(selection)
+                if (owners.contains(owner) || reads > 8) {
+                    selection.close()
+                    for (existing in selections) { existing.close() }
+                    return initialContextError("context.initial_configuration_invalid") }
+                owners.add(owner); selections.add(selection)
+            }
+            Result.Ok(selections.toArray())
+        } catch (error: Exception) {
+            for (existing in selections) { existing.close() }
+            throw error
         }
-        Result.Ok(selections.toArray())
     } catch (_: Exception) { initialContextError("context.initial_configuration_invalid") }
 }
 

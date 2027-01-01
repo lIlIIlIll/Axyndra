@@ -14,8 +14,8 @@ import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class CompactionPolicyFixture {
     let root: String

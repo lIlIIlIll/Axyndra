@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Private relationship only; neither a decoded Native grant nor a fence
 // token. Every caller selecting Some(pending) must first check its complete
@@ -54,7 +54,6 @@ func requireLivePolicyChildPreparedTuple(tx:SqliteTransaction,root:OperationRoot
     withLivePolicyPlanEncoding(childPlan,allocate,guard,{encoded=>
         requireLivePolicyImmutableEffect(tx,child,run,root.itemId(),childPlan,encoded)
         livePolicyRequireOne(tx,"SELECT 1 FROM derived_operation_admissions a JOIN operations o ON o.id=a.operation_id "+
-            "JOIN operation_state_registers s ON s.operation_id=o.id AND s.state=o.state "+
             "WHERE o.id=? AND o.run_id=? AND o.tool_call_item_id=? AND o.state=? "+
             "AND a.parent_operation_id=? AND a.root_operation_id=? AND a.depth=1 "+
             "AND typeof(a.call_sequence)='integer' AND a.call_sequence=? "+

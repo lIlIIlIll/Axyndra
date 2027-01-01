@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The observation is data from the actual result slot. Revision is a CAS
 // condition only; it cannot authorize a write or manufacture a delegated Run.

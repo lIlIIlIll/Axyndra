@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The Native contribution owns Task parsing, role/prompt selection and the
 // original four-wide batch schedule. The Host only consumes frozen primitives.

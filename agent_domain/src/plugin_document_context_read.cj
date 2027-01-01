@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A separate, read-only initial/update ContextRead profile. It cannot borrow a
 // Tool parent, issue a document mutation or install continuation authority.

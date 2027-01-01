@@ -11,8 +11,8 @@ import std.env.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func readViewTestRoot(label: String): String {
     let root = pluginContractTemp("read-view-" + label)
@@ -73,7 +73,7 @@ class PluginReadViewTests {
         try {
             let record = workspacePluginInstall(product, root)
             let direct = workspacePluginCall(product, record, "view-direct", "read", objectValue([ValueField("path", textValue("public.txt:raw"))]),
-                ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+                ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
             @Expect(!direct.isError); @Expect(direct.output.field("content").getOrThrow().text, "approved public\n")
             let session = product.applicationSession(sessionId: Some(SessionId("view-committed")))
             product.fixtureProbe.getOrThrow().enqueueToolCallReply("view-committed", "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".grep",
@@ -145,7 +145,7 @@ class PluginReadViewTests {
             let result = pending.decide(original, ApprovalDecision.Approve)
             @Expect(result.isError()); @Expect(readViewChildren(database, "view-wrong-name"), 0)
             let fresh = workspacePluginCall(product, record, "view-fresh-grant", "read", objectValue([ValueField("path", textValue("public.txt"))]),
-                ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+                ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
             @Expect(!fresh.isError)
             let _ = product.setPluginEnabled(productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), false, PluginInstallScope.Workspace)
             @Expect(product.invokeLocalTool(SessionId("view-disabled"), "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".read",
@@ -184,7 +184,7 @@ class PluginReadViewTests {
             let record = readViewFixtureInstall(product, root)
             let output = workspacePluginCall(product, record, "view-probe", "read", objectValue([
                 ValueField("secret", textValue(root + "/workspace/.env")), ValueField("outside", textValue(root + "/outside.txt"))]),
-                ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+                ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
             @Expect(!output.isError); @Expect(output.output.field("visible").getOrThrow().text, "approved public\n")
             for (field in ["relative_secret", "absolute_secret", "outside", "proc_root_outside", "environment_secret", "symlink"]) {
                 @Expect(output.output.field(field).getOrThrow().unifiedKind, ValueKind.Null)
@@ -215,7 +215,7 @@ class PluginReadViewTests {
                 let thread = "view-denied-" + service
                 let output = workspacePluginCall(product, record, thread, "read", objectValue([
                     ValueField("service", textValue(service)), ValueField("secret", textValue(root + "/workspace/.env")),
-                    ValueField("outside", textValue(root + "/outside.txt"))]), ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+                    ValueField("outside", textValue(root + "/outside.txt"))]), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
                 @Expect(output.isError); @Expect(output.output.field("code").getOrThrow().text, "read_view.service_denied")
                 @Expect(readViewChildren(database, thread), 0)
             }
@@ -234,7 +234,7 @@ class PluginReadViewTests {
                 Capability(CapabilityKind.WorkspaceRead, resource: root + "/workspace/public.txt")])
             let read = product.vnext.executeCanonicalTool(SessionId("view-exact-read"), caps,
                 ToolCall("exact-read", "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".read", objectValue([ValueField("path", textValue("public.txt:raw"))])),
-                budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
             @Expect(!readViewTestFailure(read))
             for (name in ["edit", "write"]) {
                 let input = if (name == "edit") { objectValue([ValueField("input", textValue("[public.txt#0000]\nSWAP 1:\n+changed"))]) }
@@ -267,7 +267,7 @@ class PluginReadViewTests {
             wrong.field("plugins").getOrThrow().items[0].field("tool_read_grants").getOrThrow().items[0].put("kind", textValue("service"))
             File.writeTo(path, stringifyUnifiedJson(wrong).toArray())
             let result = workspacePluginCall(product, record, "view-invalid-kind", "read", objectValue([ValueField("path", textValue("public.txt"))]),
-                ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+                ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
             @Expect(result.isError); @Expect((result.output.field("code") ?? result.output.field("error").getOrThrow()).text, "plugin.http_configuration_invalid")
             @Expect(readViewChildren(database, "view-invalid-kind"), 0)
         } finally { database.close(); product.close(); remove(root, recursive: true) }

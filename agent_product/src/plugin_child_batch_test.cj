@@ -9,8 +9,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ChildWaveBarrier111 <: ToolExecutor {
     let calls=AtomicInt64(0)
@@ -35,8 +35,8 @@ func childBatchCall111(f:WorkflowChildFixture111,thread:String,count:Int64):Tool
     ToolCall(thread+"-call","plugin."+f.namespace+".task",objectValue([ValueField("context",textValue("shared bounded child-wave context")),
         ValueField("tasks",listValue(tasks.toArray()))]))
 }
-func childBatchBudget111():ExecutionBudget {
-    ExecutionBudget(maxToolCalls:64,maxConcurrentTools:1,maxChildren:8,maxConcurrentChildren:4,maxDepth:4)
+func childBatchBudget111():ResourceLedger {
+    ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(64),maxConcurrentTools:1,maxChildren:8,maxConcurrentChildren:4,maxDepth:4))
 }
 
 @Test

@@ -18,8 +18,8 @@
     "agent_history/src/readonly_history_test.cj",
     "agent_history/src/run_inspection_test.cj"
   ],
-  "libs/yjson_support": [
-    "libs/yjson_support/src/json_support_test.cj"
+  "libs/json_support": [
+    "libs/json_support/src/json_support_test.cj"
   ],
   "libs/jsonrpc4cj": [
     "libs/jsonrpc4cj/src/jsonrpc_test.cj"
@@ -194,7 +194,6 @@
     "agent_store/src/prepared_plan_copy204_test.cj",
     "agent_store/src/row_journal_prediction_test.cj",
     "agent_store/src/row_journal_stream_test.cj",
-    "agent_store/src/schema27_upgrade_entry_test.cj",
     "agent_store/src/sqlite_column_copy_test.cj",
     "agent_store/src/sqlite_exact_current_rows_test.cj",
     "agent_store/src/stored_frame_bulk_append_test.cj",

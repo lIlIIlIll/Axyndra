@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func processObservationSelection197(services: Array<String>, invocation!: String = "workspace.read"): AgentValue {
     objectValue([ValueField("version", integerValue(1)), ValueField("plugins", listValue([objectValue([

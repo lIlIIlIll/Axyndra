@@ -5,8 +5,8 @@ import std.collection.*
 import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Test-only neutral intern/range transport. Every selection, reduction and
 // summary decision invokes the actual production plugin handler; the expected

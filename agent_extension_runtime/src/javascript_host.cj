@@ -14,8 +14,8 @@ import agent_domain.{logicalJsonNodeCount, LogicalJsonFixedBufferReservation, co
   import std.io.*
   import std.sync.*
   import std.time.*
-  import yjson.*
-  import yjson_support.*
+  import oros.json.*
+  import json_support.*
 public let JAVASCRIPT_EXTENSION_PROTOCOL: String = "axyndra-js-host-v2"
 public let JAVASCRIPT_EXTENSION_MAX_FRAME_BYTES: Int64 = 262144
 public let NATIVE_PLUGIN_PREPARE_MAX_INPUT_BYTES: Int64 = 16384
@@ -693,7 +693,9 @@ public class JavaScriptExtensionHost {
                 }
                 // Own the existing worker slot and all expanded JSON/copy
                 // accounting before lexical scanning or parsing any input.
-                if (identity.kind == "provider" && contentPayload && observer.isNone() && serviceRequestLimit == 0) {
+                if ((identity.kind == "provider" || identity.kind == "context_provider" ||
+                    identity.kind == "resource_provider" || identity.kind == "view") &&
+                    contentPayload && observer.isNone() && serviceRequestLimit == 0) {
                     let pair = acquirePolicyFrames180(argumentsJson.size + 65536, max(1, request.maxFrameBytes))
                     outgoingPayload = Some(pair[0])
                     policyReply = Some(pair[1])
@@ -1311,11 +1313,17 @@ public class JavaScriptExtensionHost {
         } finally { cleanupLock.unlock() }
         try {
             if (!joinDispatchCleanup159(selected)) { return false }
-            let retired = clearDispatchData159(selected)
+            let (retired, retiredTimer) = clearDispatchData159(selected)
             match (retired) {
                 case None => false
                 case Some(value) =>
-                    try { value.retireDispatchData159() }
+                    try {
+                        match (retiredTimer) {
+                            case Some(timer) => timer.retireAfterWorkerCleanup159h()
+                            case None => ()
+                        }
+                        value.retireDispatchData159()
+                    }
                     catch (_: Exception) { return false }
                     stateLock.lock()
                     try { dispatchDataRetirementPending159 = false }
@@ -1330,26 +1338,39 @@ public class JavaScriptExtensionHost {
     private func joinDispatchCleanup159(value: Future<Unit>): Bool {
         try { value.get(); true } catch (_: Exception) { false }
     }
-    private func clearDispatchData159(completed: Future<Unit>): ?JavaScriptHostRetirableDispatchData159 {
+    private func clearDispatchData159(completed: Future<Unit>): (?JavaScriptHostRetirableDispatchData159, ?JavaScriptHookTimer159h) {
         stateLock.lock()
         try {
-            if (!closed || invocationActive || dispatchWriteFrames159 != 0) { return None }
+            if (!closed || invocationActive || dispatchWriteFrames159 != 0) {
+                return (None<JavaScriptHostRetirableDispatchData159>, None<JavaScriptHookTimer159h>)
+            }
             let selected = match (dispatchFence) {
-                case None => return None
+                case None => return (None<JavaScriptHostRetirableDispatchData159>, None<JavaScriptHookTimer159h>)
                 case Some(value) => match (value as JavaScriptHostRetirableDispatchData159) {
                     case Some(actual) => actual
-                    case None => return None
+                    case None => return (None<JavaScriptHostRetirableDispatchData159>, None<JavaScriptHookTimer159h>)
                 }
+            }
+            let timer = match (hookTimer159h) {
+                case Some(actual) =>
+                    if (!actual.canRetireIdle159h()) {
+                        return (None<JavaScriptHostRetirableDispatchData159>, None<JavaScriptHookTimer159h>)
+                    }
+                    Some(actual)
+                case None => None<JavaScriptHookTimer159h>
             }
             cleanupLock.lock()
             try {
                 if (cleanupFuture.isNone() || !refEq(cleanupFuture.getOrThrow(), completed) ||
-                    !cleanupDone.load() || cleanupFailed.load()) { return None }
+                    !cleanupDone.load() || cleanupFailed.load()) {
+                    return (None<JavaScriptHostRetirableDispatchData159>, None<JavaScriptHookTimer159h>)
+                }
                 cleanupFuture = None
                 dispatchFence = None
+                hookTimer159h = None<JavaScriptHookTimer159h>
                 dispatchDataRetirementPending159 = true
             } finally { cleanupLock.unlock() }
-            Some(selected)
+            (Some(selected), timer)
         } finally { stateLock.unlock() }
     }
 

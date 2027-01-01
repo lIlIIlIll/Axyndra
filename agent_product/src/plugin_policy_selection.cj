@@ -8,8 +8,8 @@ import agent_host_runtime.HostOwnedCanonicalProjectionSelection186
 import agent_host_runtime.{HostPolicyScalarResult193, hostQueryPluginPolicyScalars193}
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A pinned operator choice, not a capability grant or a second registry.
 class ProductPolicySelection {

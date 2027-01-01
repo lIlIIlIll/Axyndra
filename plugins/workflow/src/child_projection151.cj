@@ -3,8 +3,8 @@ package workflow_plugin
 import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The frozen Task recipe chooses business priority and the COMPLETE row shape.
 // The numbered members are DATA selectors into a Host-private allocation.

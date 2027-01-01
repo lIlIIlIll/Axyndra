@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func trimProjectionTest(raw:String,expected:String):JsonFieldStreamProjection{
     let owner=LogicalJsonOwnerBudget().acquire(65536)

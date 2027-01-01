@@ -3,8 +3,8 @@ package tool_runtime_contract
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This port isolates ToolPipeline policy/scope tests. It is deliberately not
 // durable evidence: the separate Store contract exercises 38 real SQL paths.

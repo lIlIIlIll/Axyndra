@@ -269,9 +269,20 @@ def case_origin_exit_then_model_cancel(scope: BrokerScope) -> None:
             send(dict(jsonrpc="2.0", id=3, method="session/prompt",
                       params={"sessionId": sid, "prompt": [{"type": "text",
                               "text": "start the persistent process"}]}))
-            permission = wait(lambda f: f.get("method") == "session/request_permission" or f.get("id") == 3)
-            require(permission.get("method") == "session/request_permission",
-                    f"N1 prompt ended without a process approval: {permission}")
+            seen_permissions: set = set()
+            while True:
+                permission = wait(lambda f: (
+                    f.get("method") == "session/request_permission"
+                    and f.get("id") not in seen_permissions
+                ) or (f.get("id") == 3 and "method" not in f))
+                require(permission.get("method") == "session/request_permission",
+                        f"N1 prompt ended without a process approval: {permission}")
+                seen_permissions.add(permission.get("id"))
+                if permission["params"]["toolCall"]["title"] == "host.context.read":
+                    send(dict(jsonrpc="2.0", id=permission["id"], result={"outcome": {
+                        "outcome": "selected", "optionId": "allow_once"}}))
+                    continue
+                break
             require(permission["params"]["toolCall"]["title"] == HUB_PROCESS,
                     f"N1 the model did not emit the Workflow process call: {permission}")
             # No execution before the decision.
@@ -303,8 +314,8 @@ def case_origin_exit_then_model_cancel(scope: BrokerScope) -> None:
 
             # Canonical frontend cancellation, only now.
             send(dict(jsonrpc="2.0", id=4, method="session/cancel", params={"sessionId": sid}))
-            wait(lambda f: f.get("id") == 4)
-            result = wait(lambda f: f.get("id") == 3)
+            wait(lambda f: f.get("id") == 4 and "method" not in f)
+            result = wait(lambda f: f.get("id") == 3 and "method" not in f)
             require(result.get("result", {}).get("stopReason") == "cancelled",
                     f"N1 the cancelled Run did not settle cancelled: {result}")
             # The frontend is still open: EOF or fixture teardown cannot
@@ -580,9 +591,13 @@ def main() -> int:
     candidate = arguments.candidate.resolve()
     require(candidate.is_file() and os.access(candidate, os.X_OK),
             f"agent_app candidate is not executable: {candidate}")
-    require(arguments.workflow_package is not None,
-            "actual Workflow package is required")
-    BrokerScope.workflow_package = arguments.workflow_package.resolve(strict=True)
+    bundled_workflow = candidate.parent.parent / "share/axyndra/plugins/workflow"
+    if (bundled_workflow / "axyndra.plugin.json").is_file():
+        BrokerScope.workflow_package = bundled_workflow.resolve(strict=True)
+    else:
+        require(arguments.workflow_package is not None,
+                "actual Workflow package is required")
+        BrokerScope.workflow_package = arguments.workflow_package.resolve(strict=True)
     BrokerScope.temp_parent = arguments.temp_parent.resolve()
 
     complete = False

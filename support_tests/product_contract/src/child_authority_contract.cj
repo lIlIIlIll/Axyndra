@@ -1,7 +1,7 @@
 package product_contract
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_domain.*
 import agent_core.*
 import agent_product.*
@@ -14,7 +14,7 @@ import std.sync.*
 import std.time.*
 import tool_runtime.*
 
-func runChildAuthorityContracts(root: String): Unit {
+func runChildAuthorityContracts(root: String, runSubprocesses!: Bool = true): Unit {
     let workspace = root + "/child-authority"
     Directory.create(workspace, recursive: true)
     let product = openLegacyWorkspaceProduct(config: ProductConfig(
@@ -22,9 +22,9 @@ func runChildAuthorityContracts(root: String): Unit {
         workspaceRoot: workspace, fixture: true, approvalMode: ApprovalMode.Yolo,
         asyncEnabled: false, unsafeDirectLaunchForTests: true
     )).value().getOrThrow()
-    installWorkflowContractPolicy(product)
+    installWorkflowContractPolicyScoped204(product)
     let session = SessionId("child-authority-parent")
-    let launched = product.invokeLocalTool(session, "task", childAuthorityTask("review-child", "reviewer", "review only"))
+    let launched = product.invokeLocalTool(session, "plugin.axyndra:workflow.task", childAuthorityTask("review-child", "reviewer", "review only"))
     expect(launched.isOk(), "reviewer delegation completes")
     expectChildReadOnly(product, "initial reviewer tools respect role ceiling")
     var previous = childAuthorityState(product, session, "review-child")
@@ -57,10 +57,14 @@ func runChildAuthorityContracts(root: String): Unit {
     let denied = restored.messageSubagent(session, "review-child", "no invented recovered budget")
     expect(denied.isError() && denied.error().getOrThrow().code == "child.redelegation_required",
         "restored terminal child requires a fresh delegation authority for TUI wakeup")
-    restored.invokeLocalTool(session, "plugin.axyndra:workflow.hub_messages", objectValue([
+    let restoredSend = restored.invokeLocalTool(session, "plugin.axyndra:workflow.hub_messages", objectValue([
         ValueField("op", textValue("send")), ValueField("to", textValue("review-child")),
         ValueField("message", textValue("explicit restored parent"))
-    ])).value().getOrThrow()
+    ]))
+    match (restoredSend) {
+        case Result.Ok(_) => ()
+        case Result.Err(error) => throw IllegalStateException("restored hub_messages send failed: " + error.code + ": " + error.message)
+    }
     expect(waitChildAuthority(restored, session, "review-child", previous.runId).status == "completed",
         "a recovered child can execute under an explicit new Hub parent")
     expectChildReadOnly(restored, "persisted child authority is still role bounded")
@@ -95,9 +99,12 @@ func runChildAuthorityContracts(root: String): Unit {
             "legacy missing ceiling remains unknown across normalization and cannot launch")
         legacy.close().value().getOrThrow()
     }
-    runChildFailureAndCancellationContract(root)
-    runChildApprovalOutputContract(root)
-    runChildApprovalCancellationContracts(root)
+    if (runSubprocesses) {
+        productRunContractProcess204("child-failure-cancel", root)
+        productRunContractProcess204("child-approval-output", root)
+        productRunContractProcess204("child-approval-cancel-ai", root)
+        productRunContractProcess204("child-approval-cancel-manual", root)
+    }
     println("child authority, recovery, budget, failure, cancellation and approval contracts passed")
 }
 
@@ -134,7 +141,7 @@ func expectChildReadOnly(product: ProductRuntime, message: String): Unit {
     for (tool in request.tools) {
         if (tool.name == "read") { hasRead = true }
         if (tool.name == "plugin.axyndra:workflow.hub_messages") { hasPeer = true }
-        expect(tool.name != "write" && tool.name != "bash" && tool.name != "task", message + ": " + tool.name)
+        expect(tool.name != "write" && tool.name != "bash" && tool.name != "task" && tool.name != "plugin.axyndra:workflow.task", message + ": " + tool.name)
     }
     expect(hasRead && hasPeer, message + ": read and peer tools remain usable")
 }
@@ -156,7 +163,7 @@ func runChildApprovalOutputContract(root: String): Unit {
         approvalRoutingModeOverride: Some(ApprovalRoutingMode.Ai),
         asyncEnabled: false, unsafeDirectLaunchForTests: true
     )).value().getOrThrow()
-    installWorkflowContractPolicy(product)
+    installWorkflowContractPolicyScoped204(product)
     File.writeTo(workspace + "/child-approved.txt", "before approval\n".toArray())
     let parent = childAuthorityParent(product.request("fixture task write"))
     expect(product.client.start(parent, { _ => () }).isOk(), "parent delegates approval-controlled child")
@@ -178,9 +185,9 @@ func runChildFailureAndCancellationContract(root: String): Unit {
         workspaceRoot: workspace, fixture: true, approvalMode: ApprovalMode.Yolo,
         asyncEnabled: false, unsafeDirectLaunchForTests: true
     )).value().getOrThrow()
-    installWorkflowContractPolicy(product)
+    installWorkflowContractPolicyScoped204(product)
     let session = SessionId("child-cancel-parent")
-    expect(product.invokeLocalTool(session, "task", childAuthorityTask("failed-child", "reviewer",
+    expect(product.invokeLocalTool(session, "plugin.axyndra:workflow.task", childAuthorityTask("failed-child", "reviewer",
         "[plan-review approved fixture] FIXTURE-APPROVED-PLAN-EXECUTION-FAILURE")).isError(),
         "provider failure terminates the child")
     var previous = childAuthorityState(product, session, "failed-child")
@@ -200,7 +207,7 @@ func runChildFailureAndCancellationContract(root: String): Unit {
         }
     })
     let beforeCancel = product.fixtureProbe.getOrThrow().lastRequest.getOrThrow().requestId
-    let launch = spawn { => product.invokeLocalTool(session, "task",
+    let launch = spawn { => product.invokeLocalTool(session, "plugin.axyndra:workflow.task",
         childAuthorityTask("cancel-child", "reviewer", "cancel before provider")) }
     waitChildGate(entered)
     let cancellation = spawn { => product.cancelSubagent(session, "cancel-child") }
@@ -241,8 +248,8 @@ func waitChildGate(gate: AtomicBool): Unit {
     throw IllegalStateException("child execution gate was not reached")
 }
 
-func runChildApprovalCancellationContracts(root: String): Unit {
-    for (automatic in [true, false]) {
+func runChildApprovalCancellationContract(root: String, automatic: Bool): Unit {
+    if (true) {
         let workspace = root + "/child-approval-cancel-" + automatic.toString()
         Directory.create(workspace + "/settings", recursive: true)
         File.writeTo(workspace + "/settings/config.yml",
@@ -253,7 +260,7 @@ func runChildApprovalCancellationContracts(root: String): Unit {
             approvalRoutingModeOverride: Some(if (automatic) { ApprovalRoutingMode.Ai } else { ApprovalRoutingMode.Manual }),
             asyncEnabled: false, unsafeDirectLaunchForTests: true
         )).value().getOrThrow()
-        installWorkflowContractPolicy(product)
+        installWorkflowContractPolicyScoped204(product)
         let entered = AtomicBool(false)
         let release = AtomicBool(false)
         let enabled = AtomicBool(true)

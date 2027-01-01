@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_core.modelMessagesFromCanonicalItems
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A synchronous, invocation-local data loan. The selected current Native
 // provider chooses business fields and recipes. The consumer must independently

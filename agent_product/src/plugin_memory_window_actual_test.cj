@@ -5,13 +5,13 @@ import agent_store.*
 import tool_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func memoryWindowActualCall(f:MemoryPolicyFixture,id:String,name:String,args:AgentValue):Result<ToolInvocationResult>{
     f.product.vnext.executeCanonicalTool(SessionId("memory-direct"),productCapabilities(),
         ToolCall(id,"plugin."+productRegistryCopyText83(f.record.getOrThrow().descriptor.copyText(PluginDescriptorText.Namespace))+"."+name,args),
-        budget:ExecutionBudget(maxToolCalls:10,maxConcurrentTools:1))
+        budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(10),maxConcurrentTools:1)))
 }
 // Consume exactly the already-returned canonical invocation; this helper
 // neither retries an effect nor changes the original rejection predicate.

@@ -1,8 +1,8 @@
 package sdk_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_core.*
 import agent_domain.*
@@ -512,16 +512,11 @@ func budgetFailureHasTypedExit(): Bool {
         policy: DefaultCapabilityPolicy(mode: ApprovalMode.Yolo)
     ).build().value().getOrThrow()
     let result = HeadlessRunner(sdk).run("keep reading")
-    // Reaching maxTurns enters the bounded no-tool drain. This fixture keeps
-    // returning a tool call during drain, so the fail-closed terminal error
-    // is drain_exhausted after one work request and one drain request.
+    // Reaching explicit maxWorkTurns suspends cleanly without any extra drain model request.
     expect(
-        result.status == HeadlessStatus.BudgetExceeded && result.exitCode == 75 &&
-            result.error.isSome() && result.error.getOrThrow().kind == AgentErrorKind.BudgetExceeded &&
-            result.error.getOrThrow().code == "budget.drain_exhausted" &&
-            result.error.getOrThrow().message.contains("tool work is not permitted") &&
-            provider.calls == 2 && tool.calls == 1,
-        "execution budget failures preserve their type and stable headless exit mapping"
+        result.status == HeadlessStatus.Suspended &&
+            provider.calls == 1 && tool.calls == 1,
+        "explicit budget exhaustion suspends cleanly without any extra drain request"
     )
 }
 
@@ -569,12 +564,12 @@ func contractBudget(
     maxToolCalls!: Int64 = 8
 ): ResourceBudget {
     ResourceBudget(
-        maxInputTokens: maxInputTokens,
-        maxOutputTokens: maxOutputTokens,
-        maxModelRequests: 8,
-        maxTurns: maxTurns,
-        maxToolCalls: maxToolCalls,
-        maxWallMillis: 10000,
+        maxWorkTurns: Some(maxTurns),
+        maxModelRequests: Some(8),
+        maxToolCalls: Some(maxToolCalls),
+        maxWallMillis: Some(10000),
+        maxRequestInputTokens: maxInputTokens,
+        maxRequestOutputTokens: maxOutputTokens,
         maxIdleMillis: 2000,
         maxConcurrentTools: 1
     )

@@ -6,8 +6,8 @@ import agent_store.*
 import std.convert.*
 import std.sync.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func pluginDocumentPayloadReadContracts(): Unit {
     for (committed in [false, true]) {
@@ -161,11 +161,11 @@ func documentPayloadFinalRead(database: SqliteDatabase, runtime: AgentThreadRunt
     httpContractRequire(childExecuting, label + " child executing")
     httpContractRequire(store.markExecutionHandoffWithSource(Some(owner), child, run, thread, 23), label + " child handoff")
     if (mode == "intent-changed-before-settle") { tamper() }
-    let receipt = VNextOperationReceipt("receipt-" + child.value, child, OperationOutcome.Completed, intent.result(), objectValue([]), 24)
+    let receipt = OperationReceipt("receipt-" + child.value, child, OperationOutcome.Completed, intent.result(), objectValue([]), 24)
     let settled = store.settlePluginDocumentOperation(run, parent, receipt, { => Result.Ok(()) })
     if (mode == "intent-changed-before-settle") {
         expect(settled.isError(), label + " no completed read from stale reference")
-        httpContractRequire(settleFixtureDerived(store, child, childPlan, run, parent, VNextOperationReceipt(receipt.receiptId, child,
+        httpContractRequire(settleFixtureDerived(store, child, childPlan, run, parent, OperationReceipt(receipt.receiptId, child,
             OperationOutcome.Unknown, objectValue([]), objectValue([]), 25)), label + " late uncertainty closes original debt without resurrecting bytes")
     } else {
         httpContractRequire(settled, label + " same transaction complete reference Receipt")
@@ -305,7 +305,7 @@ func documentPayloadFinalWrite(database: SqliteDatabase, runtime: AgentThreadRun
     let guardCalls=AtomicInt64(0)
     let guard={ => if(mode=="intent-cas-final-guard" && guardCalls.fetchAdd(1)>0) {
         Result<Unit>.Err(AgentError(AgentErrorKind.Cancelled,"fixture.actual_commit_guard_closed","live guard closed after CAS")) } else {Result<Unit>.Ok(())} }
-    let receipt=VNextOperationReceipt("receipt-"+child.value,child,OperationOutcome.Completed,intent.result(),objectValue([]),34)
+    let receipt=OperationReceipt("receipt-"+child.value,child,OperationOutcome.Completed,intent.result(),objectValue([]),34)
     let result=if(mode=="intent-cas-missing-reader"){store.settlePluginDocumentOperation(run,parent,receipt,guard)}
         else{store.settlePluginDocumentOperation(run,parent,receipt,guard,participant,reader)}
     let success=["intent-cas-completed","intent-cas-large","intent-cas-double","intent-cas-retained"].contains(mode)
@@ -328,7 +328,7 @@ func documentPayloadFinalWrite(database: SqliteDatabase, runtime: AgentThreadRun
             CanonicalToolCallId(parentCall.callId),plan,OperationAttemptStage.Executing,
             Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(parentCall.callId,intent.result()))),
             "receipt-"+parent.value,36,expectedRunId:Some(run),expectedEpoch:Some(epoch)),label+" actual completed parent")
-        expect(resolution.semanticCommit.isSome() && isStoreCommitted(resolution.semanticCommit.getOrThrow()),label+" parent round closes before next call")
+        expect(isStoreResolutionCommitted(resolution),label+" parent round closes before next call")
     }
     expect(pool.usage()[0]==0 && pool.usage()[1]==0,label+" Store releases raw and DOM charge only after consumption")
 }
@@ -423,7 +423,7 @@ func documentPayloadFinalResult(database: SqliteDatabase, owner: OperationRootSo
     httpContractRequire(store.markExecutingWithSource(Some(owner), child, run, childPlan, 32, false), label + " actual child execution")
     httpContractRequire(store.markExecutionHandoffWithSource(Some(owner), child, run, thread, 33), label + " actual child handoff")
     let reader = DocumentPayloadCommitFixture(raw, "intent-cas-completed")
-    let receipt = VNextOperationReceipt("receipt-" + child.value, child, OperationOutcome.Completed,
+    let receipt = OperationReceipt("receipt-" + child.value, child, OperationOutcome.Completed,
         intent.result(), objectValue([]), 34)
     httpContractRequire(store.settlePluginDocumentOperation(run, parent, receipt, guard, None, reader),
         label + " actual CAS and reserved Completed Receipt")
@@ -531,7 +531,7 @@ func documentPayloadManyParents(committed:Bool):Unit {
             let resolved=httpContractRequire(runtime.resolveOperation(ItemId("result-"+source.operationId.value),source.operationId,CanonicalToolCallId(call.callId),plan,
                 OperationAttemptStage.Executing,Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call.callId,observed))),
                 "receipt-"+source.operationId.value,13,expectedRunId:Some(run),expectedEpoch:Some(active.epoch)),label+" completed read")
-            expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()),label+" read committed")
+            expect(isStoreResolutionCommitted(resolved),label+" read committed")
             let fact=httpContractRequire(store.loadContextReadFact(source.operationId,run),label+" actual fact")
             documentPayloadFinalWrite(database,runtime,owner,fact,binding,parentCall,active.epoch,"intent-cas-completed",label)
         }

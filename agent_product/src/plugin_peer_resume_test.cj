@@ -8,8 +8,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func peerResumeSelection111(f:WorkflowChildFixture111,mapped!:Bool=true):Unit {
     @Expect(f.product.setPluginEnabled(f.namespace,false).isOk())

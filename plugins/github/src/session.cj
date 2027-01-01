@@ -4,8 +4,8 @@ import std.collection.*
 import std.io.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let BACKEND_SCHEMA = "axyndra.github-backend/v1"
 

@@ -8,8 +8,8 @@ import agent_tui.*
 import std.collection.*
 import std.sync.*
 import std.time.*
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 import process4cj.*
 import std.convert.*
 

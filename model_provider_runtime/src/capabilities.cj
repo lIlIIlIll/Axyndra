@@ -3,8 +3,8 @@ package model_provider_runtime
 import agent_domain.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func providerThinkingLevel(value: ThinkingLevel): String {
     match (value) { case ThinkingLevel.Off => "off"; case ThinkingLevel.Minimal => "minimal"

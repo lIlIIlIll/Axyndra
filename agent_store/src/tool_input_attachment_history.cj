@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Historical descriptive data only. This method creates no live Source,
 // admission, owner, grant or Root. Its caller already selected the actual Run.
@@ -15,7 +15,6 @@ public func completedToolInputAttachmentEvidence(tx: SqliteTransaction, operatio
             "receipt.id,receipt.detail,result.payload,result.provenance,a.payload,handoff.payload " +
             "FROM operations o JOIN runs r ON r.id=o.run_id " +
             "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=r.id AND e.normalized_plan=o.normalized_plan AND e.tool_call_item_id=o.tool_call_item_id " +
-            "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state " +
             "JOIN items call ON call.id=o.tool_call_item_id AND call.thread_id=r.thread_id AND call.turn_id=r.turn_id AND call.kind='tool_call' " +
             "JOIN operation_receipts receipt ON receipt.operation_id=o.id AND receipt.id=e.reserved_receipt_id " +
             "JOIN items result ON result.id=e.reserved_result_item_id AND result.thread_id=r.thread_id AND result.turn_id=r.turn_id AND result.kind='tool_result' " +

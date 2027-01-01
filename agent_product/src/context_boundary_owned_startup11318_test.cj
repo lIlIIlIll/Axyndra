@@ -18,8 +18,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real installed Product assembly, real Session -> Client -> RunService ->
 // Core/Pipeline/SQLite. The fixture only proposes a ToolCall and its actual
@@ -214,7 +214,7 @@ private class BoundaryActualCut11318 {
                 let actual = lifecycleTestRequire(product.pendingContextBoundary(SessionId("boundary-thread11318")))
                 if (actual.isSome()) {
                     @Expect(actual.getOrThrow().continuation.runId.value, run.value)
-                    @Expect(contextBoundaryText(actual.getOrThrow().data(), "point"), "turn_reserved")
+                    @Expect(contextBoundaryPointName(actual.getOrThrow().state.point), "turn_reserved")
                     @Expect(product.fixtureProbe.getOrThrow().observedCallCount11318(), 1)
                     @Expect(observer.executed, 0); @Expect(observer.ownedCalls, 0)
                     @Expect(database.scalarInt("SELECT COUNT(*) FROM model_attempts"), 1)
@@ -297,7 +297,7 @@ class ActualBoundaryOwnedStartup11318Tests {
                 @Expect(product.registerTool(boundaryDescriptor11318("boundary_prepare11318"), BoundaryPrepareTool11318()).isOk())
                 @Expect(product.registerTool(boundaryDescriptor11318("boundary_checkpoint11318"), observer).isOk())
                 let actual = lifecycleTestRequire(product.pendingContextBoundary(SessionId("boundary-thread11318"))).getOrThrow()
-                @Expect(contextBoundaryText(actual.data(), "point"), "turn_reserved")
+                @Expect(contextBoundaryPointName(actual.state.point), "turn_reserved")
                 @Expect(database.scalarInt("SELECT COUNT(*) FROM model_attempts"), 1)
                 let oldReceipt = database.query("SELECT r.id,r.detail,i.payload FROM operation_receipts r " +
                     "JOIN operation_effect_records e ON e.reserved_receipt_id=r.id " +

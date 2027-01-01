@@ -8,8 +8,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func outputWindowAwaitCount(channel: ProcessChannel, count: Int64): Int64 {
     let deadline = MonoTime.now() + Duration.second * 3

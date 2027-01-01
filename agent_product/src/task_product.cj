@@ -1,8 +1,8 @@
 package agent_product
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_host_runtime.*
 import agent_extension_runtime.reserveNativeControlMetadata
@@ -130,6 +130,40 @@ public class ProductSubagentTranscript {
     }
 }
 
+// Zero-DATA in-process authority for live TUI focused-subagent wakeups.
+// Never serialized or reconstructed on restart; retains no Catalog snapshot
+// or ToolInvocationContext lease after child completion.
+class ProductLiveWakeupAuthority {
+    let parentRunId: RunId
+    let parentSessionId: SessionId
+    let capabilities: CapabilitySet
+    let budget: ResourceLedger
+    let budgetModeFn: ?() -> BudgetMode
+    let modelSettings180: ToolContextDescriptor
+    let pluginRoleData: ?ProductPluginChildRequest111
+
+    init(context: ToolInvocationContext, pluginRoleData!: ?ProductPluginChildRequest111 = None<ProductPluginChildRequest111>) {
+        this.parentRunId = context.runId
+        this.parentSessionId = context.sessionId
+        this.capabilities = CapabilitySet(values: context.capabilities.values)
+        this.budget = context.budget
+        this.budgetModeFn = context.budgetModeFn
+        this.modelSettings180 = context.modelSettingsDescriptor180()
+        this.pluginRoleData = pluginRoleData
+    }
+
+    func toInvocationContext(): ToolInvocationContext {
+        ToolInvocationContext(
+            parentRunId,
+            parentSessionId,
+            capabilities,
+            toolContext: modelSettings180,
+            budget: budget,
+            budgetModeFn: budgetModeFn
+        )
+    }
+}
+
 class ProductSubagentState {
     let id: String
     let index: Int64
@@ -161,6 +195,7 @@ class ProductSubagentState {
     let capabilityCeilingKnown: Bool
     // A live delegation authority is not reconstructible from a task snapshot.
     var budgetAuthority: ?ToolInvocationContext
+    var liveWakeupAuthority: ?ProductLiveWakeupAuthority = None<ProductLiveWakeupAuthority>
     var budgetParentRunId: RunId
     var workflowPin: ?ProductWorkflowPin = None
     // Original, non-serializable completion custody. Snapshots keep only its
@@ -915,6 +950,14 @@ public class ProductTaskRuntime {
         true
     }
 
+    private func pluginWorkersSettledForResumeLocked111(state: ProductSubagentState): Bool {
+        if (state.pluginAdmission111.isSome()) {
+            pluginWorkersReturnedLocked111(state)
+        } else {
+            state.pluginWorkers111.isEmpty() && state.delegationOperationId != "" && state.pluginCompletionDone111
+        }
+    }
+
     private func pluginOriginalProducerReturned204(state: ProductSubagentState): Bool {
         if (closing && state.pluginWorkerAliasesClearedOnClose204) { return true }
         if (!state.pluginWorkers111.isEmpty()) { return pluginWorkersReturnedLocked111(state) }
@@ -1418,6 +1461,7 @@ public class ProductTaskRuntime {
         }
         let suffix = nowMillis().toString()
         let authority: ?ToolInvocationContext
+        let pluginRoleData: ?ProductPluginChildRequest111
         lock.lock()
         try {
             let state = match (findSubagentLocked(subagentId)) {
@@ -1427,7 +1471,17 @@ public class ProductTaskRuntime {
             if (state.parentSessionId.value != rootSessionId.value) {
                 return taskError<Unit>("subagent.not_found", "unknown subagent")
             }
-            authority = state.budgetAuthority
+            authority = match (state.budgetAuthority) {
+                case Some(value) => Some(value)
+                case None => match (state.liveWakeupAuthority) {
+                    case Some(live) => Some(live.toInvocationContext())
+                    case None => None<ToolInvocationContext>
+                }
+            }
+            pluginRoleData = match (state.liveWakeupAuthority) {
+                case Some(live) => live.pluginRoleData
+                case None => None<ProductPluginChildRequest111>
+            }
             if (state.status != "running" && state.status != "blocked" && authority.isNone()) {
                 return taskError<Unit>("child.redelegation_required",
                     "restored child has no live parent budget authority; delegate a new task")
@@ -1442,7 +1496,9 @@ public class ProductTaskRuntime {
             subagentId,
             text,
             "",
-            budgetAuthority: authority
+            budgetAuthority: authority,
+            allowPluginWakeup: true,
+            pluginRoleData: pluginRoleData
         )) {
             case Result.Ok(_) => Result.Ok(())
             case Result.Err(error) => Result.Err(error)
@@ -1581,6 +1637,11 @@ public class ProductTaskRuntime {
                 case Result.Ok(AgentRunOutcome.AwaitingApproval(snapshot, next)) =>
                     applyRunSnapshot(subagentId, snapshot)
                     let _ = markSubagentAwaitingApproval(subagentId, request, next)
+                    let _ = tasks.transition(TaskId(subagentId), TaskStatus.Blocked)
+                    Result.Ok(())
+                case Result.Ok(AgentRunOutcome.Suspended(snapshot, reason)) =>
+                    applyRunSnapshot(subagentId, snapshot)
+                    let _ = finishSubagent(subagentId, "suspended", error: suspensionReasonCode(reason))
                     let _ = tasks.transition(TaskId(subagentId), TaskStatus.Blocked)
                     Result.Ok(())
             }
@@ -1731,12 +1792,19 @@ public class ProductTaskRuntime {
         let declaration = reservation.binding.declaration
         // This Task source cannot request a model or delegate again. Positive
         // model-token minima are descriptor constraints, refunded at zero use.
-        let budget = ExecutionBudget(maxTurns: 1, maxModelRequests: 1, maxDrainModelRequests: 1,
-            maxToolCalls: declaration.maxToolCalls, maxConcurrentTools: 1, maxInputTokens: 1, maxOutputTokens: 1,
-            maxTotalInputTokens: 1, maxTotalOutputTokens: 1, maxCostMicros: if (context.budget.maxCostMicros > 0) { 1 } else { 0 },
+        let parentPolicy = context.budget.budget()
+        let budget = ResourceLedger(budget: ResourceBudget(
+            maxWorkTurns: Some(1), maxModelRequests: Some(1),
+            maxToolCalls: Some(declaration.maxToolCalls), maxConcurrentTools: 1,
+            maxRequestInputTokens: 1, maxRequestOutputTokens: 1,
+            maxInputTokens: Some(1), maxOutputTokens: Some(1),
+            maxTotalTokens: match (parentPolicy.maxTotalTokens) { case Some(_) => Some(2); case None => None },
+            maxCostMicros: match (parentPolicy.maxCostMicros) { case Some(_) => Some(1); case None => None },
             maxChildren: 0, maxDepth: 1, maxConcurrentChildren: 1,
-            deadlineMillis: declaration.deadlineMillis, processLimits: context.budget.processLimits)
-        match (reserveChildBudget(context, declaration.jobId, budget)) {
+            deadlineMillis: if (declaration.deadlineMillis > 0) { Some(declaration.deadlineMillis) } else { None },
+            processLimits: parentPolicy.processLimits
+        ))
+        match (reserveChildBudget(context, declaration.jobId, budget.budget())) {
             case Result.Err(error) => reservation.cancel(); reservation.detachUnclaimedParent(); return Result.Err(error); case Result.Ok(_) => () }
         let handle = ProductManagedJobHandle(reservation, budget, ProductIds().nextOperationId(), acknowledged)
         let key: ProductAsyncJobKey
@@ -1870,43 +1938,50 @@ public class ProductTaskRuntime {
         let snapshot: ProductAsyncJobSnapshot
         var notify = false
         let acknowledged = try { handle.acknowledged() } catch (_: Exception) { false }
-        lock.lock()
         try {
-            let job = findJobLocked(key).getOrThrow()
-            if (!outcome.settled || !acknowledged) {
-                job.status = "recovery_required"; job.error = "managed job has unsettled canonical execution or cleanup"
-                // Do not refund or lose the actual cancellation/cleanup owner.
-                job.executing = !acknowledged; childUsage[job.id] = outcome.usage
-                if (acknowledged) {
-                    // Unknown effect keeps the existing child budget reserved,
-                    // while actual cleanup no longer occupies an OS owner.
-                    managedJobs.remove(job.id)
-                    match (handle.admission) { case Some(value) => value.detachParentAfterCleanup(); case None => handle.reservation.detachUnclaimedParent() }
-                }
-            } else {
-                match (outcome.result) {
-                    case Result.Ok(ToolInvocationResult.Completed(value)) =>
-                        job.result = Some(taskPersistBoundJobResult(value.output)); job.status = if (value.isError) { "failed" } else { "completed" }
-                        job.error = if (value.isError) { "managed job returned an error" } else { "" }
-                    case Result.Err(error) =>
-                        job.status = if (error.kind == AgentErrorKind.Cancelled || handle.reservation.cancellationToken.isCancelled()) { "cancelled" } else { "failed" }
-                        job.error = error.code
-                    case _ => job.status = "failed"; job.error = "managed job did not execute its frozen plan"
-                }
-                job.executing = false
-                match (settleManagedBudgetLocked(job.id, outcome.usage)) {
-                    case Result.Err(error) => job.status = "recovery_required"; job.error = error.code
-                    case Result.Ok(_) =>
+            lock.lock()
+            try {
+                let job = findJobLocked(key).getOrThrow()
+                if (!outcome.settled || !acknowledged) {
+                    job.status = "recovery_required"; job.error = "managed job has unsettled canonical execution or cleanup"
+                    // Do not refund or lose the actual cancellation/cleanup owner.
+                    job.executing = !acknowledged; childUsage[job.id] = outcome.usage
+                    if (acknowledged) {
+                        // Unknown effect keeps the existing child budget reserved,
+                        // while actual cleanup no longer occupies an OS owner.
                         managedJobs.remove(job.id)
                         match (handle.admission) { case Some(value) => value.detachParentAfterCleanup(); case None => handle.reservation.detachUnclaimedParent() }
+                    }
+                } else {
+                    match (outcome.result) {
+                        case Result.Ok(ToolInvocationResult.Completed(value)) =>
+                            job.result = Some(taskPersistBoundJobResult(value.output)); job.status = if (value.isError) { "failed" } else { "completed" }
+                            job.error = if (value.isError) { "managed job returned an error" } else { "" }
+                        case Result.Err(error) =>
+                            job.status = if (error.kind == AgentErrorKind.Cancelled || handle.reservation.cancellationToken.isCancelled()) { "cancelled" } else { "failed" }
+                            job.error = error.code
+                        case _ => job.status = "failed"; job.error = "managed job did not execute its frozen plan"
+                    }
+                    job.executing = false
+                    match (settleManagedBudgetLocked(job.id, outcome.usage)) {
+                        case Result.Err(error) => job.status = "recovery_required"; job.error = error.code
+                        case Result.Ok(_) =>
+                            managedJobs.remove(job.id)
+                            match (handle.admission) { case Some(value) => value.detachParentAfterCleanup(); case None => handle.reservation.detachUnclaimedParent() }
+                    }
                 }
+                job.updatedAt = nowMillis(); prepareJobSettlementLocked(job)
+                match (persistRootLocked(job.rootSessionId)) {
+                    case Result.Err(error) => markJobPersistenceRecoveryLocked(job, error)
+                    case Result.Ok(_) => notify = job.status != "recovery_required" }
+                snapshot = job.snapshot()
+            } finally { lock.unlock() }
+        } finally {
+            match (outcome.result) {
+                case Result.Ok(ToolInvocationResult.Completed(value)) => value.releasePayload()
+                case _ => ()
             }
-            job.updatedAt = nowMillis(); prepareJobSettlementLocked(job)
-            match (persistRootLocked(job.rootSessionId)) {
-                case Result.Err(error) => markJobPersistenceRecoveryLocked(job, error)
-                case Result.Ok(_) => notify = job.status != "recovery_required" }
-            snapshot = job.snapshot()
-        } finally { lock.unlock() }
+        }
         deliverBackgroundSnapshot(key, snapshot, notify)
     }
 
@@ -1915,7 +1990,9 @@ public class ProductTaskRuntime {
         to: String,
         message: String,
         replyTo: String,
-        budgetAuthority!: ?ToolInvocationContext = None
+        budgetAuthority!: ?ToolInvocationContext = None,
+        allowPluginWakeup!: Bool = false,
+        pluginRoleData!: ?ProductPluginChildRequest111 = None<ProductPluginChildRequest111>
     ): Result<Unit> {
         let deliveries = ArrayList<ProductHubMessageState>()
         lock.lock()
@@ -1988,7 +2065,9 @@ public class ProductTaskRuntime {
             if (delivery.reviveTarget) {
                 match (startOwnedWorker({ =>
                     reviveSubagent(delivery.snapshot.to, delivery.snapshot,
-                        match (budgetAuthority) { case Some(value) => value; case None => context })
+                        match (budgetAuthority) { case Some(value) => value; case None => context },
+                        allowPluginWakeup: allowPluginWakeup,
+                        pluginRoleData: pluginRoleData)
                 })) {
                     case Result.Ok(_) => ()
                     case Result.Err(error) => return Result.Err(error)
@@ -2061,16 +2140,23 @@ public class ProductTaskRuntime {
     ): Array<ProductAsyncJobSnapshot> {
         let keys = selectJobKeys(sessionId, ids)
         let started = nowMillis()
-        while (true) {
-            let selection = jobSelectionByKeys(keys)
-            if (selection.snapshots.isEmpty() || selection.settledAndDelivered ||
-                (timeoutMillis > 0 && nowMillis() - started >=
-                timeoutMillis)) {
-                return selection.snapshots
+        try {
+            while (true) {
+                retryManagedCleanup()
+                collectCompletedPluginChildContexts180()
+                let selection = jobSelectionByKeys(keys)
+                if (selection.snapshots.isEmpty() || selection.settledAndDelivered ||
+                    (timeoutMillis > 0 && nowMillis() - started >=
+                    timeoutMillis)) {
+                    return selection.snapshots
+                }
+                sleep(Duration.millisecond * 10)
             }
-            sleep(Duration.millisecond * 10)
+            []
+        } finally {
+            retryManagedCleanup()
+            collectCompletedPluginChildContexts180()
         }
-        []
     }
 
     public func cancelJobs(
@@ -2426,7 +2512,7 @@ public class ProductTaskRuntime {
                 return Result.Err(error)
             case Result.Ok(_) => ()
         }
-        if (context.budget.maxChildren <= 0) {
+        if (context.budget.budget().maxChildren <= 0) {
             return Result.Err(AgentError(AgentErrorKind.BudgetExceeded, "child.max_children_exceeded",
                 "parent budget does not allow child runs"))
         }
@@ -2434,7 +2520,7 @@ public class ProductTaskRuntime {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(item) => item }
         frame.stateId = state.id
         lock.lock(); try { state.pluginRequestFrame204 = Some(frame) } finally { lock.unlock() }
-        match (reserveChildBudget(context, state.id, executionBudgetFrom(child.budget))) {
+        match (reserveChildBudget(context, state.id, child.budget)) {
             case Result.Err(error) =>
                 let _ = finishSubagent(state.id, "failed", error: error.message); releaseChildExecution(state.id)
                 return Result.Err(error)
@@ -2445,15 +2531,20 @@ public class ProductTaskRuntime {
                 return Result.Err(error)
             case Result.Ok(_) => () }
         let _ = tasks.transition(TaskId(state.id), TaskStatus.Running, runId: Some(child.runId))
-        if (background) { match (createPluginChildJob111(context, state)) {
-            case Result.Err(error) =>
-                let _ = finishSubagent(state.id, "failed", error: error.message); releaseChildExecution(state.id)
-                return Result.Err(error)
-            case Result.Ok(_) => () } }
+        if (background) {
+            let startedSnapshot = match (createPluginChildJob111(context, state)) {
+                case Result.Err(error) =>
+                    let _ = finishSubagent(state.id, "failed", error: error.message); releaseChildExecution(state.id)
+                    return Result.Err(error)
+                case Result.Ok(snapshot) => snapshot
+            }
+            emitJobEvent("started", startedSnapshot)
+        }
         let worker = match (startPluginWorker111<ToolResult>(state,
             { => { => runPluginChild111(runtime, state.id, child, admission) } }, requestFrame204: Some(frame))) {
             case Result.Err(error) =>
                 let _ = finishSubagent(state.id, "failed", error: error.message); releaseChildExecution(state.id)
+                if (background) { publishPluginChildJob111(state.id) }
                 return Result.Err(error)
             case Result.Ok(value) => value }
         // A supervised launch waits for the original physical worker collector;
@@ -2918,6 +3009,11 @@ public class ProductTaskRuntime {
         let runtime=match(attachedProduct()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         let id=httpIntentText(request,"recipient")
         let priorRun:RunId
+        let priorStatus:String
+        let priorSessionId:SessionId
+        let delegationOpId:String
+        let parentRunId:RunId
+        let hasLiveAdmission:Bool
         lock.lock()
         try {
             let observed=match(pluginPeerMemberSnapshotLocked111(context,id,{bytes,nodes,build=>read.retainObservation(bytes,nodes,build)})) {
@@ -2932,17 +3028,47 @@ public class ProductTaskRuntime {
                 return taskError("peer.member_scope_invalid","member is foreign or the actual caller") }
             if(!["completed","failed","cancelled"].contains(state.status) || state.executionInProgress ||
                 state.launchInProgress || state.finishing || childBudgetLeases.get(id).isSome() ||
-                !state.pluginCompletionDone111 || state.pluginAdmission111.isNone() || !pluginWorkersReturnedLocked111(state)) {
+                !state.pluginCompletionDone111 ||
+                (state.pluginAdmission111.isNone() && state.delegationOperationId == "") ||
+                !pluginWorkersSettledForResumeLocked111(state)) {
                 return taskError("peer.member_unsettled","member has no completed physical and budget custody") }
             // This snapshot copies no history or request graph. All metadata
             // containers are prepaid before producing even the read frame.
             let _=read.retainObservation(4096,64,{=>nullValue()})
             priorRun=state.runId
+            priorStatus=state.status
+            priorSessionId=state.sessionId
+            delegationOpId=state.delegationOperationId
+            parentRunId=state.parentRunId
+            hasLiveAdmission=state.pluginAdmission111.isSome()
         } finally {lock.unlock()}
-        let actual=match(runtime.client.find(priorRun)) {
-            case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value }
-        if(!isTerminalRunState(actual.status) || actual.status==RunState.RecoveryRequired) {
-            return taskError("peer.member_run_unsettled","actual child Run has not reached a settled terminal state") }
+        let actualSessionId: SessionId = match (runtime.client.find(priorRun)) {
+            case Result.Ok(actual) =>
+                if (!isTerminalRunState(actual.status) || actual.status == RunState.RecoveryRequired) {
+                    return taskError("peer.member_run_unsettled", "actual child Run has not reached a settled terminal state")
+                }
+                actual.sessionId
+            case Result.Err(error) =>
+                if (error.code == "persistence.not_found" && (priorStatus == "failed" || priorStatus == "cancelled")) {
+                    priorSessionId
+                } else {
+                    return Result.Err(error)
+                }
+        }
+        let persistedDefinition: ?AgentValue = if (hasLiveAdmission) {
+            None<AgentValue>
+        } else {
+            let plan = match (runtime.vnext.operations.loadPlan(OperationId(delegationOpId), parentRunId)) {
+                case Result.Ok(value) => value
+                case Result.Err(_) => return taskError("peer.member_unsettled",
+                    "restored member has no persisted delegation operation plan")
+            }
+            match (extractPersistedChildDefinition111(plan.canonicalArguments, id)) {
+                case Some(value) => Some(value)
+                case None => return taskError("peer.member_unsettled",
+                    "restored member has no matching frozen child definition")
+            }
+        }
         match(read.check()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         lock.lock()
         try {
@@ -2954,29 +3080,27 @@ public class ProductTaskRuntime {
             let state=match(findSubagentLocked(id)){case Some(value)=>value
                 case None=>return taskError("peer.member_missing","member disappeared before its observation")}
             if(closing || state.parentSessionId.value!=caller.rootSessionId.value || id==caller.id ||
-                state.runId.value!=priorRun.value || state.sessionId.value!=actual.sessionId.value ||
+                state.runId.value!=priorRun.value || state.sessionId.value!=actualSessionId.value ||
                 !["completed","failed","cancelled"].contains(state.status) || state.executionInProgress ||
                 state.launchInProgress || state.finishing || childBudgetLeases.get(id).isSome() ||
-                !state.pluginCompletionDone111 || state.pluginAdmission111.isNone() || !state.capabilityCeilingKnown ||
-                !pluginWorkersReturnedLocked111(state)) {
+                !state.pluginCompletionDone111 ||
+                (state.pluginAdmission111.isNone() && persistedDefinition.isNone()) ||
+                !state.capabilityCeilingKnown ||
+                !pluginWorkersSettledForResumeLocked111(state)) {
                 return taskError("peer.member_changed","member changed while its actual terminal Run was checked") }
             if(messageCounter==Int64.Max){return taskError("peer.counter_exhausted","message counter cannot advance")}
-            // The prior owner is consulted for descriptive frozen data only.
-            // It is never used as the authority for the next Run. A persisted
-            // historical-definition reader will be a separate verified path;
-            // absent live data currently refuses this incomplete WIP route.
-            state.pluginAdmission111.getOrThrow().withFrozenDefinition204({ definition =>
+            let buildObservation = { definition: AgentValue =>
             var bytes=logicalJsonWriteReservationBytes(definition,8388608)+16384
             var nodes=logicalJsonValueNodeCount(definition)+256
             for(text in [caller.id,caller.sessionId.value,caller.rootSessionId.value,state.id,state.sessionId.value,
                 state.runId.value,state.status,state.agentSource,httpIntentText(request.field("input_payload").getOrThrow(),"sha256")]) {
                 if(text.size>Int64.Max/12 || bytes>Int64.Max-text.size*6) {
-                    return taskError("peer.observation_size_invalid","member observation invoice overflow") }
+                    return taskError<AgentValue>("peer.observation_size_invalid","member observation invoice overflow") }
                 bytes+=text.size*6
             }
             for(capability in state.capabilities.values) {
                 if(capability.resource.size>Int64.Max/12 || bytes>Int64.Max-(capability.resource.size*6+512) || nodes>Int64.Max-8) {
-                    return taskError("peer.observation_size_invalid","member ceiling invoice overflow") }
+                    return taskError<AgentValue>("peer.observation_size_invalid","member ceiling invoice overflow") }
                 bytes+=capability.resource.size*6+512;nodes+=8
             }
             let stamp=nowMillis()
@@ -2996,8 +3120,46 @@ public class ProductTaskRuntime {
                         ValueField("counter",integerValue(messageCounter)),ValueField("message",message),ValueField("target",target)]))])
             })
             Result<AgentValue>.Ok(output)
-            })
+            }
+            match (state.pluginAdmission111) {
+                case Some(live) => live.withFrozenDefinition204(buildObservation)
+                case None => buildObservation(persistedDefinition.getOrThrow())
+            }
         } finally {lock.unlock()}
+    }
+
+    private func extractPersistedChildDefinition111(canonicalArguments: AgentValue, childId: String): ?AgentValue {
+        let hostPlan = match (canonicalArguments.field("host_plan")) {
+            case Some(value) => value
+            case None => return None<AgentValue>
+        }
+        let intents = match (hostPlan.field("intents")) {
+            case Some(value) => if (value.unifiedKind == ValueKind.List) { value.items } else { return None<AgentValue> }
+            case None => return None<AgentValue>
+        }
+        var fallback: ?AgentValue = None<AgentValue>
+        var childStartCount: Int64 = 0
+        for (intent in intents) {
+            let service = match (intent.field("service")) {
+                case Some(value) => if (value.unifiedKind == ValueKind.Text) { value.text } else { "" }
+                case None => ""
+            }
+            if (service != "child.start") { continue }
+            let input = match (intent.field("input")) {
+                case Some(value) => value
+                case None => continue
+            }
+            if (input.field("request").isNone() || input.field("completion").isNone()) { continue }
+            childStartCount += 1
+            fallback = Some(input)
+            let label = match (input.field("request").getOrThrow().field("label")) {
+                case Some(value) => if (value.unifiedKind == ValueKind.Text) { value.text } else { "" }
+                case None => ""
+            }
+            if (label == childId) { return Some(input) }
+        }
+        if (childStartCount == 1) { return fallback }
+        None<AgentValue>
     }
 
     func pluginParentResultPersisted111(context:ToolInvocationContext,result:ToolResult):Result<Unit> {
@@ -3322,15 +3484,28 @@ public class ProductTaskRuntime {
             if(canonicalAgentValue(actual)!=canonicalAgentValue(snapshot)) {
                 return taskError("peer.member_changed","member changed before preparing its new incarnation") }
             old=findSubagentLocked(id).getOrThrow()
-            if(!pluginWorkersReturnedLocked111(old) || old.pluginOriginalAdmission111.isNone() || !old.capabilityCeilingKnown ||
+            if(!pluginWorkersSettledForResumeLocked111(old) || (old.pluginOriginalAdmission111.isNone() && (old.delegationOperationId == "" || !old.pluginCompletionDone111)) || !old.capabilityCeilingKnown ||
                 canonicalAgentValue(taskPersistCapabilitiesValue(old.capabilities))!=canonicalAgentValue(target.field("capability_ceiling").getOrThrow())) {
                 return taskError("peer.member_unsettled","old member has no exact settled physical owner and original ceiling") }
         }finally{lock.unlock()}
-        let previous=match(runtime.client.find(old.runId)) {
-            case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value }
-        if(!isTerminalRunState(previous.status) || previous.status==RunState.RecoveryRequired ||
-            previous.sessionId.value!=old.sessionId.value) {
-            return taskError("peer.member_run_unsettled","previous actual child Run is not terminal") }
+        let previousOpt: ?RunSnapshot = match (runtime.client.find(old.runId)) {
+            case Result.Ok(value) => Some(value)
+            case Result.Err(error) =>
+                if (error.code == "persistence.not_found" &&
+                    (old.status == "failed" || old.status == "cancelled")) {
+                    None<RunSnapshot>
+                } else {
+                    return Result.Err(error)
+                }
+        }
+        match (previousOpt) {
+            case Some(previous) =>
+                if (!isTerminalRunState(previous.status) || previous.status == RunState.RecoveryRequired ||
+                    previous.sessionId.value != old.sessionId.value) {
+                    return taskError("peer.member_run_unsettled", "previous actual child Run is not terminal")
+                }
+            case None => ()
+        }
         frame.session = Some(old.sessionId)
         frame.parentRunId = old.parentRunId
         frame.parentOperationId = OperationId(old.delegationOperationId)
@@ -3349,11 +3524,11 @@ public class ProductTaskRuntime {
             case Result.Ok(_) => ()
         }
         match(admission.check()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
-        let state=match(claimPluginPeerIncarnation111(context,input,old,child,admission,frame)) {
+        let state=match(claimPluginPeerIncarnation111(context,input,old,child,data,admission,frame)) {
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value }
         frame.stateId = state.id
         lock.lock(); try { state.pluginRequestFrame204 = Some(frame) } finally { lock.unlock() }
-        match(reserveChildBudget(context,id,executionBudgetFrom(child.budget))) {
+        match(reserveChildBudget(context,id,child.budget)) {
             case Result.Err(error)=>
                 let _=finishSubagent(id,"failed",error:error.message);releaseChildExecution(id);return Result.Err(error)
             case Result.Ok(_)=>() }
@@ -3395,7 +3570,7 @@ public class ProductTaskRuntime {
     }
 
     private func claimPluginPeerIncarnation111(context:ToolInvocationContext,input:AgentValue,old:ProductSubagentState,
-        request:AgentRunRequest,admission:HostPluginChildAdmission111,frame:ProductChildRequestFrame204):Result<ProductSubagentState> {
+        request:AgentRunRequest,pluginRoleData:ProductPluginChildRequest111,admission:HostPluginChildAdmission111,frame:ProductChildRequestFrame204):Result<ProductSubagentState> {
         let resume=input.field("resume").getOrThrow();let proposal=resume.field("proposal").getOrThrow()
         let observed=resume.field("read_fact").getOrThrow().field("observation").getOrThrow()
         let identity=proposal.field("message").getOrThrow()
@@ -3422,7 +3597,7 @@ public class ProductTaskRuntime {
                 if(closing || !refEq(findSubagentLocked(old.id).getOrThrow(),old) ||
                     canonicalAgentValue(current)!=canonicalAgentValue(resume.field("read_request").getOrThrow().field("member_snapshot").getOrThrow()) ||
                     old.executionInProgress || old.launchInProgress || old.finishing || childBudgetLeases.get(old.id).isSome() ||
-                    !old.pluginCompletionDone111 || !pluginWorkersReturnedLocked111(old) || old.pluginOriginalAdmission111.isNone() ||
+                    !old.pluginCompletionDone111 || !pluginWorkersSettledForResumeLocked111(old) || (old.pluginOriginalAdmission111.isNone() && old.delegationOperationId == "") ||
                     messageCounter!=taskPersistInteger(observed,"counter")) {
                     return taskError("peer.member_changed","same member, message counter or completed custody changed before claim") }
                 match(context.cancellation.check()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
@@ -3438,6 +3613,7 @@ public class ProductTaskRuntime {
                 frame.stateId=state.id;state.pluginRequestFrame204=Some(frame)
                 state.budgetParentRunId=context.runId;state.pluginAdmission111=Some(admission)
                 state.pluginOriginalAdmission111=old.pluginOriginalAdmission111;state.pluginCurrentBudgetAuthority111=Some(context)
+                state.liveWakeupAuthority = Some(ProductLiveWakeupAuthority(context, pluginRoleData: Some(pluginRoleData)))
                 state.pendingRequest=Some(request);state.executionInProgress=true
                 let message=ProductHubMessageSnapshot(httpIntentText(identity,"id"),httpIntentText(observed,"sender"),old.id,
                     httpIntentText(identity,"body"),httpIntentText(identity,"reply_to"),taskPersistInteger(identity,"created_at"))
@@ -3469,9 +3645,10 @@ public class ProductTaskRuntime {
         }
     }
 
-    func waitPluginChild111(context: ToolInvocationContext, receipt: VNextOperationReceipt,
+    func waitPluginChild111(context: ToolInvocationContext, receipt: OperationReceipt,
         admission: HostPluginChildAdmission111): Result<ToolResult> {
         let id=httpIntentText(receipt.detail,"child_id")
+        try {
         while (true) {
             // Recheck the actual waiting operation/source and selected package
             // on each wait interval. No Registry lock spans child execution.
@@ -3494,6 +3671,7 @@ public class ProductTaskRuntime {
             sleep(Duration.millisecond*5)
         }
         taskError("child.wait_unavailable","child wait has no acknowledged result")
+        } finally { collectCompletedPluginChildContexts180() }
     }
 
     // The actual Task caller consumes the real owned Core outcome. No raw
@@ -3648,6 +3826,10 @@ public class ProductTaskRuntime {
                     applyRunSnapshot(id, snapshot)
                     let _ = tasks.transition(TaskId(id), TaskStatus.Blocked)
                     let _ = markSubagentAwaitingApproval(id, child, approval)
+                case AgentRunOutcome.Suspended(snapshot, reason) =>
+                    applyRunSnapshot(id, snapshot)
+                    let _ = finishSubagent(id, "suspended", error: suspensionReasonCode(reason))
+                    let _ = tasks.transition(TaskId(id), TaskStatus.Blocked)
                 case AgentRunOutcome.Completed(snapshot) =>
                     applyRunSnapshot(id, snapshot)
                     let ended = finishSubagent(id, runStateName(snapshot.status))
@@ -3726,7 +3908,7 @@ public class ProductTaskRuntime {
         } finally { lock.unlock() }
     }
 
-    private func createPluginChildJob111(context: ToolInvocationContext, state: ProductSubagentState): Result<Unit> {
+    private func createPluginChildJob111(context: ToolInvocationContext, state: ProductSubagentState): Result<ProductAsyncJobSnapshot> {
         lock.lock()
         try {
             if (closing || !refEq(findSubagentLocked(state.id).getOrThrow(), state) || state.pluginJobKey111.isSome()) {
@@ -3741,7 +3923,7 @@ public class ProductTaskRuntime {
                 case Result.Err(error) =>
                     jobs.clear(); jobs.add(all: previousJobs); jobCounter = previousCounter; state.pluginJobKey111 = None
                     return Result.Err(error)
-                case Result.Ok(_) => Result.Ok(()) }
+                case Result.Ok(_) => Result.Ok(job.snapshot()) }
         } finally { lock.unlock() }
     }
 
@@ -3784,6 +3966,16 @@ public class ProductTaskRuntime {
                 state.launchInProgress || (state.executionInProgress && !pluginWorkersReturnedLocked111(state))
             } finally { lock.unlock() } }()
             if (!active) { break }
+            sleep(Duration.millisecond * 10)
+        }
+        // Wait boundedly for the cancelled Run's launch frame to return before
+        // settling subagent/job state so finishSubagent does not bail out on
+        // launchInProgress == true and report a stale "running" snapshot.
+        for (_ in 0..300) {
+            let launching = { => lock.lock(); try {
+                findSubagentLocked(id).getOrThrow().launchInProgress
+            } finally { lock.unlock() } }()
+            if (!launching) { break }
             sleep(Duration.millisecond * 10)
         }
         let ended = finishSubagent(id, "cancelled")
@@ -3874,6 +4066,7 @@ public class ProductTaskRuntime {
                     }
                 } finally { lock.unlock() }
                 match (custody) { case Some(value) => value.returnApplicationFrame204(); case None => () }
+                match (attachedProduct()) { case Result.Ok(rt) => rt.collectReturnedApplicationRequestData204(); case Result.Err(_) => () }
             } finally { lock.lock(); try { state.finishing = false } finally { lock.unlock() } }
         }
     }
@@ -3937,6 +4130,7 @@ public class ProductTaskRuntime {
             state.pluginAdmission111 = Some(admission)
             state.pluginOriginalAdmission111 = Some(admission)
             state.pluginCurrentBudgetAuthority111 = Some(context)
+            state.liveWakeupAuthority = Some(ProductLiveWakeupAuthority(context, pluginRoleData: Some(data)))
             state.executionInProgress = true; state.pendingRequest = Some(request)
             records.add(state); yields.add(ProductYieldState(request.runId)); pruneSubagentsLocked()
             match (persistRootLocked(context.sessionId)) {
@@ -3971,8 +4165,8 @@ public class ProductTaskRuntime {
             match (state.pluginCurrentBudgetAuthority111) {
                 case None => return taskError("child.authority_missing", "child lost its actual parent budget authority")
                 case Some(parent) =>
-                    if (parent.currentBudgetMode() == BudgetMode.Draining || parent.currentBudgetMode() == BudgetMode.Exhausted) {
-                        return taskError("child.spawn_denied_budget_draining", "parent stopped child admission") }
+                    if (parent.currentBudgetMode() == BudgetMode.Exhausted) {
+                        return taskError("child.spawn_denied_budget_exhausted", "parent stopped child admission") }
                     parent.cancellation.check() }
         } finally { lock.unlock() }
     }
@@ -4216,7 +4410,9 @@ public class ProductTaskRuntime {
     private func reviveSubagent(
         id: String,
         message: ProductHubMessageSnapshot,
-        authority: ToolInvocationContext
+        authority: ToolInvocationContext,
+        allowPluginWakeup!: Bool = false,
+        pluginRoleData!: ?ProductPluginChildRequest111 = None<ProductPluginChildRequest111>
     ): Unit {
         let runtime = match (attachedProduct()) {
             case Result.Ok(value) => value
@@ -4239,34 +4435,77 @@ public class ProductTaskRuntime {
             }
             if (current.status == "recovery_required") { return }
         } finally { lock.unlock() }
-        // Reviving a completed plugin child requires a new frozen canonical
-        // primitive. The old generic mailbox cannot mint that live owner.
-        if (state.agentSource.startsWith("plugin:")) { return }
-        let role = match (queryProductWorkflowRole(runtime, state.agent, authority.sessionId,
-            authority.cancellation, authority.runId.value + ":revive:" + id)) {
-            // No new Run was claimed. Keep the durable message and original
-            // child's historical outcome; a policy failure cannot rewrite it.
-            case Result.Err(_) => return
-            case Result.Ok(value) => value }
-        let childCapabilities = effectiveChildCapabilities(
-            capabilitiesForSubagent(id), role.ceiling, authority.capabilities
-        )
-        let base = match (runtime.prepareRequest(
-            hubMessagePrompt(message),
-            sessionId: Some(state.sessionId),
-            modelOverride: runtime.model, inheritedModelSettings180: Some(authority.modelSettingsDescriptor180())
-        )) { case Result.Err(error) =>
-            let _ = finishSubagent(id, "failed", error: error.code + ": " + error.message)
-            return
-            case Result.Ok(value) => value }
-        let request = productSubagentRequest(
-            base,
-            role,
-            childCapabilities,
-            authority.budget
-        )
+        let request: AgentRunRequest
+        let workflowPin: ProductWorkflowPin
+        if (state.agentSource.startsWith("plugin:")) {
+            // Reviving a completed plugin child requires a new frozen canonical
+            // primitive, or an explicit live in-process TUI wakeup bound to the
+            // original parent's finite budget pool and frozen role ceiling.
+            if (!allowPluginWakeup) { return }
+            let frozenRole = match (pluginRoleData) {
+                case Some(value) => value
+                case None => return
+            }
+            let selection = match (loadProductPolicySelection(runtime.settingsRoot, "workflow")) {
+                case Result.Err(_) => return
+                case Result.Ok(value) => value
+            }
+            let binding = match (runtime.vnext.javascriptPlugins.policyProviderBinding(
+                selection.namespace, selection.provider)) {
+                case Result.Err(_) => return
+                case Result.Ok(value) => value
+            }
+            let pin = ProductWorkflowPin(runtime.vnext.javascriptPlugins, selection, binding)
+            match (pin.validateCurrent()) {
+                case Result.Err(_) => return
+                case Result.Ok(_) => ()
+            }
+            workflowPin = pin
+            let childCapabilities = effectiveChildCapabilities(
+                capabilitiesForSubagent(id), frozenRole.ceiling, authority.capabilities
+            )
+            let base = match (runtime.prepareRequest(
+                hubMessagePrompt(message),
+                sessionId: Some(state.sessionId),
+                modelOverride: runtime.model, inheritedModelSettings180: Some(authority.modelSettingsDescriptor180())
+            )) { case Result.Err(error) =>
+                let _ = finishSubagent(id, "failed", error: error.code + ": " + error.message, skipPluginFinalizer: true)
+                return
+                case Result.Ok(value) => value }
+            request = productPluginChildRequest111(
+                base,
+                frozenRole,
+                childCapabilities,
+                authority.budget
+            )
+        } else {
+            let role = match (queryProductWorkflowRole(runtime, state.agent, authority.sessionId,
+                authority.cancellation, authority.runId.value + ":revive:" + id)) {
+                // No new Run was claimed. Keep the durable message and original
+                // child's historical outcome; a policy failure cannot rewrite it.
+                case Result.Err(_) => return
+                case Result.Ok(value) => value }
+            workflowPin = role.pin
+            let childCapabilities = effectiveChildCapabilities(
+                capabilitiesForSubagent(id), role.ceiling, authority.capabilities
+            )
+            let base = match (runtime.prepareRequest(
+                hubMessagePrompt(message),
+                sessionId: Some(state.sessionId),
+                modelOverride: runtime.model, inheritedModelSettings180: Some(authority.modelSettingsDescriptor180())
+            )) { case Result.Err(error) =>
+                let _ = finishSubagent(id, "failed", error: error.code + ": " + error.message, skipPluginFinalizer: true)
+                return
+                case Result.Ok(value) => value }
+            request = productSubagentRequest(
+                base,
+                role,
+                childCapabilities,
+                authority.budget
+            )
+        }
         while (true) {
-            let claimed = claimRevivedChild(runtime, id, message, request, authority, role.pin)
+            let claimed = claimRevivedChild(runtime, id, message, request, authority, workflowPin)
             if (claimed < 0) { return }
             if (claimed > 0) { break }
             match (authority.cancellation.check()) {
@@ -4275,14 +4514,14 @@ public class ProductTaskRuntime {
             }
         }
         try {
-            match (reserveChildBudget(authority, id, executionBudgetFrom(request.budget))) {
+            match (reserveChildBudget(authority, id, request.budget)) {
                 case Result.Ok(_) => ()
                 case Result.Err(error) =>
-                    let _ = finishSubagent(id, "failed", error: error.code + ": " + error.message)
+                    let _ = finishSubagent(id, "failed", error: error.code + ": " + error.message, skipPluginFinalizer: true)
                     return
             }
             if (subagentStatus(id) == "cancelled") {
-                let _ = finishSubagent(id, "cancelled")
+                let _ = finishSubagent(id, "cancelled", skipPluginFinalizer: true)
                 return
             }
             match (startChildRun(runtime, id, request)) {
@@ -4294,15 +4533,18 @@ public class ProductTaskRuntime {
                 )) {
                     case Result.Ok(AgentRunOutcome.Completed(value)) =>
                         applyRunSnapshot(id, value)
-                        let _ = finishSubagent(id, "completed")
+                        let _ = finishSubagent(id, "completed", skipPluginFinalizer: true)
                     case Result.Ok(AgentRunOutcome.AwaitingApproval(snapshot, approval)) =>
                         applyRunSnapshot(id, snapshot)
                         let _ = markSubagentAwaitingApproval(id, request, approval)
+                    case Result.Ok(AgentRunOutcome.Suspended(snapshot, reason)) =>
+                        applyRunSnapshot(id, snapshot)
+                        let _ = finishSubagent(id, "suspended", error: suspensionReasonCode(reason), skipPluginFinalizer: true)
                     case Result.Err(error) =>
-                        let _ = finishSubagent(id, "failed", error: error.code + ": " + error.message)
+                        let _ = finishSubagent(id, "failed", error: error.code + ": " + error.message, skipPluginFinalizer: true)
                 }
                 case Result.Err(error) =>
-                    let _ = finishSubagent(id, "failed", error: error.code + ": " + error.message)
+                    let _ = finishSubagent(id, "failed", error: error.code + ": " + error.message, skipPluginFinalizer: true)
             }
         } finally { releaseChildExecution(id) }
     }
@@ -4332,9 +4574,14 @@ public class ProductTaskRuntime {
                 return 0
             }
             current.executionInProgress = true
+            if (current.pluginAdmission111.isSome() || current.pluginOriginalAdmission111.isSome()) {
+                current.pluginCompletionDone111 = false
+            }
             current.runId = request.runId
             current.workflowPin = Some(workflowPin)
-            current.agentSource = workflowPin.sourceIdentity()
+            if (!current.agentSource.startsWith("plugin:")) {
+                current.agentSource = workflowPin.sourceIdentity()
+            }
             current.budgetParentRunId = authority.runId
             current.capabilities = request.capabilities
             current.status = "running"
@@ -4426,6 +4673,7 @@ public class ProductTaskRuntime {
             while (true) {
                 match (outcome) {
                     case AgentRunOutcome.Completed(_) => return Result.Ok(outcome)
+                    case AgentRunOutcome.Suspended(_, _) => return Result.Ok(outcome)
                     case AgentRunOutcome.AwaitingApproval(snapshot, approval) =>
                         if (runtime.approvalSettings.mode == ApprovalRoutingMode.Manual) {
                             return Result.Ok(outcome)
@@ -4511,14 +4759,11 @@ public class ProductTaskRuntime {
                     state.tokens = snapshot.inputTokens + snapshot.outputTokens
                     state.toolCount = snapshot.toolCalls
                     childUsage[id] = ExecutionUsage(
-                        turns: snapshot.turns,
+                        workTurns: snapshot.turns,
                         toolCalls: snapshot.toolCalls,
                         inputTokens: snapshot.inputTokens,
                         outputTokens: snapshot.outputTokens,
-                        costMicros: match (snapshot.costMicros) {
-                            case Some(value) => value
-                            case None => 0
-                        }
+                        costMicros: snapshot.costMicros
                     )
                     state.lastUpdate = nowMillis()
                     match (persistRootLocked(state.parentSessionId)) {
@@ -4535,14 +4780,14 @@ public class ProductTaskRuntime {
     }
 
     private func finishSubagent(
-        id: String, status: String, error!: String = ""
+        id: String, status: String, error!: String = "", skipPluginFinalizer!: Bool = false
     ): ProductSubagentSnapshot {
         let state: ProductSubagentState
         lock.lock()
         try { state = findSubagentLocked(id).getOrThrow() }
         finally { lock.unlock() }
         state.settlementLock.lock()
-        let snapshot = try { settleAndFinishSubagent(id, status, error: error) }
+        let snapshot = try { settleAndFinishSubagent(id, status, error: error, skipPluginFinalizer: skipPluginFinalizer) }
             finally { state.settlementLock.unlock() }
         let sinks: Array<ProductSubagentListener>
         lock.lock()
@@ -4555,7 +4800,8 @@ public class ProductTaskRuntime {
     private func settleAndFinishSubagent(
         id: String,
         requestedStatus: String,
-        error!: String = ""
+        error!: String = "",
+        skipPluginFinalizer!: Bool = false
     ): ProductSubagentSnapshot {
         var status = requestedStatus
         var finalError111 = error
@@ -4563,7 +4809,7 @@ public class ProductTaskRuntime {
         lock.lock()
         try {
             let state = findSubagentLocked(id).getOrThrow()
-            pluginOwned = state.pluginAdmission111.isSome()
+            pluginOwned = !skipPluginFinalizer && state.pluginAdmission111.isSome()
             if (pluginOwned && state.launchInProgress) { return state.snapshot() }
         } finally { lock.unlock() }
         if (pluginOwned && status != "blocked") {
@@ -4609,6 +4855,11 @@ public class ProductTaskRuntime {
         try {
             let state = findSubagentLocked(id).getOrThrow()
             state.status = effectiveStatus
+            if ((effectiveStatus == "completed" || effectiveStatus == "failed" || effectiveStatus == "cancelled") &&
+                (state.pluginAdmission111.isSome() || state.pluginOriginalAdmission111.isSome()) &&
+                (state.pluginWorkers111.isEmpty() || (skipPluginFinalizer && pluginWorkersReturnedLocked111(state)))) {
+                state.pluginCompletionDone111 = true
+            }
             state.error = match (state.pluginAdmission111) {
                 case Some(admission) => admission.copyTaskStateText204(effectiveError)
                 case None => effectiveError }
@@ -4636,24 +4887,25 @@ public class ProductTaskRuntime {
         snapshot
     }
 
-    // Authoritative child admission boundary. A parent in Draining or
-    // Exhausted budget mode must not mint new child runs or leases even if a
-    // tool somehow reaches this point; existing children keep their normal
+    // Authoritative child admission boundary. A parent in Exhausted budget
+    // mode must not mint new child runs or leases even if a tool somehow
+    // reaches this point; existing children keep their normal
     // cancel/settle/join lifecycle.
     private func reserveChildBudget(
         context: ToolInvocationContext,
         childId: String,
-        child: ExecutionBudget
+        child: ResourceBudget
     ): Result<Unit> {
         let parentMode = context.currentBudgetMode()
-        if (parentMode == BudgetMode.Draining || parentMode == BudgetMode.Exhausted) {
+        if (parentMode == BudgetMode.Exhausted) {
             return Result.Err(AgentError(
                 AgentErrorKind.BudgetExceeded,
-                "child.spawn_denied_budget_draining",
-                "parent run is draining or exhausted; new child runs are not admitted",
+                "child.spawn_denied_budget_exhausted",
+                "parent run budget is exhausted; new child runs are not admitted",
                 fields: [ErrorField("mode", budgetModeName(parentMode))]
             ))
         }
+        let parentPolicy = context.budget.budget()
         let pool: ChildBudgetPool
         lock.lock()
         try {
@@ -4663,8 +4915,8 @@ public class ProductTaskRuntime {
                     pruneChildBudgetPoolsLocked()
                     let created = ChildBudgetPool(
                         context.budget,
-                        context.budget.maxChildren,
-                        maxConcurrentChildren: context.budget.maxConcurrentChildren
+                        parentPolicy.maxChildren,
+                        maxConcurrentChildren: parentPolicy.maxConcurrentChildren
                     )
                     childBudgetPools[context.runId.value] = created
                     childBudgetOrder.add(context.runId.value)
@@ -4682,9 +4934,8 @@ public class ProductTaskRuntime {
             if (subagentStatus(childId) == "cancelled") {
                 return taskError<Unit>("child.cancelled_before_admission", "child admission was cancelled")
             }
-            if (context.currentBudgetMode() == BudgetMode.Draining ||
-                context.currentBudgetMode() == BudgetMode.Exhausted) {
-                return taskError<Unit>("child.spawn_denied_budget_draining", "parent stopped child admission")
+            if (context.currentBudgetMode() == BudgetMode.Exhausted) {
+                return taskError<Unit>("child.spawn_denied_budget_exhausted", "parent stopped child admission")
             }
             match (pool.reserve(childId, child)) {
                 case Result.Ok(value) =>
@@ -5662,11 +5913,13 @@ func productSubagentRequest(
     base: AgentRunRequest,
     role: ProductWorkflowRole,
     capabilities: CapabilitySet,
-    parentBudget: ExecutionBudget,
+    parentBudget: ResourceLedger,
     sharedContext!: String = ""
 ): AgentRunRequest {
+    let parentPolicy = parentBudget.budget()
     let remaining = parentBudget.remainingCumulativeBudget()
     let promptBuild = productSubagentPrompt(role, sharedContext)
+    let childReqOut = min(role.limits.maxRequestOutputTokens, base.budget.maxRequestOutputTokens)
     AgentRunRequest(
         base.runId,
         base.sessionId,
@@ -5683,26 +5936,29 @@ func productSubagentRequest(
             capabilities, role.ceiling, capabilities
         ),
         budget: ResourceBudget(
-            maxInputTokens: base.budget.maxInputTokens,
-            maxOutputTokens: min(role.limits.maxOutputTokens, base.budget.maxOutputTokens),
-            requestOutputBudget: Some(RequestOutputBudget(min(role.limits.maxOutputTokens, base.budget.maxOutputTokens),
+            maxRequestInputTokens: base.budget.maxRequestInputTokens,
+            maxRequestOutputTokens: childReqOut,
+            requestOutputBudget: Some(RequestOutputBudget(childReqOut,
                 minVisibleResponseTokens: base.budget.requestOutputBudget.minVisibleResponseTokens)),
-            maxDrainModelRequests: base.budget.maxDrainModelRequests,
-            maxDrainTurns: base.budget.maxDrainTurns,
-            maxTotalInputTokens: productChildCumulativeLimit(
-                base.budget.maxTotalInputTokens,
-                parentBudget.maxTotalInputTokens,
+            maxInputTokens: productChildOptionalCumulativeLimit(
+                base.budget.maxInputTokens,
+                parentPolicy.maxInputTokens,
                 remaining.inputTokens
             ),
-            maxTotalOutputTokens: productChildCumulativeLimit(
-                base.budget.maxTotalOutputTokens,
-                parentBudget.maxTotalOutputTokens,
+            maxOutputTokens: productChildOptionalCumulativeLimit(
+                base.budget.maxOutputTokens,
+                parentPolicy.maxOutputTokens,
                 remaining.outputTokens
             ),
-            maxModelRequests: min(role.limits.maxModelRequests, base.budget.maxModelRequests),
-            maxTurns: min(role.limits.maxTurns, base.budget.maxTurns),
-            maxToolCalls: min(role.limits.maxToolCalls, base.budget.maxToolCalls),
-            maxWallMillis: productRequestedChildLimit(role.limits.maxWallMillis, base.budget.maxWallMillis),
+            maxTotalTokens: productChildOptionalCumulativeLimit(
+                base.budget.maxTotalTokens,
+                parentPolicy.maxTotalTokens,
+                remaining.totalTokens
+            ),
+            maxModelRequests: productChildOptionalLimit(role.limits.maxModelRequests, base.budget.maxModelRequests),
+            maxWorkTurns: productChildOptionalLimit(role.limits.maxWorkTurns, base.budget.maxWorkTurns),
+            maxToolCalls: productChildOptionalLimit(role.limits.maxToolCalls, base.budget.maxToolCalls),
+            maxWallMillis: productChildOptionalLimit(role.limits.maxWallMillis, base.budget.maxWallMillis),
             maxIdleMillis: min(role.limits.maxIdleMillis, base.budget.maxIdleMillis),
             maxChildren: min(role.limits.maxChildren, base.budget.maxChildren),
             maxDepth: min(role.limits.maxDepth, base.budget.maxDepth),
@@ -5710,13 +5966,13 @@ func productSubagentRequest(
             maxContextMessages: base.budget.maxContextMessages,
             maxConcurrentTools: base.budget.maxConcurrentTools,
             processLimits: base.budget.processLimits,
-            maxCostMicros: productChildCumulativeLimit(
+            maxCostMicros: productChildOptionalCumulativeLimit(
                 base.budget.maxCostMicros,
-                parentBudget.maxCostMicros,
+                parentPolicy.maxCostMicros,
                 remaining.costMicros
             ),
-            deadlineMillis: productChildDeadline(
-                base.budget.deadlineMillis, parentBudget.deadlineMillis
+            deadlineMillis: productChildOptionalDeadline(
+                base.budget.deadlineMillis, parentPolicy.deadlineMillis
             )
         ),
         approvalModeOverride: Option<ApprovalMode>.None,
@@ -5740,28 +5996,40 @@ func productSubagentRequest(
     )
 }
 
-// Cap cumulative child usage by the headroom in its parent ledger.
-// Zero remains the unbounded sentinel. Exhausted bounded parents receive
-// a nonzero cap that admission rejects before child launch.
-func productChildCumulativeLimit(
-    requested: Int64,
-    parentLimit: Int64,
-    remaining: Int64
-): Int64 {
-    if (parentLimit == 0) { return requested }
-    let capped = if (requested == 0) { remaining } else { min(requested, remaining) }
-    if (capped == 0) { 1 } else { capped }
-}
-func productChildDeadline(requested: Int64, parent: Int64): Int64 {
-    if (requested == 0) { return parent }
-    if (parent == 0) { return requested }
-    min(requested, parent)
+func productChildOptionalCumulativeLimit(
+    requested: ?Int64,
+    parentLimit: ?Int64,
+    remaining: ?Int64
+): ?Int64 {
+    match ((parentLimit, remaining)) {
+        case (None, _) => requested
+        case (Some(_), Some(rem)) =>
+            let capped = match (requested) {
+                case None => rem
+                case Some(req) => min(req, rem)
+            }
+            Some(max(0, capped))
+        case (Some(p), None) => match (requested) {
+            case None => Some(p)
+            case Some(req) => Some(min(req, p))
+        }
+    }
 }
 
-// Zero in a Host wall-time budget is the existing unbounded sentinel. A positive
-// plugin request can restrict that ceiling; it can never make it unbounded.
-func productRequestedChildLimit(requested: Int64, host: Int64): Int64 {
-    if (host == 0) { requested } else { min(requested, host) }
+func productChildOptionalDeadline(requested: ?Int64, parent: ?Int64): ?Int64 {
+    match ((requested, parent)) {
+        case (None, p) => p
+        case (r, None) => r
+        case (Some(r), Some(p)) => Some(min(r, p))
+    }
+}
+
+func productChildOptionalLimit(requested: ?Int64, host: ?Int64): ?Int64 {
+    match ((requested, host)) {
+        case (None, h) => h
+        case (r, None) => r
+        case (Some(r), Some(h)) => Some(min(r, h))
+    }
 }
 
 

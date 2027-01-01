@@ -9,8 +9,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A bounded, metadata-only index. Directory and file witnesses come from
 // verified handles; this helper never reads a candidate's content. Selectors

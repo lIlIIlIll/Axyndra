@@ -8,8 +8,8 @@ import agent_domain.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Classification inputs only. Capabilities, approval, exact read witnesses,
 // canonical Operations and Receipts remain at their existing boundaries.

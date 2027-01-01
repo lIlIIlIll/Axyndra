@@ -6,8 +6,8 @@ import persistence_runtime.*
 import std.collection.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One caller-scoped policy selection spans retrieval/render/correction phases.
 // The same host token, digest, config and actual instance generation must remain

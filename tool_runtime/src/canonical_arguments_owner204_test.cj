@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func canonicalProducerDataFrame204(owner:ToolCanonicalArgumentsOwner204, value:AgentValue):Unit {
     owner.installProducerData204(value)

@@ -6,8 +6,8 @@ import agent_store.*
 import std.convert.*
 import std.sync.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 foreign func axyndra_run_event_spool_open(root: CString, owned: CPointer<Int32>): Int32
 foreign func axyndra_run_event_spool_write(fd: Int32, offset: Int64, raw: CPointer<Byte>, length: Int64): Int32

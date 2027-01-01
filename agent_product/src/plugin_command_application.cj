@@ -3,8 +3,8 @@ package agent_product
 import agent_domain.*
 import agent_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Retained by the actual Application session from parser invocation until the
 // canonical Direct result is consumed. It is not a Core model approval record.

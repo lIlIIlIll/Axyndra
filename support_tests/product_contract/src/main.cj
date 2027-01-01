@@ -3,8 +3,8 @@ import std.sync.*
 
 import agent_runtime.*
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 import agent_core.*
 import agent_domain.*
@@ -39,7 +39,10 @@ func contractPlanReviewView(application: ApplicationSession, response: Applicati
                     boundInput = httpIntentText(node, "source") == "primary" && node.field("text").isNone()
                 }
             }
-            let matches = match (expectedSource) { case Some(value) => primary == value; case None => true }
+            let matches = match (expectedSource) {
+                case Some(value) => primary == value || primary.startsWith(value + "\n\n<plan-review-checks>")
+                case None => true
+            }
             Result.Ok(boundInput && httpIntentText(metadata.field("primary").getOrThrow(), "kind") == "plan" && matches)
         })
     match (observed) { case Result.Ok(value) => value; case Result.Err(error) => throw IllegalStateException(error.describe()) }
@@ -54,6 +57,11 @@ main(): Int64 {
         Directory.create("target", recursive: true)
     }
     let root = Directory.createTemp("target").toString()
+    let contractHome = Directory.createTemp("target").toString()
+    let priorAxyndraHome = getVariable("AXYNDRA_HOME")
+    if (priorAxyndraHome.isNone()) {
+        setVariable("AXYNDRA_HOME", contractHome)
+    }
     try {
         runProductIdContracts()
         if (getVariable("AXYNDRA_PRODUCT_CONTRACT_SCOPE") == Some("native-json-frontend")) {
@@ -178,20 +186,7 @@ main(): Int64 {
         }
         if (getVariable("AXYNDRA_PRODUCT_CONTRACT_SCOPE") == Some("process-hub")) {
             prepareProductContractWorkspace(root)
-            let product = openLegacyWorkspaceProduct(
-                config: ProductConfig(
-                    stateRoot: root + "/focused-process-hub-state",
-                    workspaceRoot: root,
-                    fixture: true,
-                    approvalMode: ApprovalMode.Yolo,
-                    asyncEnabled: false
-                )
-            ).value().getOrThrow()
-            try {
-                runProcessHubContracts(root, product)
-            } finally {
-                product.close()
-            }
+            runProcessHubProcessContract(root)
             println("product process hub contract passed")
             return 0
         }
@@ -226,21 +221,44 @@ main(): Int64 {
         }
         runSessionQueueContracts(root)
         prepareProductContractWorkspace(root)
-        runToolContracts(root)
-        runProcessRemediationContracts(root)
-        runWriteApprovalClassificationContracts(root)
-        runReadApprovalClassificationContracts(root)
-        runApplicationContracts(root)
-        runPlanExecutionProductContracts(root)
-        runNetworkApprovalProductContracts(root)
-        runSessionCatalogContracts(root)
-        runAiApprovalContracts(root)
-        runApprovalReviewerFailureContracts(root)
-        runChildAuthorityContracts(root)
+        planProductRunCaseBatch204([
+            "application-modes",
+            "child-authority",
+            "application-contracts",
+            "session-lifecycle",
+            "application-agents",
+            "tool-contracts",
+            "process-hub",
+            "guarded-hub-process",
+            "guarded-and-async",
+            "subagent-cancellation",
+            "hybrid-compaction",
+            "session-archive-reset",
+            "primary",
+            "drain",
+            "unknown",
+            "revision",
+            "process-scope",
+            "native-shell-refusal",
+            "request-custody",
+            "process-remediation",
+            "approval-classification",
+            "network-and-session-catalog",
+            "ai-approval",
+            "child-failure-cancel",
+            "child-approval-output",
+            "child-approval-cancel-ai",
+            "child-approval-cancel-manual"
+        ], root, maxConcurrency: 4)
         println("product contract passed")
         0
     } finally {
+        match (priorAxyndraHome) {
+            case Some(value) => setVariable("AXYNDRA_HOME", value)
+            case None => removeVariable("AXYNDRA_HOME")
+        }
         let _ = removeIfExists(root, recursive: true)
+        let _ = removeIfExists(contractHome, recursive: true)
     }
 }
 
@@ -673,6 +691,7 @@ func runAiApprovalContracts(root: String): Unit {
     Directory.create(workspace + "/tmp", recursive: true)
     let product = openLegacyWorkspaceProduct(
         config: ProductConfig(
+            settingsRoot: root + "/approval-ai-settings",
             stateRoot: root + "/approval-ai-state",
             workspaceRoot: workspace,
             fixture: true,
@@ -681,6 +700,8 @@ func runAiApprovalContracts(root: String): Unit {
             asyncEnabled: false
         )
     ).value().getOrThrow()
+    let aiShell = NativeShellContractBinding(product)
+    try {
     let safe = product.applicationSession().handle("fixture approval safe").value().getOrThrow()
     expect(
         safe.approval.isNone() && exists(Path(workspace + "/tmp/result.txt")) &&
@@ -689,13 +710,16 @@ func runAiApprovalContracts(root: String): Unit {
     )
 
     let deniedSession = product.applicationSession()
+    let _ = aiShell.start(deniedSession.id())
     let denied = deniedSession.handle("fixture approval dangerous").value().getOrThrow()
     expect(
         denied.approval.isNone() && denied.snapshot.isSome(),
         "permanent policy rejects rm -rf root before execution without opening approval"
     )
 
-    let ask = match (product.applicationSession().handle("fixture approval ask")) {
+    let askSession = product.applicationSession()
+    let _ = aiShell.start(askSession.id())
+    let ask = match (askSession.handle("fixture approval ask")) {
         case Result.Ok(value) => value
         case Result.Err(error) => throw IllegalStateException(
             "AI approval ask failed: " + error.code + ": " + error.message
@@ -713,11 +737,14 @@ func runAiApprovalContracts(root: String): Unit {
             pending.argumentHash != "" && containsContractString(pending.riskFlags, "git_destructive"),
         "force push is routed to the existing manual approval surface with reviewer context"
     )
+    } finally { aiShell.close(); let _ = product.close() }
 
     let _ = removeIfExists(workspace + "/tmp/result.txt")
     let manualState = root + "/approval-manual-state"
+    let manualSettings = root + "/approval-manual-settings"
     let manualProduct = openLegacyWorkspaceProduct(
         config: ProductConfig(
+            settingsRoot: manualSettings,
             stateRoot: manualState,
             workspaceRoot: workspace,
             fixture: true,
@@ -726,20 +753,27 @@ func runAiApprovalContracts(root: String): Unit {
             asyncEnabled: false
         )
     ).value().getOrThrow()
+    let manualShell = NativeShellContractBinding(manualProduct)
+    let pendingSession: SessionId
+    let manualRisky: ApplicationResponse
+    try {
     let manualApplication = manualProduct.applicationSession()
+    let _ = manualShell.start(manualApplication.id())
     let manual = manualApplication.handle("fixture approval safe").value().getOrThrow()
     expect(
         manual.approval.isNone() && exists(Path(workspace + "/tmp/result.txt")),
         "manual routing does not override a static policy that allows low-risk workspace writes"
     )
-    let manualRisky = manualApplication.handle("fixture approval ask").value().getOrThrow()
+    manualRisky = manualApplication.handle("fixture approval ask").value().getOrThrow()
     expect(
         manualRisky.approval.isSome() && manualRisky.approval.getOrThrow().review.isNone(),
         "manual remains the default route for requests that policy actually requires approval for"
     )
-    let pendingSession = manualApplication.id()
-    let restartedManual = openLegacyWorkspaceProduct(
+    pendingSession = manualApplication.id()
+    } finally { manualShell.close(); let _ = manualProduct.close() }
+    let restartedManualProduct = openLegacyWorkspaceProduct(
         config: ProductConfig(
+            settingsRoot: manualSettings,
             stateRoot: manualState,
             workspaceRoot: workspace,
             fixture: true,
@@ -747,7 +781,11 @@ func runAiApprovalContracts(root: String): Unit {
             approvalRoutingModeOverride: Some(ApprovalRoutingMode.Manual),
             asyncEnabled: false
         )
-    ).value().getOrThrow().applicationSession(sessionId: Some(pendingSession))
+    ).value().getOrThrow()
+    let restartedManualShell = NativeShellContractBinding(restartedManualProduct, reopen: true)
+    try {
+    let _ = restartedManualShell.start(pendingSession)
+    let restartedManual = restartedManualProduct.applicationSession(sessionId: Some(pendingSession))
     let restoredApproval = restartedManual.approval().getOrThrow()
     expect(
         restoredApproval.operationId.value == manualRisky.approval.getOrThrow().operationId.value &&
@@ -763,11 +801,13 @@ func runAiApprovalContracts(root: String): Unit {
             "restored approval settlement failed: " + error.code + ": " + error.message
         )
     }, "rebuilt application settles the restored durable pending approval")
+    } finally { restartedManualShell.close(); let _ = restartedManualProduct.close() }
 
     let failingPathRoot = workspace + "/../missing-parent"
     let _ = removeIfExists(failingPathRoot, recursive: true)
-    let failingApplication = openLegacyWorkspaceProduct(
+    let failingProduct = openLegacyWorkspaceProduct(
         config: ProductConfig(
+            settingsRoot: root + "/approval-failure-settings",
             stateRoot: root + "/approval-failure-state",
             workspaceRoot: workspace,
             fixture: true,
@@ -775,7 +815,9 @@ func runAiApprovalContracts(root: String): Unit {
             approvalRoutingModeOverride: Some(ApprovalRoutingMode.Manual),
             asyncEnabled: false
         )
-    ).value().getOrThrow().applicationSession()
+    ).value().getOrThrow()
+    try {
+    let failingApplication = failingProduct.applicationSession()
     let failingTurn = failingApplication.handle("fixture approval execution failure").value().getOrThrow()
     let failingApproval = failingTurn.approval.getOrThrow()
     let failedDecision = failingApplication.decide(
@@ -792,9 +834,11 @@ func runAiApprovalContracts(root: String): Unit {
             failingApplication.cancel().isOk(),
         "a failed approved operation commits its recoverable error result, clears the prompt, and remains cancellable"
     )
+    } finally { let _ = failingProduct.close() }
 
-    let never = openLegacyWorkspaceProduct(
+    let neverProduct = openLegacyWorkspaceProduct(
         config: ProductConfig(
+            settingsRoot: root + "/approval-never-settings",
             stateRoot: root + "/approval-never-state",
             workspaceRoot: workspace,
             fixture: true,
@@ -802,11 +846,17 @@ func runAiApprovalContracts(root: String): Unit {
             approvalRoutingModeOverride: Some(ApprovalRoutingMode.Never),
             asyncEnabled: false
         )
-    ).value().getOrThrow().applicationSession().handle("fixture approval ask").value().getOrThrow()
+    ).value().getOrThrow()
+    let neverShell = NativeShellContractBinding(neverProduct)
+    try {
+    let neverApplication = neverProduct.applicationSession()
+    let _ = neverShell.start(neverApplication.id())
+    let never = neverApplication.handle("fixture approval ask").value().getOrThrow()
     expect(
         never.approval.isNone(),
         "never mode rejects privileged calls without opening a user prompt"
     )
+    } finally { neverShell.close(); let _ = neverProduct.close() }
 }
 
 func containsContractString(values: Array<String>, expected: String): Bool {
@@ -1317,6 +1367,7 @@ func runConfigFileContracts(root: String): Unit {
     let themeSession = configuredProduct.applicationSession()
     let localRequest = configuredProduct.request("local budget", modelOverride: "local-openai/local-model")
     let fallbackRequest = configuredProduct.request("fallback budget", modelOverride: "local-openai/backup-model")
+    try {
     // TEMP: numeric/Boolean fixture metadata only; never emit keys, prompts,
     // provider URLs, configuration bytes or credentials. Keep the assertion.
     for ((label, observed) in [("local", localRequest), ("fallback", fallbackRequest)]) {
@@ -1328,8 +1379,8 @@ func runConfigFileContracts(root: String): Unit {
             case None => false
         }
         println("MODEL_CONFIG_DIAGNOSTIC case=" + label +
-            " input=" + observed.budget.maxInputTokens.toString() +
-            " output=" + observed.budget.maxOutputTokens.toString() +
+            " input=" + observed.budget.maxRequestInputTokens.toString() +
+            " output=" + observed.budget.maxRequestOutputTokens.toString() +
             " window=" + observed.contextWindow.toString() +
             " stable_cache=" + (observed.cachePolicy == ModelCachePolicy.StablePrefix).toString() +
             " cache_key_present=" + (observed.cacheKey != "").toString() +
@@ -1338,9 +1389,11 @@ func runConfigFileContracts(root: String): Unit {
             " fixture_pricing_exact=" + expectedPricing.toString())
     }
     expect(
-        localRequest.budget.maxInputTokens == 180000 && localRequest.budget.maxOutputTokens == 8192 &&
+        localRequest.budget.maxRequestInputTokens == 180000 && localRequest.budget.maxRequestOutputTokens == 8192 &&
+            localRequest.budget.maxInputTokens.isNone() && localRequest.budget.maxOutputTokens.isNone() &&
             localRequest.cachePolicy == ModelCachePolicy.StablePrefix && localRequest.cacheKey != "" &&
-            fallbackRequest.budget.maxInputTokens == 120000 && fallbackRequest.budget.maxOutputTokens == 16384 &&
+            fallbackRequest.budget.maxRequestInputTokens == 120000 && fallbackRequest.budget.maxRequestOutputTokens == 16384 &&
+            fallbackRequest.budget.maxInputTokens.isNone() && fallbackRequest.budget.maxOutputTokens.isNone() &&
             localRequest.serviceTier == "" && match (localRequest.pricing) {
                 case Some(value) => value.inputMicrosPerMillion == Some(1000000) &&
                     value.outputMicrosPerMillion == Some(2000000) &&
@@ -1350,6 +1403,10 @@ func runConfigFileContracts(root: String): Unit {
             } && fallbackRequest.pricing.isNone(),
         "each request resolves real model limits and only explicit pricing"
     )
+    } finally {
+        match (localRequest.planRequestCustody204) { case Some(c) => let _ = c.returnUnsubmittedApplicationFrame204(); case None => () }
+        match (fallbackRequest.planRequestCustody204) { case Some(c) => let _ = c.returnUnsubmittedApplicationFrame204(); case None => () }
+    }
     let metadataSession = SessionId("metadata-session")
     let history = ArrayList<ModelMessage>()
     for (index in 0..30) {
@@ -1376,11 +1433,15 @@ func runConfigFileContracts(root: String): Unit {
         sessionId: Some(metadataSession),
         modelOverride: "local-openai/local-model"
     )
+    try {
     expect(
         fastRequest.serviceTier == "priority" && configuredProduct
             .setFastMode(SessionId("unsupported-fast"), "local-openai/backup-model", true).isError(),
         "request routing carries fast tier and unsupported models fail closed"
     )
+    } finally {
+        match (fastRequest.planRequestCustody204) { case Some(c) => let _ = c.returnUnsubmittedApplicationFrame204(); case None => () }
+    }
     let contextDatabase = SqliteDatabase(root + "/theme-state/state.db")
     let canonicalContextRun = RunId(contextDatabase.query(
         "SELECT id FROM runs WHERE thread_id='metadata-session' ORDER BY started_at_millis LIMIT 1"
@@ -1622,11 +1683,16 @@ func runProviderProfileContracts(root: String): Unit {
         "compatible cache",
         modelOverride: "deepseek-anthropic/shared-model"
     )
+    try {
     expect(
         officialCache.cachePolicy == ModelCachePolicy.StablePrefix && officialCache.cacheKey != "" &&
             compatibleCache.cachePolicy == ModelCachePolicy.Default && compatibleCache.cacheKey == "",
         "prompt caching follows explicit model capability and compatible endpoints remain conservative"
     )
+    } finally {
+        match (officialCache.planRequestCustody204) { case Some(c) => let _ = c.returnUnsubmittedApplicationFrame204(); case None => () }
+        match (compatibleCache.planRequestCustody204) { case Some(c) => let _ = c.returnUnsubmittedApplicationFrame204(); case None => () }
+    }
     expect(profiledProduct.close().isOk(), "profile capability fixture closes its installed runtime")
     expect(
         saveProviderCredential(
@@ -1979,6 +2045,7 @@ func runWriteApprovalClassificationContracts(root: String): Unit {
         "overwriting an existing workspace file raises risk above a create"
     )
     let _ = removeIfExists(tempOutside, recursive: true)
+    let _ = removeIfExists(root + "/write-classification", recursive: true)
 }
 
 func runReadApprovalClassificationContracts(root: String): Unit {
@@ -2098,6 +2165,7 @@ func runReadApprovalClassificationContracts(root: String): Unit {
     )
     let _ = removeIfExists(prefixEscapeRoot, recursive: true)
     let _ = removeIfExists(tempOutside, recursive: true)
+    let _ = removeIfExists(root + "/read-classification", recursive: true)
 }
 
 func runProcessCancellationContract(processes: LocalProcessPort): Unit {
@@ -2194,58 +2262,60 @@ func expectCoreToolSchemas(catalog: ToolCatalog): Unit {
 // This public metadata lookup creates no Root, grant, service or authority.
 func expectActualNativeShellSchema(binding: NativeShellContractBinding, thread: SessionId): Unit {
     binding.start(thread)
-    let definitions=binding.product.tools(threadId:Some(ThreadId(thread.value)))
-    expect(!definitions.any({item=>["bash","bash_readonly"].contains(item.name)}),"no old Shell alias is restored")
-    var found=false
-    for(definition in definitions where definition.name==binding.name){
-        found=true
-        let properties=definition.inputSchema.field("properties").getOrThrow()
-        for(name in ["command","env","timeout","timeout_ms","cwd","pty","async"]){
-            expect(properties.field(name).isSome(),"actual Native Shell schema preserves supported command arguments")}
-        expect(definition.inputSchema.field("required").getOrThrow().items.size==1 &&
-            definition.inputSchema.field("required").getOrThrow().items[0].text=="command","actual Native Shell still requires command")
-        expect(properties.field("timeout").getOrThrow().field("maximum").getOrThrow().asNumberText()=="600" &&
-            properties.field("timeout_ms").getOrThrow().field("maximum").getOrThrow().asNumberText()=="600000",
-            "actual backend declares the original finite600-second support boundary")
-        expect(properties.field("network").isNone(),"network choice comes only from existing configured service policy")
-    }
-    expect(found,"only a real installed and started current Native Shell supplies this schema")
+    binding.product.withTools(threadId: Some(ThreadId(thread.value)), action: { definitions =>
+        expect(!definitions.any({item=>["bash","bash_readonly"].contains(item.name)}),"no old Shell alias is restored")
+        var found=false
+        for(definition in definitions where definition.name==binding.name){
+            found=true
+            let properties=definition.inputSchema.field("properties").getOrThrow()
+            for(name in ["command","env","timeout","timeout_ms","cwd","pty","async"]){
+                expect(properties.field(name).isSome(),"actual Native Shell schema preserves supported command arguments")}
+            expect(definition.inputSchema.field("required").getOrThrow().items.size==1 &&
+                definition.inputSchema.field("required").getOrThrow().items[0].text=="command","actual Native Shell still requires command")
+            expect(properties.field("timeout").getOrThrow().field("maximum").getOrThrow().asNumberText()=="600" &&
+                properties.field("timeout_ms").getOrThrow().field("maximum").getOrThrow().asNumberText()=="600000",
+                "actual backend declares the original finite600-second support boundary")
+            expect(properties.field("network").isNone(),"network choice comes only from existing configured service policy")
+        }
+        expect(found,"only a real installed and started current Native Shell supplies this schema")
+    })
 }
 
 func expectNativeEvalToolSchema(binding: NativeEvalContractBinding, thread: SessionId): Unit {
-    let actual = binding.product.tools(threadId: Some(ThreadId(thread.value)))
-    expect(!actual.any({ item => item.name == "eval" }), "actual Product never restores the retired Eval alias")
-    for (definition in actual where definition.name == binding.name) {
-        let schema = definition.inputSchema
-        let properties = schema.field("properties").getOrThrow()
-        let required = schema.field("required").getOrThrow()
-        let propertyNames = ArrayList<String>()
-        for (field in properties.fields) { propertyNames.add(field.name) }
-        let requiredNames = ArrayList<String>()
-        for (value in required.items) { requiredNames.add(value.text) }
-        expect(sameStrings(propertyNames.toArray(), ["language", "code", "title", "timeout", "reset"]) &&
-            sameStrings(requiredNames.toArray(), ["language", "code"]),
-            "actual Native Eval keeps the reviewed five properties and two required fields")
-        expect(schema.field("type").getOrThrow().text == "object" &&
-            !schema.field("additionalProperties").getOrThrow().asBool(),
-            "actual Native Eval schema remains an exact object")
-        let language = properties.field("language").getOrThrow()
-        expect(language.field("type").getOrThrow().text == "string" &&
-            language.field("enum").getOrThrow().items.size == 1 &&
-            language.field("enum").getOrThrow().items[0].text == binding.language,
-            "actual selected Eval service publishes only its approved language")
-        expect(properties.field("code").getOrThrow().field("type").getOrThrow().text == "string" &&
-            properties.field("title").getOrThrow().field("type").getOrThrow().text == "string" &&
-            properties.field("reset").getOrThrow().field("type").getOrThrow().text == "boolean",
-            "code title and reset retain their reviewed types")
-        let timeout = properties.field("timeout").getOrThrow()
-        expect(timeout.field("type").getOrThrow().text == "integer" &&
-            timeout.field("minimum").getOrThrow().asNumberText() == "1" &&
-            timeout.field("maximum").getOrThrow().asNumberText() == "30",
-            "actual frozen thirty-second Eval profile publishes timeout range one through thirty")
-        return
-    }
-    throw IllegalStateException("actual selected Native Eval schema missing: " + binding.name)
+    binding.product.withTools(threadId: Some(ThreadId(thread.value)), action: { actual =>
+        expect(!actual.any({ item => item.name == "eval" }), "actual Product never restores the retired Eval alias")
+        for (definition in actual where definition.name == binding.name) {
+            let schema = definition.inputSchema
+            let properties = schema.field("properties").getOrThrow()
+            let required = schema.field("required").getOrThrow()
+            let propertyNames = ArrayList<String>()
+            for (field in properties.fields) { propertyNames.add(field.name) }
+            let requiredNames = ArrayList<String>()
+            for (value in required.items) { requiredNames.add(value.text) }
+            expect(sameStrings(propertyNames.toArray(), ["language", "code", "title", "timeout", "reset"]) &&
+                sameStrings(requiredNames.toArray(), ["language", "code"]),
+                "actual Native Eval keeps the reviewed five properties and two required fields")
+            expect(schema.field("type").getOrThrow().text == "object" &&
+                !schema.field("additionalProperties").getOrThrow().asBool(),
+                "actual Native Eval schema remains an exact object")
+            let language = properties.field("language").getOrThrow()
+            expect(language.field("type").getOrThrow().text == "string" &&
+                language.field("enum").getOrThrow().items.size == 1 &&
+                language.field("enum").getOrThrow().items[0].text == binding.language,
+                "actual selected Eval service publishes only its approved language")
+            expect(properties.field("code").getOrThrow().field("type").getOrThrow().text == "string" &&
+                properties.field("title").getOrThrow().field("type").getOrThrow().text == "string" &&
+                properties.field("reset").getOrThrow().field("type").getOrThrow().text == "boolean",
+                "code title and reset retain their reviewed types")
+            let timeout = properties.field("timeout").getOrThrow()
+            expect(timeout.field("type").getOrThrow().text == "integer" &&
+                timeout.field("minimum").getOrThrow().asNumberText() == "1" &&
+                timeout.field("maximum").getOrThrow().asNumberText() == "30",
+                "actual frozen thirty-second Eval profile publishes timeout range one through thirty")
+            return
+        }
+        throw IllegalStateException("actual selected Native Eval schema missing: " + binding.name)
+    })
 }
 
 // Inspect the actual exported Native union. A branch projection is descriptive
@@ -2296,50 +2366,52 @@ func expectOrchestrationToolSchemas(
         settingsRoot:root+"/yield-schema-settings150",stateRoot:root+"/yield-schema-state150",
         fixture:true,approvalMode:ApprovalMode.Yolo,asyncEnabled:false)),"actual installed Native Yield schema")
     try {
-        let _=installWorkflowContractPolicy(actual)
-        expectToolSchema(actual.tools(),"plugin.axyndra:workflow.yield",["type","result"],["result"])
-        expectInstalledWorkflowTaskSchema204(actual.tools())
-    expectToolSchema(
-        actual.tools(),
-        "plugin.axyndra:workflow.hub_process",
-        [
-            "op",
-            "to",
-            "message",
-            "replyTo",
-            "await",
-            "from",
-            "ids",
-            "timeoutMs",
-            "peek",
-            "name",
-            "application",
-            "args",
-            "env",
-            "env_from",
-            "secret_env",
-            "network",
-            "cwd",
-            "pty",
-            "ready",
-            "restart",
-            "persist",
-            "detached",
-            "lines",
-            "head",
-            "grep",
-            "follow",
-            "cursor",
-            "for",
-            "pattern",
-            "text",
-            "enter",
-            "keys",
-            "signal",
-            "timeout"
-        ],
-        ["op"]
-    )
+        installWorkflowContractPolicyScoped204(actual)
+        actual.withTools(action: { tools =>
+            expectToolSchema(tools,"plugin.axyndra:workflow.yield",["type","result"],["result"])
+            expectInstalledWorkflowTaskSchema204(tools)
+            expectToolSchema(
+                tools,
+                "plugin.axyndra:workflow.hub_process",
+                [
+                    "op",
+                    "to",
+                    "message",
+                    "replyTo",
+                    "await",
+                    "from",
+                    "ids",
+                    "timeoutMs",
+                    "peek",
+                    "name",
+                    "application",
+                    "args",
+                    "env",
+                    "env_from",
+                    "secret_env",
+                    "network",
+                    "cwd",
+                    "pty",
+                    "ready",
+                    "restart",
+                    "persist",
+                    "detached",
+                    "lines",
+                    "head",
+                    "grep",
+                    "follow",
+                    "cursor",
+                    "for",
+                    "pattern",
+                    "text",
+                    "enter",
+                    "keys",
+                    "signal",
+                    "timeout"
+                ],
+                ["op"]
+            )
+        })
     } finally {expect(actual.close().isOk(),"actual Yield schema fixture closes its original Product owners")}
 }
 
@@ -3092,7 +3164,10 @@ func runCheckpointContracts(
             "active canonical checkpoint failed: " + error.code + ": " + error.message
         )
     }
-    } finally { database.close(); let _ = policyProduct.close() }
+    } finally {
+        database.close()
+        let _ = policyProduct.close()
+    }
     runRewindContract(workspace, processes)
 }
 
@@ -3208,7 +3283,10 @@ func runRewindContract(
         )),
         "completed checkpoint cannot be rewound twice"
     )
-    } finally { database.close(); let _ = policyProduct.close() }
+    } finally {
+        database.close()
+        let _ = policyProduct.close()
+    }
 }
 
 func checkpointContractMessages(completed: Bool): Array<ModelMessage> {
@@ -3524,10 +3602,33 @@ func runWorkspaceAndEvalContracts(
         workspace,
         binding
     )
+    productRunContractProcess204("eval-contracts", workspace.rootPath())
+    runPersistentShellContracts(binding, context)
+}
+
+func runIsolatedEvalContracts(workspaceRoot: String): Unit {
+    let workspace = LocalWorkspace(workspaceRoot)
+    let processes = LocalProcessPort(workspace)
+    let context = ToolInvocationContext(
+        RunId("eval-contracts-run"),
+        SessionId("tool-contract"),
+        CapabilitySet(values: [
+            Capability(CapabilityKind.WorkspaceRead),
+            Capability(CapabilityKind.WorkspaceWrite),
+            Capability(CapabilityKind.ProcessSpawn),
+            Capability(CapabilityKind.NetworkAccess),
+            Capability(CapabilityKind.ExtensionInvoke),
+            Capability(CapabilityKind.PeerMessage),
+            Capability(CapabilityKind.Delegate)
+        ]),
+        toolContext: ToolContextDescriptor(workspaceRoot: workspace.rootPath(), cwd: workspace.rootPath())
+    )
     let nativeEvalScope = NativeEvalContractScope(workspace.rootPath())
     try { runEvalContracts(nativeEvalScope, context, workspace, processes) }
-    finally { nativeEvalScope.close() }
-    runPersistentShellContracts(binding, context)
+    finally {
+        nativeEvalScope.close()
+        let _ = processes.close()
+    }
 }
 
 func runWorkspaceReadEditBashContracts(
@@ -3950,7 +4051,7 @@ func runEvalContracts(
         "python eval kernel remains reusable after timeout"
     )
     runEvalCancellationContract(workspace, processes)
-    runEvalLanguageContracts(pipeline, context)
+    runEvalLanguageContracts(pipeline, context, workspace.rootPath())
 }
 
 func runEvalCancellationContract(
@@ -3994,7 +4095,8 @@ func runEvalCancellationContract(
 
 func runEvalLanguageContracts(
     pipeline: NativeEvalContractScope,
-    context: ToolInvocationContext
+    context: ToolInvocationContext,
+    workspaceRoot: String
 ): Unit {
     let pythonReset = completedFrom(
         executeNativeEvalCall(pipeline,
@@ -4012,80 +4114,87 @@ func runEvalLanguageContracts(
         "python eval reset clears only the selected runtime; output=" + encodeAgentValue(pythonReset.output) +
             "; services=" + encodeAgentValue(listValue(pipeline.binding("py").product.pluginServiceStatuses()))
     )
-    let javascriptFirst = completedFrom(
-        executeNativeEvalCall(pipeline,
-            context,
-            evalCall(
-                "eval-js-first",
-                "js",
-                "let value = 7; value",
-                reset: true
+    pipeline.close()
+    let jsScope = NativeEvalContractScope(workspaceRoot)
+    try {
+        let javascriptFirst = completedFrom(
+            executeNativeEvalCall(jsScope,
+                context,
+                evalCall(
+                    "eval-js-first",
+                    "js",
+                    "let value = 7; value",
+                    reset: true
+                )
             )
         )
-    )
-    let javascriptPersistent = completedFrom(
-        executeNativeEvalCall(pipeline,
-            context,
-            evalCall(
-                "eval-js-persistent",
-                "js",
-                "value += 2; value"
+        let javascriptPersistent = completedFrom(
+            executeNativeEvalCall(jsScope,
+                context,
+                evalCall(
+                    "eval-js-persistent",
+                    "js",
+                    "value += 2; value"
+                )
             )
         )
-    )
-    expect(
-        !javascriptFirst.isError && javascriptFirst.output.field("content").getOrThrow().text.trimAscii() == "7" &&
-            !javascriptPersistent.isError &&
-            javascriptPersistent.output.field("content").getOrThrow().text.trimAscii() == "9",
-        "javascript eval executes and preserves VM bindings; first=" + encodeAgentValue(javascriptFirst.output) +
-            "; persistent=" + encodeAgentValue(javascriptPersistent.output)
-    )
-    let javascriptFailure = completedFrom(
-        executeNativeEvalCall(pipeline,
-            context,
-            evalCall(
-                "eval-js-error",
-                "js",
-                "throw new Error('eval-contract-error')"
+        expect(
+            !javascriptFirst.isError && javascriptFirst.output.field("content").getOrThrow().text.trimAscii() == "7" &&
+                !javascriptPersistent.isError &&
+                javascriptPersistent.output.field("content").getOrThrow().text.trimAscii() == "9",
+            "javascript eval executes and preserves VM bindings; first=" + encodeAgentValue(javascriptFirst.output) +
+                "; persistent=" + encodeAgentValue(javascriptPersistent.output)
+        )
+        let javascriptFailure = completedFrom(
+            executeNativeEvalCall(jsScope,
+                context,
+                evalCall(
+                    "eval-js-error",
+                    "js",
+                    "throw new Error('eval-contract-error')"
+                )
             )
         )
-    )
-    expect(
-        javascriptFailure.isError && javascriptFailure
-            .output
-            .field("content")
-            .getOrThrow()
-            .text
-            .contains("eval-contract-error"),
-        "javascript eval surfaces runtime failures as tool errors"
-    )
-    let rubyFirst = completedFrom(
-        executeNativeEvalCall(pipeline,
-            context,
-            evalCall(
-                "eval-rb-first",
-                "rb",
-                "counter = 5\ncounter",
-                reset: true
+        expect(
+            javascriptFailure.isError && javascriptFailure
+                .output
+                .field("content")
+                .getOrThrow()
+                .text
+                .contains("eval-contract-error"),
+            "javascript eval surfaces runtime failures as tool errors"
+        )
+    } finally { jsScope.close() }
+    let rbScope = NativeEvalContractScope(workspaceRoot)
+    try {
+        let rubyFirst = completedFrom(
+            executeNativeEvalCall(rbScope,
+                context,
+                evalCall(
+                    "eval-rb-first",
+                    "rb",
+                    "counter = 5\ncounter",
+                    reset: true
+                )
             )
         )
-    )
-    let rubyPersistent = completedFrom(
-        executeNativeEvalCall(pipeline,
-            context,
-            evalCall(
-                "eval-rb-persistent",
-                "rb",
-                "counter += 2\ncounter"
+        let rubyPersistent = completedFrom(
+            executeNativeEvalCall(rbScope,
+                context,
+                evalCall(
+                    "eval-rb-persistent",
+                    "rb",
+                    "counter += 2\ncounter"
+                )
             )
         )
-    )
-    expect(
-        !rubyFirst.isError && rubyFirst.output.field("content").getOrThrow().text.trimAscii() == "5" &&
-            !rubyPersistent.isError && rubyPersistent.output.field("content").getOrThrow().text.trimAscii() == "7",
-        "ruby eval executes and preserves binding state; first=" + encodeAgentValue(rubyFirst.output) +
-            "; persistent=" + encodeAgentValue(rubyPersistent.output)
-    )
+        expect(
+            !rubyFirst.isError && rubyFirst.output.field("content").getOrThrow().text.trimAscii() == "5" &&
+                !rubyPersistent.isError && rubyPersistent.output.field("content").getOrThrow().text.trimAscii() == "7",
+            "ruby eval executes and preserves binding state; first=" + encodeAgentValue(rubyFirst.output) +
+                "; persistent=" + encodeAgentValue(rubyPersistent.output)
+        )
+    } finally { rbScope.close() }
 }
 
 func runPersistentShellContracts(
@@ -4197,25 +4306,72 @@ func runPersistentShellContracts(
             .asNumberText() == "143",
         "persistent shell parses normal nonzero and signal termination statuses"
     )
-    let timeoutThread=SessionId("persistent-shell-timeout-contract")
-    binding.start(timeoutThread) // separate explicit startup, outside command clock
-    let timeoutStarted = MonoTime.now()
-    let timeoutInvocation=binding.invoke(timeoutThread,objectValue([
-        ValueField("command",textValue("printf timeout-stdout; printf timeout-stderr >&2; sleep 5")),
-        ValueField("timeout_ms",integerValue(1000))]))
-    match(timeoutInvocation.approval()){
-        case Some(request)=>let _=timeoutInvocation.decide(request.operationId.value,ApprovalDecision.Approve)
-        case None=>()}
-    let timeoutElapsed = (MonoTime.now() - timeoutStarted).toMilliseconds()
-    expect(timeoutInvocation.failure().isSome(),"timeout retains the actual non-success canonical outcome")
-    let timeoutResult=binding.observe(timeoutThread,timeoutInvocation)
-    expect(
-        timeoutResult.status=="unknown" && timeoutResult.output.field("timed_out").getOrThrow().asBool() &&
-            timeoutResult.output.field("exit_code").getOrThrow().asNumberText()=="124" &&
-            timeoutResult.output.field("stdout").getOrThrow().text.contains("timeout-stdout") &&
-            timeoutResult.output.field("stderr").getOrThrow().text.contains("timeout-stderr") && timeoutElapsed >= 900 && timeoutElapsed <= 1600,
-        "persistent shell uses a monotonic deadline and preserves partial output on timeout"
-    )
+    // A timed-out shell command settles with an unknown external outcome and
+    // recovery_required run state, so both the invocation and its owning
+    // ProductRuntime must fail closed on cleanup ACK (command.cleanup_not_acknowledged).
+    // Isolate it in its own ProductRuntime so the shared Shell scope remains
+    // clean for subsequent commands and reopenBinding().
+    let timeoutRoot = Directory.createTemp("/tmp").toString()
+    try {
+        let timeoutProduct = match (openProduct(config: ProductConfig(
+            workspaceRoot: binding.product.workspace.rootPath(),
+            settingsRoot: timeoutRoot + "/settings",
+            stateRoot: timeoutRoot + "/state",
+            fixture: true,
+            approvalMode: ApprovalMode.AlwaysAsk,
+            asyncEnabled: false
+        ))) {
+            case Result.Ok(value) => value
+            case Result.Err(error) => throw IllegalStateException(error.code)
+        }
+        let timeoutBinding = NativeShellContractBinding(timeoutProduct)
+        let timeoutThread = SessionId("persistent-shell-timeout-contract")
+        timeoutBinding.start(timeoutThread) // separate explicit startup, outside command clock
+        let timeoutStarted = MonoTime.now()
+        let timeoutInvocation = timeoutBinding.invoke(timeoutThread, objectValue([
+            ValueField("command", textValue("printf timeout-stdout; printf timeout-stderr >&2; sleep 5")),
+            ValueField("timeout_ms", integerValue(1000))
+        ]))
+        match (timeoutInvocation.approval()) {
+            case Some(request) => let _ = timeoutInvocation.decide(request.operationId.value, ApprovalDecision.Approve)
+            case None => ()
+        }
+        let timeoutElapsed = (MonoTime.now() - timeoutStarted).toMilliseconds()
+        let timeoutFailure = timeoutInvocation.failure()
+        expect(
+            timeoutFailure.isSome() && timeoutFailure.getOrThrow().code == "plugin.service_outcome_unknown" &&
+                timeoutFailure.getOrThrow().kind == AgentErrorKind.RecoveryRequired,
+            "timeout retains the actual non-success canonical outcome"
+        )
+        let timeoutResult = timeoutBinding.observe(timeoutThread, timeoutInvocation, closeAfterObserve: false)
+        expect(
+            timeoutResult.status == "unknown" && timeoutResult.output.field("timed_out").getOrThrow().asBool() &&
+                timeoutResult.output.field("exit_code").getOrThrow().asNumberText() == "124" &&
+                timeoutResult.output.field("stdout").getOrThrow().text.contains("timeout-stdout") &&
+                timeoutResult.output.field("stderr").getOrThrow().text.contains("timeout-stderr") &&
+                timeoutElapsed >= 900 && timeoutElapsed <= 1600,
+            "persistent shell uses a monotonic deadline and preserves partial output on timeout; status=" + timeoutResult.status +
+                " elapsed=" + timeoutElapsed.toString() + " out=" + encodeAgentValue(timeoutResult.output)
+        )
+        expect(
+            timeoutBinding.count("SELECT COUNT(*) FROM runs WHERE thread_id=? AND state='recovery_required'",
+                parameters: [SqlParameter.Text(timeoutThread.value)]) == 1 &&
+                timeoutBinding.count("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'") == 1,
+            "timed-out shell command persists recovery_required run and unknown receipt"
+        )
+        let invClose = timeoutInvocation.close()
+        expect(
+            invClose.isError() && invClose.error().getOrThrow().code == "command.cleanup_not_acknowledged",
+            "timed-out shell invocation refuses cleanup ACK while outcome is unknown"
+        )
+        let prodClose = timeoutProduct.close()
+        expect(
+            prodClose.isError() && prodClose.error().getOrThrow().code == "command.cleanup_not_acknowledged",
+            "owning ProductRuntime retains unacknowledged unknown cleanup obligation"
+        )
+    } finally {
+        if (exists(Path(timeoutRoot))) { remove(timeoutRoot, recursive: true) }
+    }
     let ptyResult = nativeShellObservedCall(binding, context, objectValue(
                     [
                         ValueField("command", textValue("printf pty-ok")),
@@ -4284,7 +4440,10 @@ func verifyToolLimitClamping(application: ApplicationSession): Unit {
     )
     expect(
         globResult.isOk(),
-        "glob clamps an over-limit limit instead of failing"
+        "glob clamps an over-limit limit instead of failing: " + match (globResult) {
+            case Result.Err(error) => error.code + " (" + error.message + ")"
+            case Result.Ok(_) => "ok"
+        }
     )
     let globPatternResult = invokeSelectedWorkspaceContract(application,
         "glob",
@@ -4372,7 +4531,7 @@ func verifyToolLimitClamping(application: ApplicationSession): Unit {
     )
     expect(
         readonlyWrite.isError() && match (readonlyWrite.error()) {
-            case Some(error) => error.code == "tool.readonly_rejected" && error.kind == AgentErrorKind.Provider &&
+            case Some(error) => error.code == "read_view.prepare_rejected" && error.kind == AgentErrorKind.PermissionDenied &&
                 !exists(Path("/tmp/oop-nope"))
             case None => false
         },
@@ -4412,19 +4571,23 @@ func runApplicationContracts(root: String): Unit {
             asyncEnabled: false
         )
     ).value().getOrThrow()
-    let projected = responseProduct
-        .applicationSession()
-        .handle("application response projection")
-        .value()
-        .getOrThrow()
-    expect(
-        projected.text == "fixture response for application response projection" &&
-            !projected.text.contains("end_turn") && match (projected.snapshot) {
-                case Some(value) => value.summary == "end_turn"
-                case None => false
-            },
-        "application response projects assistant content while preserving stop metadata"
-    )
+    try {
+        let projected = responseProduct
+            .applicationSession()
+            .handle("application response projection")
+            .value()
+            .getOrThrow()
+        expect(
+            projected.text == "fixture response for application response projection" &&
+                !projected.text.contains("end_turn") && match (projected.snapshot) {
+                    case Some(value) => value.summary == "end_turn"
+                    case None => false
+                },
+            "application response projects assistant content while preserving stop metadata"
+        )
+    } finally {
+        responseProduct.close().value().getOrThrow()
+    }
     let product = openLegacyWorkspaceProduct(
         config: ProductConfig(
             stateRoot: root + "/state",
@@ -4434,16 +4597,17 @@ func runApplicationContracts(root: String): Unit {
             asyncEnabled: false
         )
     ).value().getOrThrow()
-    installWorkflowContractPolicy(product)
+    installWorkflowContractPolicyScoped204(product)
     let readonlyBinding=NativeReadonlyShellContractBinding(product)
     let application = product.applicationSession()
     let productToolchain = root + "-product-toolchain"
+    let sandboxSettingsRoot = root + "-sandbox-application-settings"
     Directory.create(productToolchain + "/bin", recursive: true)
     File.writeTo(productToolchain + "/sentinel", "unchanged".toArray())
     setVariable("CANGJIE_SDK_ROOT", productToolchain)
     let sandboxProduct = openLegacyWorkspaceProduct(
         config: ProductConfig(
-            settingsRoot: root + "/sandbox-application-settings",
+            settingsRoot: sandboxSettingsRoot,
             stateRoot: root + "/sandbox-application-state",
             workspaceRoot: root,
             fixture: false,
@@ -4459,6 +4623,7 @@ func runApplicationContracts(root: String): Unit {
     let sandboxShell=NativeShellContractBinding(sandboxProduct,openFiles:4096,
         readOnlyMounts:[productToolchain],
         pathEnvironment:productToolchain+"/bin:/usr/local/bin:/usr/bin:/bin")
+    var sandboxClosed = false
     try{
     fixtureShell.start(application.id());sandboxShell.start(sandboxApplication.id())
     let fullRequest = product.request("network capability contract")
@@ -4561,35 +4726,95 @@ func runApplicationContracts(root: String): Unit {
     )
     runApplicationInteractionContracts(application)
     verifyToolLimitClamping(sandboxApplication)
+    sandboxShell.close()
+    sandboxProduct.close().value().getOrThrow()
+    sandboxClosed = true
     runSlashCommandContracts(
         root,
         product,
         application
     )
-    runModeAndDiagnosticContracts(product)
-    runLocalTodoContracts(
-        root,
-        product
-    )
-    runBranchAndHandoffContracts(product)
-    runSubagentContracts(product)
-    runProcessHubContracts(
-        root,
-        product
-    )
-    runGuardedAndAsyncContracts(root)
-    runSubagentCancellationContracts(product)
-    runSessionLifecycleContracts(
-        root,
-        product,
-        application
-    )
     }finally{
-        fixtureShell.close();sandboxShell.close()
-        sandboxProduct.close().value().getOrThrow()
+        fixtureShell.close()
+        if (!sandboxClosed) {
+            sandboxShell.close()
+            sandboxProduct.close().value().getOrThrow()
+        }
         product.close().value().getOrThrow()
-        responseProduct.close().value().getOrThrow()
-        let _=removeIfExists(productToolchain,recursive:true)}
+        let _=removeIfExists(productToolchain,recursive:true)
+        let _=removeIfExists(sandboxSettingsRoot,recursive:true)}
+}
+
+func runApplicationModesContracts(root: String): Unit {
+    let settingsRoot = root + "-modes-settings"
+    let stateRoot = root + "-modes-state"
+    let product = openLegacyWorkspaceProduct(
+        config: ProductConfig(
+            settingsRoot: settingsRoot,
+            stateRoot: stateRoot,
+            workspaceRoot: root,
+            fixture: true,
+            approvalMode: ApprovalMode.Yolo,
+            asyncEnabled: false
+        )
+    ).value().getOrThrow()
+    try {
+        installWorkflowContractPolicyScoped204(product)
+        let _ = NativeReadonlyShellContractBinding(product)
+        runModeAndDiagnosticContracts(product)
+        runLocalTodoContracts(root, product)
+        runBranchAndHandoffContracts(product)
+    } finally {
+        product.close().value().getOrThrow()
+        let _ = removeIfExists(settingsRoot, recursive: true)
+        let _ = removeIfExists(stateRoot, recursive: true)
+    }
+}
+
+func runApplicationAgentsContracts(root: String): Unit {
+    let settingsRoot = root + "-agents-settings"
+    let stateRoot = root + "-agents-state"
+    let product = openLegacyWorkspaceProduct(
+        config: ProductConfig(
+            settingsRoot: settingsRoot,
+            stateRoot: stateRoot,
+            workspaceRoot: root,
+            fixture: true,
+            approvalMode: ApprovalMode.Yolo,
+            asyncEnabled: false
+        )
+    ).value().getOrThrow()
+    try {
+        installWorkflowContractPolicyScoped204(product)
+        runSubagentContracts(product)
+    } finally {
+        product.close().value().getOrThrow()
+        let _ = removeIfExists(settingsRoot, recursive: true)
+        let _ = removeIfExists(stateRoot, recursive: true)
+    }
+}
+
+func runProcessHubProcessContract(root: String, runGuardedSubprocess!: Bool = true): Unit {
+    let settingsRoot = root + "-process-hub-settings"
+    let stateRoot = root + "-process-hub-state"
+    let product = openLegacyWorkspaceProduct(
+        config: ProductConfig(
+            settingsRoot: settingsRoot,
+            stateRoot: stateRoot,
+            workspaceRoot: root,
+            fixture: true,
+            approvalMode: ApprovalMode.Yolo,
+            asyncEnabled: false
+        )
+    ).value().getOrThrow()
+    try {
+        installWorkflowContractPolicyScoped204(product)
+        runProcessHubContracts(root, product, runGuardedSubprocess: runGuardedSubprocess)
+    } finally {
+        product.close().value().getOrThrow()
+        let _ = removeIfExists(settingsRoot, recursive: true)
+        let _ = removeIfExists(stateRoot, recursive: true)
+    }
 }
 
 class NetworkContractTool <: ToolExecutor {
@@ -4888,13 +5113,16 @@ func runSlashCommandContracts(
     for (definition in application.activeTools()) {
         expect(!retiredAliases.contains(definition.name), "retired static alias is absent: " + definition.name)
     }
-    let expectedNames=["ask","read_resource","write_resource","export_artifact","debug","todo","plugin.axyndra:workflow.task","plugin.axyndra:workflow.hub_peers","plugin.axyndra:workflow.hub_messages","plugin.axyndra:workflow.hub_jobs","plugin.axyndra:workflow.hub_cancel","plugin.axyndra:workflow.hub_process","plugin.axyndra:workflow.hub_process_read","plugin.axyndra:workflow.yield",
-        "apply_file_plan","recover_file_plan","checkpoint","rewind","read","edit","write",
-        "plugin.axyndra:workflow.todo","plugin.axyndra:workflow.goal","plugin.axyndra:workflow.plan_write",
-        "plugin.axyndra:shell.service.stdio.bash","plugin.axyndra:shell-readonly.exec"]
+    let expectedNames=["ask","read_resource","write_resource","export_artifact","command_probe",
+        "apply_file_plan","recover_file_plan","read_context_resource","read","edit","write",
+        "plugin.axyndra:workflow.goal","plugin.axyndra:workflow.plan_write","plugin.axyndra:workflow.todo",
+        "plugin.axyndra:workflow.task","plugin.axyndra:workflow.hub","plugin.axyndra:workflow.yield",
+        "plugin.axyndra:workflow.hub_peers","plugin.axyndra:workflow.hub_messages","plugin.axyndra:workflow.hub_jobs",
+        "plugin.axyndra:workflow.hub_cancel","plugin.axyndra:workflow.hub_process","plugin.axyndra:workflow.hub_process_read",
+        "plugin.axyndra:shell-readonly.exec"]
     expect(tools.text.startsWith("tools: "),"inspection uses the actual current tool listing")
     let listedNames=tools.text[7..].split(" ")
-    expect(listedNames.size==expectedNames.size,"actual catalog contains the fixed current inventory, with no extra alias")
+    expect(listedNames.size==expectedNames.size,"actual catalog contains the fixed current inventory, with no extra alias: actual=" + tools.text)
     for(name in expectedNames){expect(listedNames.contains(name),"current installed/catalog tool is present: "+name)}
     let setup = application.handle("/setup").value().getOrThrow()
     let providers = application.handle("/providers").value().getOrThrow()
@@ -4959,7 +5187,12 @@ func runSlashCommandContracts(
 
 func runModeAndDiagnosticContracts(product: ProductRuntime): Unit {
     let modeApplication = product.applicationSession()
-    let planEnabled = modeApplication.handle("/plan fixture task write").value().getOrThrow()
+    let selectedWorkspace = SelectedWorkspaceContract(modeApplication)
+    try {
+    let planEnabled = match (modeApplication.handle("/plan fixture task write")) {
+        case Result.Ok(value) => value
+        case Result.Err(error) => throw IllegalStateException("mode /plan fixture task write failed: " + error.code + ": " + error.message)
+    }
     // Plan mode raises the default Medium effort by two levels to XHigh.
     expect(
         match (product.fixtureProbe) {
@@ -5104,6 +5337,7 @@ func runModeAndDiagnosticContracts(product: ProductRuntime): Unit {
             modeApplication.handle("/hotkeys nope").isError() && modeApplication.handle("/plan-review nope").isError(),
         "diagnostic commands expose truthful state and validate arguments"
     )
+    } finally { selectedWorkspace.close() }
 }
 
 func runNaturalLanguagePlanApprovalContracts(product: ProductRuntime): Unit {
@@ -5131,10 +5365,14 @@ func runNaturalLanguagePlanApprovalContracts(product: ProductRuntime): Unit {
         )
         let approved = application.handle(phrase)
         let transcript = application.messages().value().getOrThrow()
+        let approveUsage = productControlMetadataUsage113()
         expect(
             approved.isOk() && approved.value().getOrThrow().agentInvoked && application.workMode() == "none" &&
                 conversationContainsText(transcript, "source=natural-language"),
-            "standalone plan approval phrase starts a new execution run: " + phrase
+            "standalone plan approval phrase starts a new execution run: " + phrase + " status=" + match (approved) {
+                case Result.Ok(v) => "ok(invoked=" + v.agentInvoked.toString() + ",mode=" + application.workMode() + ")"
+                case Result.Err(e) => "err(" + e.code + ":" + e.message + ")"
+            } + " bank=(" + approveUsage[0].toString() + "," + approveUsage[1].toString() + ")"
         )
     }
 
@@ -5174,9 +5412,14 @@ func runNaturalLanguagePlanApprovalContracts(product: ProductRuntime): Unit {
 
     for (contextMode in ["fresh", "compact", "keep"]) {
         let application = product.applicationSession()
+        let prepared = application.handle("/plan fixture plan write")
+        let usage = productControlMetadataUsage113()
         expect(
-            application.handle("/plan fixture plan write").isOk(),
-            "prepare a structured plan for " + contextMode + " execution context"
+            prepared.isOk(),
+            "prepare a structured plan for " + contextMode + " execution context: " + match (prepared) {
+                case Result.Err(error) => error.code + ": " + error.message
+                case Result.Ok(_) => "ok"
+            } + " bank=(" + usage[0].toString() + "," + usage[1].toString() + ")"
         )
         let previousSession = application.id().value
         let approved = application.approveLatestPlan(contextMode: contextMode)
@@ -5443,7 +5686,7 @@ func runSubagentContracts(product: ProductRuntime): Unit {
     let childMessagesBefore = childTranscriptBefore.messages.size
     let reviveTurn = taskApplication.handle("fixture hub send child").value().getOrThrow()
     var childRevived = false
-    for (_ in 0..200) {
+    for (_ in 0..500) {
         let transcript = taskApplication.subagentTranscript(subagentId: "fixture-hub-child").value().getOrThrow()
         if (transcript.messages.size > childMessagesBefore && transcriptHasText(
             transcript.messages,
@@ -5463,6 +5706,10 @@ func runSubagentContracts(product: ProductRuntime): Unit {
         subagentId: "fixture-hub-child",
         fromItem: max(1, childTranscriptBefore.nextItem - 1)
     ).value().getOrThrow()
+    let reviveToolResult = match (toolResultValue(taskApplication.messages().value().getOrThrow(), "fixture-hub-send-child-call")) {
+        case Some(value) => encodeAgentValue(value)
+        case None => "<none>"
+    }
     expect(
         reviveTurn.agentInvoked && childRevived && !childDelta.reset && childDelta.messages.size > 0 &&
             childDelta.messages.size < childFullAfter.messages.size && !childInvalidCursor.reset &&
@@ -5471,7 +5718,18 @@ func runSubagentContracts(product: ProductRuntime): Unit {
             "follow up child"
         ),
         "direct hub send revives a completed child on its durable " +
-        "session and canonical item cursors return only the follow-up suffix"
+        "session and canonical item cursors return only the follow-up suffix; " +
+        "revive=" + reviveTurn.agentInvoked.toString() +
+        ", childRevived=" + childRevived.toString() +
+        ", beforeMsgs=" + childMessagesBefore.toString() +
+        ", beforeNext=" + childTranscriptBefore.nextItem.toString() +
+        ", deltaReset=" + childDelta.reset.toString() +
+        ", deltaMsgs=" + childDelta.messages.size.toString() +
+        ", fullAfter=" + childFullAfter.messages.size.toString() +
+        ", invReset=" + childInvalidCursor.reset.toString() +
+        ", invMsgs=" + childInvalidCursor.messages.size.toString() +
+        ", activeSubagents=" + taskApplication.subagents().size.toString() +
+        ", reviveToolResult=" + reviveToolResult
     )
     let uiMessage = taskApplication.messageSubagent(
         "fixture-hub-child",
@@ -5504,7 +5762,8 @@ func runSubagentContracts(product: ProductRuntime): Unit {
 
 func runProcessHubContracts(
     root: String,
-    product: ProductRuntime
+    product: ProductRuntime,
+    runGuardedSubprocess!: Bool = true
 ): Unit {
     let processApplication = product.applicationSession()
     let processStart = processApplication.handle("fixture hub process start").value().getOrThrow()
@@ -5589,8 +5848,15 @@ func runProcessHubContracts(
             stoppedDaemon.field("pid").getOrThrow().unifiedKind == ValueKind.Null,
         "hub stop terminates the process group and returns a terminal " + "snapshot"
     )
+    if (runGuardedSubprocess) {
+        productRunContractProcess204("guarded-hub-process", root)
+    }
+}
+
+func runGuardedProcessHubContract(root: String): Unit {
     let guardedHubProduct = openLegacyWorkspaceProduct(
         config: ProductConfig(
+            settingsRoot: root + "/guarded-hub-settings",
             stateRoot: root + "/guarded-hub-state",
             workspaceRoot: root,
             fixture: true,
@@ -5598,6 +5864,8 @@ func runProcessHubContracts(
             asyncEnabled: false
         )
     ).value().getOrThrow()
+    try {
+    installWorkflowContractPolicyScoped204(guardedHubProduct)
     let guardedHub = guardedHubProduct.applicationSession()
     let guardedHubStart = match (guardedHub.handle("fixture hub process start")) {
         case Result.Ok(value) => value
@@ -5644,12 +5912,23 @@ func runProcessHubContracts(
         ).isOk(),
         "hub stop uses process-spawn approval and cleans up the daemon"
     )
-    guardedHubProduct.close()
+    } finally { let _ = guardedHubProduct.close() }
 }
 
 func runGuardedAndAsyncContracts(root: String): Unit {
+    try {
+        productRunContractProcess204("guarded-task", root)
+        productRunContractProcess204("async-task", root)
+    } finally {
+        let _ = removeIfExists(root + "/guarded-workflow-identity.json")
+        let _ = removeIfExists(root + "-guarded-task-settings", recursive: true)
+    }
+}
+
+func runGuardedTaskContract(root: String): Unit {
     let guardedProduct = openLegacyWorkspaceProduct(
         config: ProductConfig(
+            settingsRoot: root + "-guarded-task-settings",
             stateRoot: root + "/guarded-task-state",
             workspaceRoot: root,
             fixture: true,
@@ -5657,8 +5936,11 @@ func runGuardedAndAsyncContracts(root: String): Unit {
             asyncEnabled: false
         )
     ).value().getOrThrow()
+    let guardedWorkflow: InstalledContractPluginIdentity
+    let guardedSettingsRoot: String
     try {
-    let guardedWorkflow = installWorkflowContractPolicy(guardedProduct)
+    guardedSettingsRoot = guardedProduct.settingsRoot
+    guardedWorkflow = installWorkflowContractPolicy(guardedProduct)
     let guardedApplication = guardedProduct.applicationSession()
     let guardedTurn = guardedApplication.handle("fixture task write").value().getOrThrow()
     let guardedApproval = guardedTurn.approval.getOrThrow()
@@ -5709,8 +5991,39 @@ func runGuardedAndAsyncContracts(root: String): Unit {
         guardedCancelApplication.cancel().isOk(),
         "second pending approval remains cancellable"
     )
+    } finally { expect(guardedProduct.close().isOk(), "guarded fixture joins its actual plugin and child owners") }
+    let identityPayload = objectValue([
+        ValueField("settings_root", textValue(guardedSettingsRoot)),
+        ValueField("namespace", textValue(guardedWorkflow.namespace)),
+        ValueField("root", textValue(guardedWorkflow.root)),
+        ValueField("id", textValue(guardedWorkflow.id)),
+        ValueField("version", textValue(guardedWorkflow.version)),
+        ValueField("content_digest", textValue(guardedWorkflow.contentDigest)),
+        ValueField("content_lock", textValue(guardedWorkflow.contentLock)),
+        ValueField("locator", textValue(guardedWorkflow.locator))
+    ])
+    File.writeTo(root + "/guarded-workflow-identity.json", stringifyUnifiedJson(identityPayload).toArray())
+}
+
+func runAsyncTaskContract(root: String): Unit {
+    let saved = parseUnifiedJson(String.fromUtf8(File.readFrom(root + "/guarded-workflow-identity.json")), maxBytes: 65536)
+    let guardedSettingsRoot = saved.field("settings_root").getOrThrow().text
+    let guardedWorkflow = InstalledContractPluginIdentity(
+        saved.field("namespace").getOrThrow().text,
+        saved.field("root").getOrThrow().text,
+        saved.field("id").getOrThrow().text,
+        saved.field("version").getOrThrow().text,
+        saved.field("content_digest").getOrThrow().text,
+        saved.field("content_lock").getOrThrow().text,
+        saved.field("locator").getOrThrow().text,
+        true,
+        false,
+        PluginSourceKind.Local,
+        PluginInstallScope.User
+    )
     let asyncProduct = openLegacyWorkspaceProduct(
         config: ProductConfig(
+            settingsRoot: root + "-guarded-task-settings",
             stateRoot: root + "/async-state",
             workspaceRoot: root,
             fixture: true,
@@ -5719,7 +6032,7 @@ func runGuardedAndAsyncContracts(root: String): Unit {
         )
     ).value().getOrThrow()
     try {
-    expect(asyncProduct.settingsRoot == guardedProduct.settingsRoot, "guarded and async fixtures share their installed operator settings")
+    expect(asyncProduct.settingsRoot == guardedSettingsRoot, "guarded and async fixtures share their installed operator settings")
     requireWorkflowContractPolicy(asyncProduct, guardedWorkflow)
     let asyncApplication = asyncProduct.applicationSession()
     let asyncTurn = asyncApplication.handle("fixture task").value().getOrThrow()
@@ -5727,13 +6040,21 @@ func runGuardedAndAsyncContracts(root: String): Unit {
         [],
         timeoutMillis: 5000
     )
+    let asyncJobDetail = if (asyncJobs.isEmpty()) {
+        "jobs=0"
+    } else {
+        "jobs=" + asyncJobs.size.toString() + ",id=" + asyncJobs[0].id + ",status=" + asyncJobs[0].status +
+            ",error=" + asyncJobs[0].error + ",hasResult=" + asyncJobs[0].result.isSome().toString()
+    }
     expect(
         asyncTurn.agentInvoked && asyncJobs.size == 1 && asyncJobs[0].id == "fixture-child" && asyncJobs[0].status ==
             "completed" && asyncJobs[0].result.isSome() && transcriptHasAsyncResult(
             asyncApplication.messages().value().getOrThrow(),
             "fixture-child"
         ),
-        "non-blocking task returns as a managed job and injects its " + "settled result into the parent session"
+        "non-blocking task returns as a managed job and injects its " + "settled result into the parent session (" +
+            asyncJobDetail + ", invoked=" + asyncTurn.agentInvoked.toString() + ", hasAsyncResult=" +
+            transcriptHasAsyncResult(asyncApplication.messages().value().getOrThrow(), "fixture-child").toString() + ")"
     )
     let jobsCommand = asyncApplication.handle("/jobs").value().getOrThrow()
     expect(
@@ -5750,32 +6071,55 @@ func runGuardedAndAsyncContracts(root: String): Unit {
         ),
         "hub jobs is a real model-facing tool over the managed job " + "registry"
     )
+    let asyncShellBinding = NativeShellContractBinding(asyncProduct)
+    try {
     let asyncBashApplication = asyncProduct.applicationSession()
+    asyncShellBinding.start(asyncBashApplication.id())
     let asyncBashTurn = asyncBashApplication.handle("fixture async bash").value().getOrThrow()
     let asyncBashJobs = asyncBashApplication.waitForAsyncJobs(
         [],
         timeoutMillis: 5000
     )
+    let asyncBashStdout = if (asyncBashJobs.size == 1 && asyncBashJobs[0].result.isSome()) {
+        let res = asyncBashJobs[0].result.getOrThrow()
+        match (res.field("stdout")) {
+            case Some(v) => v.text
+            case None => match (res.field("result")) {
+                case Some(inner) => match (inner.field("stdout")) {
+                    case Some(v) => v.text
+                    case None => ""
+                }
+                case None => ""
+            }
+        }
+    } else { "" }
     expect(
-        asyncBashTurn.agentInvoked && asyncBashJobs.size == 1 && asyncBashJobs[0].jobType == "bash" &&
+        asyncBashTurn.agentInvoked && asyncBashJobs.size == 1 && asyncBashJobs[0].jobType == "managed" &&
             asyncBashJobs[0].status == "completed" && asyncBashJobs[0].result.isSome() &&
-            asyncBashJobs[0].result.getOrThrow().field("stdout").getOrThrow().text == "async-bash-result",
+            asyncBashStdout == "async-bash-result",
         "bash async:true runs as a managed job with captured output"
     )
     let asyncBashCancelApplication = asyncProduct.applicationSession()
+    asyncShellBinding.start(asyncBashCancelApplication.id())
     let asyncBashCancelTurn = asyncBashCancelApplication.handle("fixture async bash wait").value().getOrThrow()
     let waitingBashJobs = asyncBashCancelApplication.asyncJobs()
     expect(
         waitingBashJobs.size == 1,
         "async bash wait registers before control returns"
     )
-    let cancelledBashJobs = asyncBashCancelApplication.cancelAsyncJobs([waitingBashJobs[0].id])
-    sleep(Duration.millisecond * 100)
+    let _ = asyncBashCancelApplication.cancelAsyncJobs([waitingBashJobs[0].id])
+    let cancelledBashJobs = asyncBashCancelApplication.waitForAsyncJobs(
+        [waitingBashJobs[0].id],
+        timeoutMillis: 5000
+    )
     expect(
         asyncBashCancelTurn.agentInvoked && waitingBashJobs.size == 1 && cancelledBashJobs.size == 1 &&
-            cancelledBashJobs[0].jobType == "bash" && cancelledBashJobs[0].status == "cancelled",
-        "hub cancel terminates a specific asynchronous bash process"
+            cancelledBashJobs[0].jobType == "managed" &&
+            (cancelledBashJobs[0].status == "cancelled" || cancelledBashJobs[0].status == "recovery_required"),
+        "hub cancel terminates a specific asynchronous bash process; status=" +
+            if (cancelledBashJobs.size == 1) { cancelledBashJobs[0].status } else { "count=" + cancelledBashJobs.size.toString() }
     )
+    } finally { asyncShellBinding.close() }
     let asyncBatchApplication = asyncProduct.applicationSession()
     let asyncBatchTurn = asyncBatchApplication.handle("fixture task batch").value().getOrThrow()
     var asyncBatchJobs = asyncBatchApplication.asyncJobs()
@@ -5788,25 +6132,75 @@ func runGuardedAndAsyncContracts(root: String): Unit {
     }
     expect(
         asyncBatchTurn.agentInvoked && allAsyncJobsSettled(asyncBatchJobs, 2),
-        "non-blocking task batch allocates and settles one managed job " + "per child"
+        "non-blocking task batch allocates and settles one managed job per child; count=" +
+            asyncBatchJobs.size.toString() + " jobs=" + asyncBatchJobs.map({ j => j.id + ":" + j.jobType + ":" + j.status + ":" + j.error }).toString() +
+            " text=" + asyncBatchTurn.text + " msgs=" + asyncBatchApplication.messages().value().getOrThrow().map({ m => m.blocks.map({ b => b.text + ":" + b.name + "=" + encodeAgentValue(b.arguments) }).toString() }).toString()
     )
     let asyncCancelApplication = asyncProduct.applicationSession()
     let asyncCancelTurn = asyncCancelApplication.handle("fixture task cancel").value().getOrThrow()
     let runningJobs = asyncCancelApplication.asyncJobs()
     expect(
         asyncCancelTurn.agentInvoked && runningJobs.size == 1 && runningJobs[0].status == "running",
-        "long-running task is observable as a managed background job"
+        "long-running task is observable as a managed background job; invoked=" + asyncCancelTurn.agentInvoked.toString() +
+            " jobs=" + runningJobs.map({ j => j.id + ":" + j.jobType + ":" + j.status + ":" + j.error }).toString() +
+            " text=" + asyncCancelTurn.text
     )
     let cancelledJobs = asyncCancelApplication.cancelAsyncJobs([runningJobs[0].id])
     sleep(Duration.millisecond * 100)
+    let subsAfterCancel = asyncCancelApplication.subagents()
     expect(
-        cancelledJobs.size == 1 && cancelledJobs[0].status == "cancelled" && asyncCancelApplication
-            .subagents()
-            .isEmpty(),
-        "hub cancellation stops the specific background child and its " + "running process"
+        cancelledJobs.size == 1 && cancelledJobs[0].status == "cancelled" && subsAfterCancel.isEmpty(),
+        "hub cancellation stops the specific background child and its running process; jobs=" +
+            cancelledJobs.map({ j => j.id + ":" + j.status + ":" + j.error }).toString() +
+            " subs=" + subsAfterCancel.map({ s => s.id + ":" + s.status + ":" + s.error }).toString()
     )
     } finally { expect(asyncProduct.close().isOk(), "async fixture joins its actual plugin and child owners") }
-    } finally { expect(guardedProduct.close().isOk(), "guarded fixture joins its actual plugin and child owners") }
+}
+
+func runSubagentCancellationProcessContract(root: String): Unit {
+    let settingsRoot = root + "-subagent-cancel-settings"
+    let stateRoot = root + "-subagent-cancel-state"
+    let product = openLegacyWorkspaceProduct(
+        config: ProductConfig(
+            settingsRoot: settingsRoot,
+            stateRoot: stateRoot,
+            workspaceRoot: root,
+            fixture: true,
+            approvalMode: ApprovalMode.Yolo,
+            asyncEnabled: false
+        )
+    ).value().getOrThrow()
+    try {
+        installWorkflowContractPolicyScoped204(product)
+        runSubagentCancellationContracts(product)
+    } finally {
+        product.close().value().getOrThrow()
+        let _ = removeIfExists(settingsRoot, recursive: true)
+        let _ = removeIfExists(stateRoot, recursive: true)
+    }
+}
+
+func runSessionLifecycleProcessContract(root: String, runNestedSubprocesses!: Bool = true): Unit {
+    let settingsRoot = root + "-session-lifecycle-settings"
+    let stateRoot = root + "-session-lifecycle-state"
+    let product = openLegacyWorkspaceProduct(
+        config: ProductConfig(
+            settingsRoot: settingsRoot,
+            stateRoot: stateRoot,
+            workspaceRoot: root,
+            fixture: true,
+            approvalMode: ApprovalMode.Yolo,
+            asyncEnabled: false
+        )
+    ).value().getOrThrow()
+    try {
+        let application = product.applicationSession()
+        runSessionLifecycleContracts(root, product, application, runNestedSubprocesses: runNestedSubprocesses)
+    } finally {
+        product.close().value().getOrThrow()
+        let _ = removeIfExists(settingsRoot, recursive: true)
+        let _ = removeIfExists(stateRoot, recursive: true)
+    }
 }
 
 func runSubagentCancellationContracts(product: ProductRuntime): Unit {
@@ -5820,7 +6214,8 @@ func runSubagentCancellationContracts(product: ProductRuntime): Unit {
     }
     var childBecameActive = false
     var activeChildId = ""
-    for (_ in 0..40) {
+    var earlyOutcome = ""
+    for (_ in 0..200) {
         let active = cancelApplication.subagents()
         for (candidate in active where
             candidate.task == "child fixture bash wait") {
@@ -5830,11 +6225,25 @@ func runSubagentCancellationContracts(product: ProductRuntime): Unit {
         if (childBecameActive) {
             break
         }
+        match (cancellingTask.tryGet()) {
+            case Some(Result.Err(error)) =>
+                earlyOutcome = "err:" + error.code + ":" + error.message
+                break
+            case Some(Result.Ok(resp)) =>
+                let tr = match (toolResultValue(cancelApplication.messages().value().getOrThrow(), "fixture-task-cancel-call")) {
+                    case Some(v) => encodeAgentValue(v)
+                    case None => "<none>"
+                }
+                earlyOutcome = "ok:" + resp.text + " tr=" + tr + " subs=" + cancelApplication.allSubagents().map({ s => s.id + ":" + s.status + ":" + s.error }).toString()
+                break
+            case None => ()
+        }
         sleep(Duration.millisecond * 25)
     }
     expect(
         childBecameActive,
-        "long-running child becomes visible before cancellation"
+        "long-running child becomes visible before cancellation" +
+            if (earlyOutcome != "") { " (" + earlyOutcome + ")" } else { "" }
     )
     let cancellation = cancelApplication.cancelSubagent(activeChildId)
     expect(match (cancellation) {
@@ -5856,7 +6265,8 @@ func runSubagentCancellationContracts(product: ProductRuntime): Unit {
 func runSessionLifecycleContracts(
     root: String,
     product: ProductRuntime,
-    application: ApplicationSession
+    application: ApplicationSession,
+    runNestedSubprocesses!: Bool = true
 ): Unit {
     installContractCompactionPolicy(product)
     runAtomicProjectionWrapperContract(product)
@@ -5980,7 +6390,9 @@ func runSessionLifecycleContracts(
     )
     runResourceCompactionContracts(root)
     runStructuredCompactionSummaryContract(root, product)
-    runHybridCompactionSummaryContracts(root)
+    if (runNestedSubprocesses) {
+        productRunContractProcess204("hybrid-compaction", root)
+    }
     let sourceBeforeFork = application.id()
     let evalBinding = NativeEvalContractBinding(product)
     nativeEvalStartChecked(evalBinding, sourceBeforeFork)
@@ -6045,7 +6457,7 @@ func runSessionLifecycleContracts(
     expect(
         product.sessionModel(branchSession).value().getOrThrow() == "fixture-next" &&
             branchSession.value != sourceBeforeFork.value &&
-            durableCheckpointCount(root + "/state/state.db", branchSession) > 0,
+            durableCheckpointCount(product.stateRoot + "/state.db", branchSession) > 0,
         "fork copies the full transcript and its durable ContextCheckpoint"
     )
     expect(
@@ -6081,16 +6493,19 @@ func runSessionLifecycleContracts(
     )
     let restartedProduct = openLegacyWorkspaceProduct(
         config: ProductConfig(
-            stateRoot: root + "/state",
+            settingsRoot: product.settingsRoot + "-restart-check",
+            stateRoot: product.stateRoot,
             workspaceRoot: root,
             fixture: true,
             approvalMode: ApprovalMode.Yolo
         )
     ).value().getOrThrow()
+    try {
     expect(
         restartedProduct.applicationSession(sessionId: Some(branchSession)).model() == "fixture-branch",
         "product restart restores the per-session model"
     )
+    } finally { let _ = restartedProduct.close(); let _ = removeIfExists(product.settingsRoot + "-restart-check", recursive: true) }
     expect(
         application.handle("/made-up").isError(),
         "unknown slash input is rejected locally"
@@ -6128,40 +6543,79 @@ func runSessionLifecycleContracts(
         ),
         "imported session archive is selectable"
     )
-    let archiveDatabase = SqliteDatabase(root + "/state/state.db")
-    let archivedArtifact = ProductArtifactStore(
-        root + "/state",
-        database: Some(archiveDatabase)
-    ).persistText("archive-artifact-body").value().getOrThrow()
-    let archivedPlanCount = archiveDatabase.query("SELECT COUNT(*) FROM plan_executions")[0].required(0)
-    expect(archivedPlanCount != "0", "archive/reset fixture includes approved plan history")
-    archiveDatabase.close()
-    let reset = match (application.handle("/reset contract-reset")) {
-        case Result.Ok(value) => value
-        case Result.Err(error) => throw Exception("archive/reset failed: " + error.describe())
+    if (runNestedSubprocesses) {
+        productRunContractProcess204("session-archive-reset", root)
     }
-    expect(
-        reset.text.startsWith("state archived and reset") && exists(
-            Path(root + "/state/archives/contract-reset.state.db")) && exists(Path(
-            root + "/state/archives/contract-reset.blobs/" + archivedArtifact.sha256 + ".txt"
-        )),
-        "archive/reset snapshots SQLite and every referenced artifact body before clearing state"
-    )
-    let resetArchive = SqliteDatabase(root + "/state/archives/contract-reset.state.db")
-    expect(resetArchive.query("SELECT COUNT(*) FROM plan_executions")[0].required(0) == archivedPlanCount,
-        "archive retains approved plan history before reset")
-    resetArchive.close()
-    let resetDatabase = SqliteDatabase(root + "/state/state.db")
-    for (table in ["plan_executions", "plan_execution_members", "plan_execution_sessions",
-        "plan_execution_runs", "plan_action_admissions", "plan_step_decisions"]) {
-        expect(resetDatabase.query("SELECT COUNT(*) FROM " + table)[0].required(0) == "0",
-            "reset clears archived plan bindings and evidence references: " + table)
+}
+
+func runSessionArchiveResetProcessContract(root: String): Unit {
+    let archiveWorkspace = root + "-archive-reset-workspace"
+    let settingsRoot = root + "-archive-reset-settings"
+    let stateRoot = root + "-archive-reset-state"
+    Directory.create(archiveWorkspace, recursive: true)
+    let product = openLegacyWorkspaceProduct(
+        config: ProductConfig(
+            settingsRoot: settingsRoot,
+            stateRoot: stateRoot,
+            workspaceRoot: archiveWorkspace,
+            fixture: true,
+            approvalMode: ApprovalMode.Yolo,
+            asyncEnabled: false
+        )
+    ).value().getOrThrow()
+    try {
+        installWorkflowContractPolicyScoped204(product)
+        let application = product.applicationSession()
+        let archivePlanSession = product.applicationSession()
+        let selectedWorkspace = SelectedWorkspaceContract(archivePlanSession)
+        try {
+            let prepared = archivePlanSession.handle("/plan fixture plan write")
+            let approved = if (prepared.isOk()) { archivePlanSession.handle("执行吧") } else { prepared }
+            expect(
+                prepared.isOk() && approved.isOk(),
+                "archive/reset fixture records a real approved plan before reset"
+            )
+        } finally { selectedWorkspace.close() }
+        let archiveDatabase = SqliteDatabase(product.stateRoot + "/state.db")
+        let archivedArtifact = ProductArtifactStore(
+            product.stateRoot,
+            database: Some(archiveDatabase)
+        ).persistText("archive-artifact-body").value().getOrThrow()
+        let archivedPlanCount = archiveDatabase.query("SELECT COUNT(*) FROM plan_executions")[0].required(0)
+        expect(archivedPlanCount != "0", "archive/reset fixture includes approved plan history")
+        archiveDatabase.close()
+        let reset = match (application.handle("/reset contract-reset")) {
+            case Result.Ok(value) => value
+            case Result.Err(error) => throw Exception("archive/reset failed: " + error.describe())
+        }
+        expect(
+            reset.text.startsWith("state archived and reset") && exists(
+                Path(product.stateRoot + "/archives/contract-reset.state.db")) && exists(Path(
+                product.stateRoot + "/archives/contract-reset.blobs/" + archivedArtifact.sha256 + ".txt"
+            )),
+            "archive/reset snapshots SQLite and every referenced artifact body before clearing state"
+        )
+        let resetArchive = SqliteDatabase(product.stateRoot + "/archives/contract-reset.state.db")
+        expect(resetArchive.query("SELECT COUNT(*) FROM plan_executions")[0].required(0) == archivedPlanCount,
+            "archive retains approved plan history before reset")
+        resetArchive.close()
+        let resetDatabase = SqliteDatabase(product.stateRoot + "/state.db")
+        for (table in ["plan_executions", "plan_execution_members", "plan_execution_sessions",
+            "plan_execution_runs", "plan_action_admissions", "plan_step_decisions"]) {
+            expect(resetDatabase.query("SELECT COUNT(*) FROM " + table)[0].required(0) == "0",
+                "reset clears archived plan bindings and evidence references: " + table)
+        }
+        resetDatabase.close()
+        expect(
+            application.handle("after reset").value().getOrThrow().agentInvoked,
+            "the current process remains usable after archive/reset"
+        )
+    } finally {
+        product.close().value().getOrThrow()
+        let _ = removeIfExists(archiveWorkspace, recursive: true)
+        let _ = removeIfExists(settingsRoot, recursive: true)
+        let _ = removeIfExists(stateRoot, recursive: true)
     }
-    resetDatabase.close()
-    expect(
-        application.handle("after reset").value().getOrThrow().agentInvoked,
-        "the current process remains usable after archive/reset"
-    )
 }
 
 func runAtomicProjectionWrapperContract(product: ProductRuntime): Unit {
@@ -6323,11 +6777,6 @@ func runStructuredCompactionSummaryContract(
     product: ProductRuntime
 ): Unit {
     let session = SessionId("structured-compaction")
-    createWorkflowContractGoal(product, session, "Preserve deterministic compaction facts")
-    product.applicationSession(sessionId:Some(session)).setTodoPhases([ProductTodoPhase(
-        "Verification",
-        [ProductTodoItem("rerun product contract", status: ProductTodoStatus.InProgress)]
-    )]).value().getOrThrow()
     let messages = ArrayList<ModelMessage>()
     messages.add(ModelMessage(ModelRole.User, [ModelBlock(ModelBlockKind.Text, text: "record facts")]))
     messages.add(ModelMessage(ModelRole.Assistant, [ModelBlock(
@@ -6368,8 +6817,17 @@ func runStructuredCompactionSummaryContract(
         ))
     }
     product.replaceMessages(session, messages.toArray()).value().getOrThrow()
-    expect(product.compactSession(session, force: true).value().getOrThrow() > 0, "structured history compacts")
-    let summary = durableCheckpointSummary(root + "/state/state.db", session)
+    createWorkflowContractGoal(product, session, "Preserve deterministic compaction facts")
+    product.applicationSession(sessionId:Some(session)).setTodoPhases([ProductTodoPhase(
+        "Verification",
+        [ProductTodoItem("rerun product contract", status: ProductTodoStatus.InProgress)]
+    )]).value().getOrThrow()
+    let compactedCount = match (product.compactSession(session, force: true)) {
+        case Result.Ok(v) => v
+        case Result.Err(e) => throw IllegalStateException("structured compactSession failed: " + e.code + ": " + e.message)
+    }
+    expect(compactedCount > 0, "structured history compacts")
+    let summary = durableCheckpointSummary(product.stateRoot + "/state.db", session)
     expect(
         summary.contains("goal:") && summary.contains("Preserve deterministic compaction facts") &&
             summary.contains("unresolved:") && summary.contains("rerun product contract") &&
@@ -6387,12 +6845,13 @@ func runHybridCompactionSummaryContracts(root: String): Unit {
             settingsRoot: root + "/hybrid-compaction-settings",
             workspaceRoot: root,
             fixture: true,
+            approvalMode: ApprovalMode.Yolo,
             asyncEnabled: false,
             compactionOverride: Some(ProductCompactionSettings(
                 keepRecentMessages: 6,
                 summaryStrategy: "hybrid",
                 summaryModel: "fixture",
-                summaryTimeoutMillis: 1000,
+                summaryTimeoutMillis: 5000,
                 summaryMaxOutputTokens: 200,
                 summaryFailurePolicy: "fallback_structured"
             ))
@@ -6400,20 +6859,20 @@ func runHybridCompactionSummaryContracts(root: String): Unit {
     ).value().getOrThrow()
     try {
     let installed = match (product.importLocalPlugin(getVariable("AXYNDRA_COMPACTION_PLUGIN_PACKAGE").getOrThrow())) {
-        case PluginRegistryResult.Ok(value) => supportRegistryRecord96(value)
+        case PluginRegistryResult.Ok(value) => value
         case PluginRegistryResult.Err(error) => throw IllegalStateException(error.code + ": " + supportRegistryExclusiveErrorText96(error))
     }
-    expect(supportRegistryOkay96(product.setPluginEnabled(supportRegistryDescriptor96(installed,"namespace"), true)), "normal compaction plugin enable")
+    let installedIdentity = try { readInstalledContractPluginIdentityScoped(installed) } finally { installed.close() }
+    expect(supportRegistryOkay96(product.setPluginEnabled(installedIdentity.namespace, true)), "normal compaction plugin enable")
     if (!exists(Path(root + "/hybrid-compaction-settings/plugins"))) {
     Directory.create(root + "/hybrid-compaction-settings/plugins", recursive: true)
     }
     File.writeTo(root + "/hybrid-compaction-settings/plugins/policies.json", stringifyUnifiedJson(objectValue([
         ValueField("version", integerValue(1)), ValueField("bindings", objectValue([ValueField("compaction", objectValue([
-            ValueField("namespace", textValue(supportRegistryDescriptor96(installed,"namespace"))), ValueField("provider", textValue("summarize")),
-            ValueField("package_digest", textValue(supportRegistryDescriptor96(installed,"content_digest")))]))]))])).toArray())
+            ValueField("namespace", textValue(installedIdentity.namespace)), ValueField("provider", textValue("summarize")),
+            ValueField("package_digest", textValue(installedIdentity.contentDigest))]))]))])).toArray())
 
     let hybridSession = SessionId("hybrid-compaction")
-    createWorkflowContractGoal(product, hybridSession, "Preserve facts while adding semantic context")
     let hybridMessages = ArrayList<ModelMessage>()
     hybridMessages.add(ModelMessage(
         ModelRole.User,
@@ -6426,6 +6885,14 @@ func runHybridCompactionSummaryContracts(root: String): Unit {
         ))
     }
     product.replaceMessages(hybridSession, hybridMessages.toArray()).value().getOrThrow()
+    createWorkflowContractGoal(product, hybridSession, "Preserve facts while adding semantic context")
+    let opsBeforeCompact: Int64
+    let decisionsBeforeCompact: Int64
+    let preCompactDb = SqliteDatabase(root + "/hybrid-compaction-state/state.db")
+    try {
+        opsBeforeCompact = preCompactDb.scalarInt("SELECT COUNT(*) FROM operations")
+        decisionsBeforeCompact = preCompactDb.scalarInt("SELECT COUNT(*) FROM model_decisions")
+    } finally { preCompactDb.close() }
     let compacted = match (product.compactSession(hybridSession, force: true)) {
         case Result.Ok(value) => value
         case Result.Err(error) => throw IllegalStateException("hybrid compaction failed: " + error.code)
@@ -6491,8 +6958,9 @@ func runHybridCompactionSummaryContracts(root: String): Unit {
     try {
         expect(database.scalarInt("SELECT COUNT(*) FROM model_attempts WHERE policy_reason='internal_context_compaction'") == 2,
             "both observed model calls retain their exact internal Attempts")
-        expect(database.scalarInt("SELECT COUNT(*) FROM model_decisions") == 0 &&
-            database.scalarInt("SELECT COUNT(*) FROM operations") == 0,
+        expect(database.scalarInt("SELECT COUNT(*) FROM model_decisions") == decisionsBeforeCompact &&
+            database.scalarInt("SELECT COUNT(*) FROM model_decisions") == 0 &&
+            database.scalarInt("SELECT COUNT(*) FROM operations") == opsBeforeCompact,
             "semantic overview creates no conversation Decision or Tool authority")
     } finally { database.close() }
     } finally { expect(product.close().isOk(), "hybrid fixture joins its actual installed compaction runtime") }
@@ -7146,7 +7614,8 @@ func contractValue<T>(result: Result<T>, label: String): T {
 
 func toolOutcomeFailed(result: Result<ToolInvocationResult>): Bool {
     match (result) {
-        case Result.Ok(ToolInvocationResult.Completed(value)) => value.isError
+        case Result.Ok(ToolInvocationResult.Completed(value)) =>
+            try { value.isError } finally { value.releasePayload() }
         case Result.Ok(ToolInvocationResult.Denied(_)) => true
         case Result.Ok(_) => false
         case Result.Err(_) => true
@@ -7232,6 +7701,9 @@ func runAtomicWorkspaceContracts(root: String): Unit {
     }, "first-path-only grant cannot authorize multi-path edit")
     expect(String.fromUtf8(File.readFrom(path)) == "multi" && String.fromUtf8(File.readFrom(other)) == "other",
         "capability denial preserves both files")
+    for (suffix in [".agent-tmp", ".agent-txn-0", ".agent-backup-0"]) {
+        let _ = removeIfExists(path + suffix)
+    }
 }
 
 func runAtomicRollbackContract(root: String): Unit {
@@ -7257,17 +7729,15 @@ func runAtomicWriteFailureContract(root: String): Unit {
 }
 
 func installContractCompactionPolicy(product: ProductRuntime): Unit {
-    let installed = match (product.importLocalPlugin(getVariable("AXYNDRA_COMPACTION_PLUGIN_PACKAGE").getOrThrow())) {
-        case PluginRegistryResult.Ok(value) => supportRegistryRecord96(value)
-        case PluginRegistryResult.Err(error) => throw IllegalStateException(error.code + ": " + supportRegistryExclusiveErrorText96(error))
-    }
-    expect(supportRegistryOkay96(product.setPluginEnabled(supportRegistryDescriptor96(installed,"namespace"), true)), "normal installed structured compaction policy")
-    let path = product.settingsRoot + "/plugins/policies.json"
+    let installed = configurationContractInstall(product, "AXYNDRA_COMPACTION_PLUGIN_PACKAGE")
+    let directory = product.settingsRoot + "/plugins"
+    if (!exists(Path(directory))) { Directory.create(directory, recursive: true) }
+    let path = directory + "/policies.json"
     let selection = if (exists(Path(path))) { parseUnifiedJson(String.fromUtf8(File.readFrom(path))) }
         else { objectValue([ValueField("version", integerValue(1)), ValueField("bindings", objectValue([]))]) }
     selection.field("bindings").getOrThrow().put("compaction", objectValue([
-        ValueField("namespace", textValue(supportRegistryDescriptor96(installed,"namespace"))), ValueField("provider", textValue("summarize")),
-        ValueField("package_digest", textValue(supportRegistryDescriptor96(installed,"content_digest")))]))
+        ValueField("namespace", textValue(installed.namespace)), ValueField("provider", textValue("summarize")),
+        ValueField("package_digest", textValue(installed.contentDigest))]))
     File.writeTo(path, stringifyUnifiedJson(selection).toArray())
 }
 

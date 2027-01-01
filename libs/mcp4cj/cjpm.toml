@@ -7,8 +7,8 @@
   output-type = "static"
 
 [dependencies]
-  "yjson" = { git = "https://github.com/lIlIIlIll/yjson.git", tag = "0.1.0", output-type = "static" }
-  "yjson_support" = { path = "../yjson_support", output-type = "static" }
+  "oros" = { path = "../../vendor/oros/src/core", output-type = "static" }
+  "json_support" = { path = "../json_support", output-type = "static" }
   "jsonrpc4cj" = { path = "../jsonrpc4cj", output-type = "static" }
   "process4cj" = { path = "../process4cj", output-type = "static" }
 

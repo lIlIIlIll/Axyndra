@@ -9,8 +9,8 @@ import std.convert.*
 import std.fs.*
 import std.sync.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Content only, with bounded disk and fixed memory. This object never mints an
 // execution source, accepts a plugin path, or opens an existing blob for input.

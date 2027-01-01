@@ -1,8 +1,8 @@
 package tool_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Trusted adapter callbacks are attached to the actual catalog registration.
 // The request remains powerless data until the current Runtime, read policy,

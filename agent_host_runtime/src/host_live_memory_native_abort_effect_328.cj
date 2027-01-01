@@ -5,8 +5,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class HostLiveMemoryNativeAbortEffectDecoded328 {
     var value:Result<AgentValue>=hostPluginResourceError("plugin.live_effect_output_unpublished","actual effect output is not published")
@@ -98,7 +98,7 @@ public class HostLiveMemoryJournalNativeAbortEffectExecutor328 <: ToolExecutor &
             try{
                 let current:()->Result<Unit>={=>
                     if(revoked.load() || context.cancellation.isCancelled() ||
-                        (context.budget.deadlineMillis>0 && agentUtcMillis()>=context.budget.deadlineMillis) ||
+                        (ledgerDeadlineMillis(context.budget)>0 && agentUtcMillis()>=ledgerDeadlineMillis(context.budget)) ||
                         !context.capabilities.allows(CapabilityKind.ExtensionInvoke,resource:namespace)){
                         return hostPluginResourceError<Unit>("plugin.live_effect_cancelled","actual effect was cancelled, expired or revoked")}
                     configuration.validateTransferWitness()}

@@ -1,8 +1,8 @@
 package agent_extension_runtime
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Powerless immutable discovery. Invocation requires a real Model Attempt owner,
 // never a Tool/Service identity and never authority from this descriptor.

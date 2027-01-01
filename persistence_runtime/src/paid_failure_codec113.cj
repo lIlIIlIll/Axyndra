@@ -2,8 +2,8 @@ package persistence_runtime
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 
 // Only the opt-in complete MR18 DATA writer delegates to Runtime. The old

@@ -3,14 +3,14 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Called only after the actual Decision, Rejected Receipt and canonical paired
 // result have been checked in the existing Thread commit transaction. This
 // clears one waiting obligation; it never manufactures an approval or grant.
 func contextReadApprovalRefusalKnown(transaction: SqliteTransaction, transition: ThreadTransition,
-    result: ThreadItem, receipt: VNextOperationReceipt, operation: OperationId,
+    result: ThreadItem, receipt: OperationReceipt, operation: OperationId,
     plan: NormalizedOperationPlan, priorState: String): Bool {
     if (priorState != "waiting_approval" || operation.value != receipt.operationId.value ||
         receipt.outcome != OperationOutcome.Rejected || !isContextReadPlan(plan) ||
@@ -21,7 +21,6 @@ func contextReadApprovalRefusalKnown(transaction: SqliteTransaction, transition:
     let rows = transaction.query("SELECT o.tool_call_item_id,o.normalized_plan,call.payload,r.epoch " +
         "FROM operations o JOIN runs r ON r.id=o.run_id " +
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.normalized_plan=o.normalized_plan " +
-        "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state " +
         "JOIN items call ON call.id=o.tool_call_item_id AND call.thread_id=r.thread_id AND call.turn_id=r.turn_id " +
         "JOIN operation_receipts receipt ON receipt.operation_id=o.id AND receipt.id=e.reserved_receipt_id " +
         "WHERE o.id=? AND o.run_id=? AND o.state='committed' AND r.thread_id=? AND r.turn_id=? " +

@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Called after the existing complete executing ContextRead Source, plan,
 // state-register and handoff check, in the same canonical transaction. The

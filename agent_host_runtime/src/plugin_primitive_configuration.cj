@@ -10,8 +10,8 @@ import std.collection.*
 import std.convert.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This selection is operator data, not a Source or a delegation grant. Actual
 // ToolPipeline capabilities, canonical ParentIntent and Kernel child admission
@@ -273,19 +273,33 @@ class HostPrimitiveConfiguration111 {
         let loan=payment.deriveRetainedLease()
         var retained=false
         try {
-            // Pay the original snapshot nodes and the independent codec copy
-            // before constructing either graph. They share this installed bank.
-            loan.ensureRetainedPeak(encodedCeiling*16+nodeCeiling*512+1048576)
-            let value=build()
-            if(logicalJsonWriteReservationBytes(value,8388608)>encodedCeiling ||
-                logicalJsonValueNodeCount(value)>nodeCeiling){
-                throw IllegalStateException("actual observation exceeded its prepaid shape")}
-            let frozen=parseUnifiedJson(encodeAgentValue(value),maxBytes:8388608)
+            // Prepay the temporary build/encode/parse workspace on a separate
+            // producer child that closes once this helper returns, matching
+            // HostPrimitivePlanData111.installCopiedPlanFrame111. Only the
+            // actual retained frozen DOM remains charged on `loan`.
+            loan.ensureRetainedPeak(65536)
+            let producer=loan.deriveRetainedLease()
+            let frozen: AgentValue
+            try {
+                producer.ensureRetainedPeak(encodedCeiling*16+nodeCeiling*512+1048576)
+                frozen=retainObservationFrame111(encodedCeiling,nodeCeiling,loan,build)
+            } finally { producer.close() }
             let data=HostPrimitivePlanData111(loan,frozen)
             planLock.lock()
             try{copiedPlans.add(data);retained=true}finally{planLock.unlock()}
             frozen
         }finally{if(!retained){loan.close()}}
+    }
+    private func retainObservationFrame111(encodedCeiling: Int64, nodeCeiling: Int64,
+        loan: LogicalJsonOwnerReservation, build: () -> AgentValue): AgentValue {
+        let value=build()
+        if(logicalJsonWriteReservationBytes(value,8388608)>encodedCeiling ||
+            logicalJsonValueNodeCount(value)>nodeCeiling){
+            throw IllegalStateException("actual observation exceeded its prepaid shape")}
+        let encoded=encodeAgentValue(value)
+        let actualNodes=logicalJsonValueNodeCount(value)
+        loan.ensureRetainedPeak(encoded.size*16+actualNodes*512+65536)
+        parseUnifiedJson(encoded,maxBytes:8388608)
     }
     func retainFailure172(error: AgentError): AgentError {
         match (independentDebtCache191) {

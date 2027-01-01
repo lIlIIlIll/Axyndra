@@ -4,8 +4,8 @@ import std.time.*
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These tests create real HostService startup Runs, approval decisions,
 // canonical results and Receipts through the existing fixture. They exercise
@@ -72,8 +72,8 @@ class ServiceEffectStoreFixture {
     func admit(): Result<OperationId> { store.prepareDerivedOperation(child, parent, run, source, key, childPlan) }
     func execute(): Result<Unit> { store.markExecuting(child, run, childPlan, 34, false) }
     func handoff(): Result<Unit> { store.markExecutionHandoff(child, run, thread, 35) }
-    func receipt(outcome: OperationOutcome): VNextOperationReceipt {
-        VNextOperationReceipt("receipt-" + prefix + "-child", child, outcome,
+    func receipt(outcome: OperationOutcome): OperationReceipt {
+        OperationReceipt("receipt-" + prefix + "-child", child, outcome,
             objectValue([ValueField("observed", textValue("readonly root, mutating transport"))]), objectValue([]), 36)
     }
     func settle(outcome: OperationOutcome): Result<Unit> { settleFixtureDerived(store, child, childPlan, run, parent, receipt(outcome)) }
@@ -302,7 +302,7 @@ func serviceEffectCancellationScenario(stream: Bool, committed: Bool, corruption
                     "service.write_outcome_unknown", "host observed an attempted transport write")),
                 "receipt-" + fixture.prefix + "-parent", 42, expectedRunId: Some(fixture.run), expectedEpoch: Some(fixture.epoch)),
                 "readonly root retains actual host Unknown classification")
-            expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()),
+            expect(isStoreResolutionCommitted(resolved),
                 "readonly cancellation retains canonical root ToolResult and Receipt")
         }
         httpContractRequire(fixture.runtime.ownTask("readonly-settlement", task), "runtime owns late readonly settlement")

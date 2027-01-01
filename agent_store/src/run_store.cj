@@ -1,8 +1,8 @@
 package agent_store
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.convert.*
 import agent_domain.*
@@ -70,7 +70,9 @@ public class SqliteRunStore {
     public init(database: SqliteDatabase) { this.database = database }
 
     public func load(runId: RunId): DurableRunSnapshot {
-        loadUsing({ sql => database.query(sql) }, runId)
+        database.readTransaction<DurableRunSnapshot>({ tx =>
+            loadUsing({ sql => tx.query(sql) }, runId)
+        })
     }
 
     public func load(

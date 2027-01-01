@@ -11,8 +11,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The endpoint and Python runner both come from the installed, digested package.
 // No fake process port, interpreter, model decision, operation or Receipt is used.
@@ -71,7 +71,7 @@ class EvalServiceProductFixture {
     prop name: String { get() { "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".service.stdio.eval" } }
     func start(thread: String): Result<ToolInvocationResult> {
         product.startPluginService(SessionId(thread), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), "stdio", "session",
-            approvalDecision: ApprovalDecision.Approve, budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            approvalDecision: ApprovalDecision.Approve, budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
     }
     func input(code: String, reset!: Bool = false): AgentValue {
         objectValue([ValueField("language", textValue("py")), ValueField("code", textValue(code)), ValueField("reset", boolValue(reset))])
@@ -79,7 +79,7 @@ class EvalServiceProductFixture {
     func call(thread: String, callId: String, input: AgentValue,
         capabilities!: CapabilitySet = productCapabilities()): Result<ToolInvocationResult> {
         product.vnext.executeCanonicalTool(SessionId(thread), capabilities, ToolCall(callId, name, input),
-            budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
     }
     func childReceipts(): Int64 {
         database.query("SELECT receipt.id FROM operation_receipts receipt JOIN operation_effect_records effect " +

@@ -93,6 +93,8 @@ AXYNDRA_LSP_PLUGIN_PACKAGE=$(python3 "$root/scripts/prepare_language_plugin.py" 
 export AXYNDRA_LSP_PLUGIN_PACKAGE
 AXYNDRA_DAP_PLUGIN_PACKAGE=$(python3 "$root/scripts/prepare_language_plugin.py" --plugin dap)
 export AXYNDRA_DAP_PLUGIN_PACKAGE
+AXYNDRA_EVAL_PLUGIN_PACKAGE=$(python3 "$root/scripts/prepare_eval_plugin.py")
+export AXYNDRA_EVAL_PLUGIN_PACKAGE
 python3 scripts/command_probe_native_test.py --sandbox
 python3 scripts/product_unit_gate.py
 "$root/scripts/pinned_cangjie" cjpm build -m agent_app -o agent_app
@@ -151,7 +153,7 @@ AXYNDRA_BINARY="$candidate" python3 support_tests/package_candidate_clean_env/ch
 AXYNDRA_BINARY="$candidate" python3 support_tests/provider_profiles_blackbox/check.py
 AXYNDRA_BINARY="$candidate" python3 support_tests/entry_modes_blackbox/check.py
 AXYNDRA_BINARY="$candidate" python3 support_tests/acp_blackbox/check.py
-AXYNDRA_BINARY="$candidate" bash scripts/product_regression_gate.sh
+AXYNDRA_SKIP_APP_BUILD=1 AXYNDRA_BINARY="$candidate" bash scripts/product_regression_gate.sh
 bash support_tests/provider_blackbox/check.sh "$candidate"
 if [[ "$gate_kind" == "release" ]]; then
   AXYNDRA_BINARY="$candidate" python3 support_tests/provider_real_smoke/check.py

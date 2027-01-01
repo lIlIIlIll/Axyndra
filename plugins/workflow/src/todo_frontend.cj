@@ -2,8 +2,8 @@ package workflow_plugin
 
 import agent_domain.*
 import pure_provider_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // UI commands propose data after the same actual document ContextRead. They
 // cannot construct a Root, permission, Receipt or write an import/export file.

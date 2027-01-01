@@ -7,8 +7,8 @@ import shell_readonly_native_contract.*
 import tool_runtime.*
 import std.fs.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Serialization scratch returns with this complete helper before the caller
 // releases the actual payload. Only a Bool crosses this frame boundary.
@@ -28,7 +28,7 @@ private func brokerLifecycleInvoke(product: ProductRuntime, session: Application
     cancellation: CancellationToken): Bool {
     let call = ToolCall(sessionId.value + "-root", tool, arguments)
     if (direct) {
-        let budget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1)
+        let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1))
         let result = product.vnext.executeCanonicalTool(sessionId,
             CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke), Capability(CapabilityKind.WorkspaceRead)]),
             call, budget: budget, callerCancellation180: Some(cancellation))
@@ -89,7 +89,7 @@ func runBrokerLifecycleCase(product: ProductRuntime, binding: NativeReadonlyShel
                 expect(brokerLifecycleWorkerHandoffs(database, sessionId) == 1,
                     "real three-node subtree reaches its original worker handoff before withdrawal")
                 if (scenario == "disable-handoff") {
-                    expect(supportRegistryOkay96(product.setPluginEnabled(binding.namespace, false, PluginInstallScope.Workspace)),
+                    expect(supportRegistryOkay96(product.setPluginEnabled(binding.namespace, false, PluginInstallScope.User)),
                         "withdraw actual selected package generation")
                 } else if (direct) { let _ = cancellation.cancel() }
                 else { expect(session.cancel().isOk(), "actual ApplicationSession cancellation") }
@@ -118,7 +118,7 @@ func runBrokerLifecycleCase(product: ProductRuntime, binding: NativeReadonlyShel
             return
         }
         if (scenario == "disabled") {
-            expect(supportRegistryOkay96(product.setPluginEnabled(binding.namespace, false, PluginInstallScope.Workspace)),
+            expect(supportRegistryOkay96(product.setPluginEnabled(binding.namespace, false, PluginInstallScope.User)),
                 "disable actual selected Native contribution")
             expect(!brokerLifecycleInvoke(product, session, sessionId, tool, arguments, direct, cancellation.token),
                 "disabled readonly selection cannot use an old route or raw fallback")

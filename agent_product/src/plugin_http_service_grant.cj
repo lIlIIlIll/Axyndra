@@ -8,8 +8,8 @@ import agent_extension_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let PLUGIN_HTTP_LIFECYCLE_TOOL = agent_host_runtime.HOST_PLUGIN_HTTP_LIFECYCLE_TOOL
 

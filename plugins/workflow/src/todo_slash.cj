@@ -3,8 +3,8 @@ package workflow_plugin
 import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func workflowCommandWhitespace(byte: Byte): Bool {
     byte == b' ' || byte == b'\t' || byte == b'\r' || byte == b'\n'

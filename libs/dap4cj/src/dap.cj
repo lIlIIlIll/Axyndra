@@ -1,7 +1,7 @@
 package dap4cj
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import process4cj.*
 import std.collection.*
 import std.convert.*

@@ -1,7 +1,8 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
+import std.collection.ArrayList
 import stdx.crypto.digest.SHA256
 
 // Same complete canonicalAgentValue bytes and SHA256, with no complete
@@ -9,7 +10,10 @@ import stdx.crypto.digest.SHA256
 // digest: original Store snapshot/continuation/Attempt checks still authorize
 // dispatch. Callers retain and pay their complete immutable input separately.
 public func canonicalAgentValueSha256(value: AgentValue): String {
-    let writer = ModelCanonicalDigestWriter()
+    let extents = ArrayList<Int64>()
+    let objectOrder = ArrayList<Int64>()
+    let _ = collectModelCanonicalExtents(value, extents, objectOrder)
+    let writer = ModelCanonicalDigestWriter(extents, objectOrder)
     writer.node(value)
     let digest = writer.finish()
     let hex = "0123456789abcdef"
@@ -28,34 +32,84 @@ private func modelCanonicalExtentAdd(left: Int64, right: Int64): Int64 {
     left + right
 }
 
-private func modelCanonicalFramedExtent(bytes: Int64): Int64 {
-    modelCanonicalExtentAdd(modelCanonicalExtentAdd(bytes.toString().size, 1), bytes)
+private func modelCanonicalDecimalDigits(bytes: Int64): Int64 {
+    var value = bytes
+    var digits: Int64 = 1
+    while (value >= 10) {
+        value /= 10
+        digits += 1
+    }
+    digits
 }
 
-// All child bytes contribute. Object measurement does not need sorting:
-// sorting changes order, never the sum of the original length frames.
-private func modelCanonicalExtent(value: AgentValue): Int64 {
+private func modelCanonicalFramedExtent(bytes: Int64): Int64 {
+    modelCanonicalExtentAdd(modelCanonicalExtentAdd(modelCanonicalDecimalDigits(bytes), 1), bytes)
+}
+
+// Fetch each object key name once and stable-sort indices by (name, index),
+// avoiding repeated JsonObject.nameAt() lookups in an O(k^2) scan.
+private func modelCanonicalSortedObjectIndices(object: JsonObject): (Array<String>, Array<Int64>) {
+    let count = object.size()
+    let names = Array<String>(count, { index => object.nameAt(index) })
+    let order = Array<Int64>(count, { index => index })
+    for (i in 1..count) {
+        let keyIdx = order[i]
+        let keyName = names[keyIdx]
+        var j = i - 1
+        while (j >= 0) {
+            let prevIdx = order[j]
+            let prevName = names[prevIdx]
+            if (prevName > keyName || (prevName == keyName && prevIdx > keyIdx)) {
+                order[j + 1] = prevIdx
+                j -= 1
+            } else {
+                break
+            }
+        }
+        order[j + 1] = keyIdx
+    }
+    (names, order)
+}
+
+// Single O(N) pre-order measurement pass recording container extents and sorted
+// object field indices in the exact child order that ModelCanonicalDigestWriter
+// visits them, avoiding O(depth * N) subtree re-walks and repeated nameAt() calls.
+private func collectModelCanonicalExtents(
+    value: AgentValue,
+    extents: ArrayList<Int64>,
+    objectOrder: ArrayList<Int64>
+): Int64 {
     match (value.kind()) {
         case JsonKind.Null => 4
         case JsonKind.Boolean => if (value.asBool()) { 4 } else { 5 }
         case JsonKind.Number => modelCanonicalExtentAdd(1, modelCanonicalFramedExtent(value.asNumberText().size))
         case JsonKind.String => modelCanonicalExtentAdd(1, modelCanonicalFramedExtent(value.asString().size))
         case JsonKind.Array =>
+            let slot = extents.size
+            extents.add(0)
             let array = value.asArray()
             var bytes: Int64 = 2
             for (index in 0..array.size()) {
                 bytes = modelCanonicalExtentAdd(bytes,
-                    modelCanonicalFramedExtent(modelCanonicalExtent(array.get(index).getOrThrow())))
+                    modelCanonicalFramedExtent(collectModelCanonicalExtents(
+                        array.get(index).getOrThrow(), extents, objectOrder)))
             }
+            extents[slot] = bytes
             bytes
         case JsonKind.Object =>
+            let slot = extents.size
+            extents.add(0)
             let object = value.asObject()
+            let (names, order) = modelCanonicalSortedObjectIndices(object)
             var bytes: Int64 = 2
-            for (index in 0..object.size()) {
-                bytes = modelCanonicalExtentAdd(bytes, modelCanonicalFramedExtent(object.nameAt(index).size))
+            for (selected in order) {
+                objectOrder.add(selected)
+                bytes = modelCanonicalExtentAdd(bytes, modelCanonicalFramedExtent(names[selected].size))
                 bytes = modelCanonicalExtentAdd(bytes,
-                    modelCanonicalFramedExtent(modelCanonicalExtent(object.valueAt(index))))
+                    modelCanonicalFramedExtent(collectModelCanonicalExtents(
+                        object.valueAt(selected), extents, objectOrder)))
             }
+            extents[slot] = bytes
             bytes
     }
 }
@@ -63,9 +117,23 @@ private func modelCanonicalExtent(value: AgentValue): Int64 {
 private class ModelCanonicalDigestWriter {
     private let hash = SHA256()
     private let buffer = Array<Byte>(16384, repeat: 0)
+    private let digits = Array<Byte>(24, repeat: 0)
+    private let extents: ArrayList<Int64>
+    private let objectOrder: ArrayList<Int64>
+    private var extentCursor: Int64 = 0
+    private var orderCursor: Int64 = 0
     private var used: Int64 = 0
+    init(extents: ArrayList<Int64>, objectOrder: ArrayList<Int64>) {
+        this.extents = extents
+        this.objectOrder = objectOrder
+    }
     private func flush(): Unit {
         if (used > 0) { hash.write(buffer[..used]); used = 0 }
+    }
+    private func byte(value: Byte): Unit {
+        buffer[used] = value
+        used += 1
+        if (used == buffer.size) { flush() }
     }
     private func text(value: String): Unit {
         let raw = unsafe { value.rawData() }
@@ -77,41 +145,78 @@ private class ModelCanonicalDigestWriter {
             if (used == buffer.size) { flush() }
         }
     }
-    private func prefix(bytes: Int64): Unit { text(bytes.toString()); text(":") }
+    private func prefix(bytes: Int64): Unit {
+        var value = bytes
+        var count: Int64 = 0
+        if (value == 0) {
+            digits[0] = b'0'
+            count = 1
+        } else {
+            while (value > 0) {
+                digits[count] = UInt8(48 + (value % 10))
+                value /= 10
+                count += 1
+            }
+        }
+        var index = count - 1
+        while (index >= 0) {
+            byte(digits[index])
+            index -= 1
+        }
+        byte(b':')
+    }
     private func frame(value: String): Unit { prefix(value.size); text(value) }
-    private func child(value: AgentValue): Unit { prefix(modelCanonicalExtent(value)); node(value) }
+    private func child(value: AgentValue): Unit {
+        match (value.kind()) {
+            case JsonKind.Null => prefix(4); text("null")
+            case JsonKind.Boolean =>
+                if (value.asBool()) { prefix(4); text("true") } else { prefix(5); text("false") }
+            case JsonKind.Number =>
+                let raw = value.asNumberText()
+                prefix(modelCanonicalExtentAdd(1, modelCanonicalFramedExtent(raw.size)))
+                byte(b'n')
+                frame(raw)
+            case JsonKind.String =>
+                let raw = value.asString()
+                prefix(modelCanonicalExtentAdd(1, modelCanonicalFramedExtent(raw.size)))
+                byte(b's')
+                frame(raw)
+            case JsonKind.Array | JsonKind.Object =>
+                prefix(extents[extentCursor])
+                node(value)
+        }
+    }
     func node(value: AgentValue): Unit {
         match (value.kind()) {
             case JsonKind.Null => text("null")
             case JsonKind.Boolean => text(if (value.asBool()) { "true" } else { "false" })
-            case JsonKind.Number => text("n"); frame(value.asNumberText())
-            case JsonKind.String => text("s"); frame(value.asString())
+            case JsonKind.Number => byte(b'n'); frame(value.asNumberText())
+            case JsonKind.String => byte(b's'); frame(value.asString())
             case JsonKind.Array =>
-                text("[")
+                extentCursor += 1
+                byte(b'[')
                 let array = value.asArray()
                 for (index in 0..array.size()) { child(array.get(index).getOrThrow()) }
-                text("]")
+                byte(b']')
             case JsonKind.Object =>
-                text("{")
+                extentCursor += 1
+                byte(b'{')
                 let object = value.asObject()
-                // Stable (name,index) order is the original used[] selection
-                // order, including equal names, without that per-object array.
-                var previous: Int64 = -1
                 for (_ in 0..object.size()) {
-                    var selected: Int64 = -1
-                    for (index in 0..object.size()) {
-                        let afterPrevious = previous < 0 || object.nameAt(index) > object.nameAt(previous) ||
-                            (object.nameAt(index) == object.nameAt(previous) && index > previous)
-                        if (afterPrevious && (selected < 0 || object.nameAt(index) < object.nameAt(selected) ||
-                            (object.nameAt(index) == object.nameAt(selected) && index < selected))) { selected = index }
-                    }
-                    if (selected < 0) { throw IllegalStateException("canonical model object changed during digest") }
-                    frame(object.nameAt(selected)); child(object.valueAt(selected)); previous = selected
+                    let selected = objectOrder[orderCursor]
+                    orderCursor += 1
+                    frame(object.nameAt(selected)); child(object.valueAt(selected))
                 }
-                text("}")
+                byte(b'}')
         }
     }
-    func finish(): Array<Byte> { flush(); hash.finish() }
+    func finish(): Array<Byte> {
+        if (extentCursor != extents.size || orderCursor != objectOrder.size) {
+            throw IllegalStateException("canonical model extent cursor mismatch")
+        }
+        flush()
+        hash.finish()
+    }
 }
 
 // Compare every original canonical byte to an existing frozen witness. This

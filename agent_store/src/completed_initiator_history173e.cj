@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Fixed, private SQL projections of existing historical DATA. No method can
 // start/replay a Run, create a Receipt, consume a claim or grant a Source.
@@ -95,12 +95,12 @@ func completedInitiatorRequireOriginal173e(tx: SqliteTransaction, item: ThreadIt
     if(complete.size!=1 || journalStreamInteger(complete[0].required(0))!=1){
         throw IllegalStateException("historical initiator lacks its actual completed original Turn/Run")}
     let invalid=tx.query("SELECT COUNT(*) FROM operations o LEFT JOIN operation_receipts p ON p.operation_id=o.id "+
-        "LEFT JOIN operation_state_registers s ON s.operation_id=o.id LEFT JOIN operation_effect_records e ON e.operation_id=o.id "+
+        "LEFT JOIN operation_effect_records e ON e.operation_id=o.id "+
         "WHERE o.run_id=? AND (NOT((o.state='committed' AND p.outcome='completed') OR "+
         "(EXISTS(SELECT 1 FROM derived_operation_admissions a WHERE a.operation_id=o.id) AND "+
         "((o.state='rejected' AND p.outcome='rejected') OR (o.state='cancelled' AND p.outcome='cancelled') OR "+
         "(o.state='timed_out' AND p.outcome='timed_out') OR (o.state='failed' AND p.outcome='failed')))) "+
-        "OR s.state IS NULL OR s.state!=o.state OR p.id IS NULL OR p.outcome='unknown' "+
+        "OR p.id IS NULL OR p.outcome='unknown' "+
         "OR e.operation_id IS NULL OR e.run_id!=o.run_id OR e.tool_call_item_id!=o.tool_call_item_id "+
         "OR CAST(e.normalized_plan AS BLOB)!=CAST(o.normalized_plan AS BLOB) OR p.id!=e.reserved_receipt_id)",
         [SqlParameter.Text(item.provenance.runId.getOrThrow().value)])
@@ -229,11 +229,18 @@ func completedInitiatorVisitOriginal173e(tx: SqliteTransaction,item: ThreadItem,
     if(continuations.size!=1 || journalStreamInteger(continuations[0].required(0))>1){
         throw IllegalStateException("completed initiator has ambiguous durable continuation")}
     if(journalStreamInteger(continuations[0].required(0))==1){
-        payment.raw173e(tx,"payload"," FROM run_continuations WHERE run_id=?",[SqlParameter.Text(run)],{kind,raw=>
+        let reqMeta=tx.query(
+            "SELECT f.request_snapshot_digest,s.payload FROM run_continuations c " +
+                "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+                "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+                "WHERE c.run_id=?",
+            [SqlParameter.Text(run)])
+        let reqDigest: ?String = if (reqMeta.size == 1) { reqMeta[0][0] } else { None }
+        let reqPayload: ?String = if (reqMeta.size == 1) { reqMeta[0][1] } else { None }
+        payment.raw173e(tx,"f.payload"," FROM run_continuations c JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id=?",[SqlParameter.Text(run)],{kind,raw=>
             payment.withDecoded173e(raw,{=>
-            let value=decodeDurableRunContinuation(raw)
-            if(!value.isSealed() || !value.workDebt.isEmpty() || value.pendingOperationId.isSome() ||
-                value.pendingApprovalId.isSome() || value.waitingExternal.isSome()){
+            let value=decodeRunContinuationFact(raw, requestPayload: reqPayload, expectedRequestDigest: reqDigest)
+            if(!value.isSealed() || value.hasPendingWork()){
                 throw IllegalStateException("completed initiator still owns durable WorkDebt")}
             payment.raw173e(tx,"digest"," FROM run_continuations WHERE run_id=?",[SqlParameter.Text(run)],{digestKind,digest=>
                 if(value.digest!=digest){throw IllegalStateException("completed continuation digest changed")}
@@ -281,7 +288,7 @@ func completedInitiatorVisitOriginal173e(tx: SqliteTransaction,item: ThreadItem,
         if(derived!=0 && derived!=1){throw IllegalStateException("completed Operation has ambiguous original admission")}
         let common=" FROM operations o JOIN runs r ON r.id=o.run_id JOIN operation_effect_records e ON e.operation_id=o.id "+
             "AND e.run_id=o.run_id AND e.tool_call_item_id=o.tool_call_item_id AND CAST(e.normalized_plan AS BLOB)=CAST(o.normalized_plan AS BLOB) "+
-            "JOIN operation_state_registers s ON s.operation_id=o.id AND s.state=o.state JOIN operation_receipts p ON p.operation_id=o.id "+
+            "JOIN operation_receipts p ON p.operation_id=o.id "+
             "AND p.id=e.reserved_receipt_id JOIN items call ON call.id=o.tool_call_item_id AND call.kind='tool_call' "+
             "AND call.thread_id=r.thread_id AND call.turn_id=r.turn_id "
         let suffix=if(derived==0){common+
@@ -344,7 +351,7 @@ func completedInitiatorVisitOriginal173e(tx: SqliteTransaction,item: ThreadItem,
             "o.effect_class","o.retry_disposition","o.idempotency_key","o.state","o.revision",
             "e.normalized_plan","e.tool_id","e.tool_version","e.implementation_fingerprint","e.schema_digest","e.effective_arguments_digest",
             "e.replay_contract_version","e.replay_disposition","e.reserved_receipt_id","e.reserved_result_item_id","e.created_at_millis",
-            "s.state","s.revision","p.id","p.outcome","p.detail","p.verification","p.created_at_millis"]){
+            "p.id","p.outcome","p.detail","p.verification","p.created_at_millis"]){
 
             payment.raw173e(tx,column,suffix,args,{kind,raw=>consume("operation."+at.toString()+"."+column+":"+kind,raw)})}
 

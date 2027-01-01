@@ -1,8 +1,8 @@
 package v3_domain_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_runtime.*
@@ -189,19 +189,18 @@ func runStateContract(): Unit {
 }
 
 func executionBudgetContract(): Unit {
-    let budget = ExecutionBudget(
-        maxTurns: 2,
-        maxToolCalls: 3,
+    let ledger = ResourceLedger(budget: ResourceBudget(
+        maxWorkTurns: Some(2),
+        maxToolCalls: Some(3),
         maxConcurrentTools: 2,
-        maxInputTokens: 100,
-        maxOutputTokens: 40,
-        maxCostMicros: 20,
-        deadlineMillis: 1000
-    )
-    let ledger = budget
+        maxInputTokens: Some(100),
+        maxOutputTokens: Some(40),
+        maxCostMicros: Some(20),
+        deadlineMillis: Some(1000)
+    ))
     expect(match (ledger.reserve(
         BudgetCharge(
-            turns: 1,
+            workTurns: 1,
             toolCalls: 2,
             toolsStarted: 2,
             inputTokens: 60,
@@ -235,19 +234,19 @@ func executionBudgetContract(): Unit {
         addressSpaceBytes: 1048576
     )
     let resource = ResourceBudget(
-        maxTurns: 4,
-        maxToolCalls: 8,
+        maxWorkTurns: Some(4),
+        maxToolCalls: Some(8),
         maxConcurrentTools: 3,
-        maxCostMicros: 99,
-        deadlineMillis: 1234,
+        maxCostMicros: Some(99),
+        deadlineMillis: Some(1234),
         processLimits: processLimits
     )
-    let converted = executionBudgetFrom(resource)
-    expect(converted.maxConcurrentTools == 3 && converted.maxCostMicros == 99 &&
-           converted.deadlineMillis == 1234 &&
-           converted.processLimits.maxOutputBytes == 4096 &&
-           converted.processLimits.addressSpaceBytes == 1048576,
-           "resource configuration converts into the canonical process budget")
+    let converted = ResourceLedger(budget: resource)
+    expect(converted.budget().maxConcurrentTools == 3 && converted.budget().maxCostMicros == Some(99) &&
+           converted.budget().deadlineMillis == Some(1234) &&
+           converted.budget().processLimits.maxOutputBytes == 4096 &&
+           converted.budget().processLimits.addressSpaceBytes == 1048576,
+           "resource configuration directly initializes the single ResourceLedger")
 }
 
 class Counter {

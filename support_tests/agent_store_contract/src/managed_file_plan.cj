@@ -3,8 +3,8 @@ package agent_store_contract
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func managedFilePlanChild(fixture: ChannelIntentStoreFixture, mode: String): NormalizedOperationPlan {
     let binding = channelContractClone(fixture.rootPlan.canonicalArguments.field("host_plan").getOrThrow().field("binding").getOrThrow())
@@ -59,7 +59,7 @@ func managedFilePlanContract(): Unit {
                         channelContractRestoreStartup(fixture.database, detail)
                     }
                     httpContractRequire(fixture.store.markExecutionHandoff(child, fixture.run, fixture.thread, 35), "proposal handoff")
-                    let receipt = VNextOperationReceipt("receipt-file-plan-child", child, OperationOutcome.Completed,
+                    let receipt = OperationReceipt("receipt-file-plan-child", child, OperationOutcome.Completed,
                         objectValue([ValueField("tool", textValue("host.file.plan.propose")), ValueField("output", objectValue([]))]),
                         objectValue([ValueField("parent_operation_id", textValue(fixture.parent.value)), ValueField("service", textValue("file.plan.propose"))]), 36)
                     if (mode == "startup-settle") {

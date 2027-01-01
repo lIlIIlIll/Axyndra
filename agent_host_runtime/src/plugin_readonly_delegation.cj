@@ -10,8 +10,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One optional operator section in the existing services.json. It grants only
 // exact ordinary contributions; aliases are arbitrary data, not host business.

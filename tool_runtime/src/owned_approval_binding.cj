@@ -1,8 +1,8 @@
 package tool_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Durable approval objects are values. Only the retained publication/custody
 // uses object identity; reloading an identical ApprovalRequest must not lose

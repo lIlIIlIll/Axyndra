@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This pure selector sees only prepaid actual manifest headers. The Store
 // still validates the original manifest fact/payload/current state and each

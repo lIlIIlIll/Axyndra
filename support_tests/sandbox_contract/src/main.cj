@@ -10,8 +10,8 @@ import sandbox4cj.*
 import std.env.*
 import std.fs.*
 import std.process.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 main(): Int64 {
     let root = prepareWorkspace()

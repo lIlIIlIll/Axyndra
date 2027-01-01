@@ -1,8 +1,8 @@
 package dap_plugin
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func actionNames(): Array<String> { ["launch", "attach", "set_breakpoint", "remove_breakpoint", "set_instruction_breakpoint",
     "remove_instruction_breakpoint", "data_breakpoint_info", "set_data_breakpoint", "remove_data_breakpoint", "continue",

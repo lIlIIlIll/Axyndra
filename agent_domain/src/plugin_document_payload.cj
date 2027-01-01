@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let PLUGIN_DOCUMENT_PAYLOAD_INTENT_SCHEMA = "axyndra.plugin-document-intent/v2"
 public let PLUGIN_DOCUMENT_PAYLOAD_PARENT_SCHEMA = "axyndra.plugin-document-parent/v2"

@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.deriving.*
 
 @Derive[Equatable]
@@ -97,6 +97,90 @@ public func replayRecoveryAction(
 }
 
 @Derive[Equatable]
+public enum OperationState {
+    Prepared
+    | WaitingApproval
+    | Executing
+    | Committed
+    | Rejected
+    | Cancelled
+    | TimedOut
+    | Failed
+    | RecoveryRequired
+}
+
+public func operationStateName(state: OperationState): String {
+    match (state) {
+        case OperationState.Prepared => "prepared"
+        case OperationState.WaitingApproval => "waiting_approval"
+        case OperationState.Executing => "executing"
+        case OperationState.Committed => "committed"
+        case OperationState.Rejected => "rejected"
+        case OperationState.Cancelled => "cancelled"
+        case OperationState.TimedOut => "timed_out"
+        case OperationState.Failed => "failed"
+        case OperationState.RecoveryRequired => "recovery_required"
+    }
+}
+
+public func operationStateFromName(value: String): OperationState {
+    match (value) {
+        case "prepared" => OperationState.Prepared
+        case "waiting_approval" => OperationState.WaitingApproval
+        case "executing" => OperationState.Executing
+        case "committed" => OperationState.Committed
+        case "rejected" => OperationState.Rejected
+        case "cancelled" => OperationState.Cancelled
+        case "timed_out" => OperationState.TimedOut
+        case "failed" => OperationState.Failed
+        case "recovery_required" => OperationState.RecoveryRequired
+        case _ => throw IllegalStateException("unknown durable Operation state: " + value)
+    }
+}
+
+public func isTerminalOperationState(state: OperationState): Bool {
+    match (state) {
+        case OperationState.Committed | OperationState.Rejected |
+             OperationState.Cancelled | OperationState.TimedOut |
+             OperationState.Failed | OperationState.RecoveryRequired => true
+        case _ => false
+    }
+}
+
+public func legalOperationTransition(from: OperationState, to: OperationState): Bool {
+    match ((from, to)) {
+        case (OperationState.Prepared, OperationState.WaitingApproval) |
+             (OperationState.Prepared, OperationState.Executing) |
+             (OperationState.Prepared, OperationState.Committed) |
+             (OperationState.Prepared, OperationState.Rejected) |
+             (OperationState.Prepared, OperationState.Cancelled) |
+             (OperationState.Prepared, OperationState.Failed) |
+             (OperationState.Prepared, OperationState.RecoveryRequired) |
+             (OperationState.WaitingApproval, OperationState.Prepared) |
+             (OperationState.WaitingApproval, OperationState.Rejected) |
+             (OperationState.WaitingApproval, OperationState.Committed) |
+             (OperationState.WaitingApproval, OperationState.Cancelled) |
+             (OperationState.WaitingApproval, OperationState.Failed) |
+             (OperationState.WaitingApproval, OperationState.RecoveryRequired) |
+             (OperationState.Executing, OperationState.Committed) |
+             (OperationState.Executing, OperationState.Rejected) |
+             (OperationState.Executing, OperationState.Cancelled) |
+             (OperationState.Executing, OperationState.TimedOut) |
+             (OperationState.Executing, OperationState.Failed) |
+             (OperationState.Executing, OperationState.RecoveryRequired) |
+             // A rejected or detached-receipt terminal operation may advance to Committed
+             // when its canonical ToolResult is paired from durable non-unknown evidence.
+             (OperationState.Rejected, OperationState.Committed) |
+             (OperationState.Rejected, OperationState.Rejected) |
+             (OperationState.Failed, OperationState.Committed) |
+             (OperationState.Cancelled, OperationState.Committed) |
+             (OperationState.TimedOut, OperationState.Committed) |
+             (OperationState.RecoveryRequired, OperationState.Committed) => true
+        case _ => false
+    }
+}
+
+@Derive[Equatable]
 public enum OperationOutcome {
     Completed | Rejected | Cancelled | TimedOut | Failed | Unknown
 }
@@ -107,13 +191,13 @@ public enum OperationAttemptStage {
 }
 
 public class OperationTerminalResolution {
-    public let receipt: VNextOperationReceipt
+    public let receipt: OperationReceipt
     public let toolResult: ?ToolResult
     public let error: ?AgentError
     public let retryDecision: OperationRetryDecision
 
     public init(
-        receipt: VNextOperationReceipt,
+        receipt: OperationReceipt,
         retryDecision: OperationRetryDecision,
         toolResult!: ?ToolResult = None,
         error!: ?AgentError = None
@@ -188,7 +272,7 @@ public class NormalizedOperationPlan {
         approvalMetadata!: ?ToolApprovalMetadata = None,
         idempotencyKey!: String = "",
         replayDisposition!: ?ReplayDisposition = None,
-        toolVersion!: String = "legacy-v1",
+        toolVersion!: String = "builtin-v1",
         implementationFingerprint!: String = "",
         schemaDigest!: String = "",
         effectiveArgumentsDigest!: String = "",
@@ -239,7 +323,7 @@ public class NormalizedOperationPlan {
         this.bindingDigest = bindingDigest.trimAscii()
         let resolvedReplay = match (replayDisposition) {
             case Some(value) => value
-            case None => legacyReplayDisposition(retryDisposition, idempotencyKey, bindingDigest)
+            case None => defaultReplayDisposition(retryDisposition, idempotencyKey, bindingDigest)
         }
         requireReplayDisposition(resolvedReplay)
         this.replayDisposition = resolvedReplay
@@ -258,7 +342,7 @@ public class NormalizedOperationPlan {
     }
 }
 
-func legacyReplayDisposition(
+func defaultReplayDisposition(
     retry: OperationRetryDisposition,
     idempotencyKey: String,
     bindingDigest: String
@@ -267,7 +351,7 @@ func legacyReplayDisposition(
         case OperationRetryDisposition.Safe => ReplayDisposition.SafeReplay
         case OperationRetryDisposition.ByIdempotencyKey => ReplayDisposition.Idempotent(idempotencyKey)
         case OperationRetryDisposition.VerifyThenRetry => ReplayDisposition.RecoverByProbe(
-            RecoveryProbeId("legacy-probe-" + bindingDigest)
+            RecoveryProbeId("probe-" + bindingDigest)
         )
         case OperationRetryDisposition.Never => ReplayDisposition.NeverReplay
     }
@@ -289,7 +373,7 @@ func operationEffectId(kind: String, value: String): String {
     value.trimAscii()
 }
 
-public class VNextOperationReceipt {
+public class OperationReceipt {
     public let receiptId: String
     public let operationId: OperationId
     public let outcome: OperationOutcome
@@ -425,7 +509,7 @@ public func resolveOperationAttempt(
             } else {
                 error
             }
-            let receipt = VNextOperationReceipt(
+            let receipt = OperationReceipt(
                 receiptId,
                 operationId,
                 outcome,
@@ -469,7 +553,7 @@ func terminalToolResolution(
     verification: AgentValue
 ): OperationResolution {
     OperationResolution.Terminal(OperationTerminalResolution(
-        VNextOperationReceipt(
+        OperationReceipt(
             receiptId, operationId, outcome, result.output, verification, observedAtMillis
         ),
         operationRetryDecision(outcome, plan.retryDisposition),

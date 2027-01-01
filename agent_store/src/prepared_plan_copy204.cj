@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private let preparedPlanCopies204 = PreparedPlanCopyLedger204()
 
@@ -168,7 +168,28 @@ class PreparedPlanCopyPhase204 {
         match (runtime.resolveOperation(itemId, operationId, callId, plan.getOrThrow(),
             stage, attempt, receiptId, observedAtMillis,
             expectedRunId: Some(expectedRunId), expectedEpoch: Some(expectedEpoch))) {
-            case Result.Ok(_) => Result<Unit>.Ok(())
+            case Result.Ok(OperationResolutionOutcome.Committed(terminal, _, _)) =>
+                match (attempt) {
+                    case Result.Ok(ToolInvocationResult.Completed(_)) =>
+                        if (terminal.receipt.outcome == OperationOutcome.Unknown) {
+                            Result<Unit>.Err(AgentError(
+                                AgentErrorKind.RecoveryRequired,
+                                "operation.outcome_unknown",
+                                "operation external outcome is unknown; recovery is required",
+                                fields: [ErrorField("operation_id", operationId.value)]
+                            ))
+                        } else {
+                            Result<Unit>.Ok(())
+                        }
+                    case _ => Result<Unit>.Ok(())
+                }
+            case Result.Ok(OperationResolutionOutcome.WaitingApproval(_)) =>
+                Result<Unit>.Err(AgentError(
+                    AgentErrorKind.RecoveryRequired,
+                    "operation.tool_result_missing",
+                    "operation entered waiting_approval without a committed ToolResult",
+                    fields: [ErrorField("operation_id", operationId.value)]
+                ))
             case Result.Err(error) => Result<Unit>.Err(error)
         }
     }

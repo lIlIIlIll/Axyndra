@@ -8,8 +8,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func registryTestRecord(value: PluginRegistryResult<ProductPluginRecord>): ProductPluginRecord {
     match (value) { case PluginRegistryResult.Ok(record) => record

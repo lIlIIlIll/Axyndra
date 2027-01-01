@@ -7,8 +7,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ExternalProductAuthorizer <: ExternalIngressAuthorizer {
     let binding: ExternalIngressBinding
@@ -84,7 +84,7 @@ class ExternalProductFixture {
     }
     func invoke(id: String, approval!: ?ApprovalDecision = None): Result<ToolInvocationResult> {
         product.vnext.executeExternalTool(connection, ExternalRequestId(ExternalRequestIdKind.Text, value: id), call,
-            approvalDecision: approval, budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            approvalDecision: approval, budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
     }
     func close(): Unit { connection.revoke(); let _ = product.close(); database.close(); remove(root, recursive: true) }
 }

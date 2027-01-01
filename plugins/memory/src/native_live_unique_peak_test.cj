@@ -7,8 +7,8 @@ import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Mutable fields are shared by the synchronous callback. Cangjie closures
 // cannot assign captured local var bindings; no payload bytes live here.

@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func boundaryBudgetEventRejected(detail: AgentValue): Bool {
     try { let _ = contextBoundaryBudgetEventUsage(detail); false } catch (_: Exception) { true }
@@ -14,8 +14,8 @@ func boundaryBudgetEventRejected(detail: AgentValue): Bool {
 class ContextBoundaryBudgetEventTests {
     @TestCase
     func typedAndPublicEventDetailsPreserveEveryOriginalAccountingDimension(): Unit {
-        let expected = ExecutionUsage(turns: 3, modelRequests: 4, drainModelRequests: 1,
-            toolCalls: 9, activeTools: 0, inputTokens: 31, outputTokens: 17, costMicros: 11)
+        let expected = ExecutionUsage(workTurns: 3, modelRequests: 4, internalModelCalls: 1,
+            toolCalls: 9, activeTools: 0, inputTokens: 31, outputTokens: 17, costMicros: Some(11))
         let typed = eventDetail(AgentEventPayload.BudgetUpdated(expected))
         let event = AgentEvent(EventMeta(1, TraceId("budget-regression"), RunId("budget-regression-run"),
             occurredAtMillis: 1), AgentEventPayload.BudgetUpdated(expected))

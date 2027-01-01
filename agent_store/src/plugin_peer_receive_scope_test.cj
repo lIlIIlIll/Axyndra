@@ -6,8 +6,8 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func peerReceiveRequire111<T>(result: Result<T>): T {
     match (result) { case Result.Ok(value) => value
@@ -111,7 +111,7 @@ class PluginPeerReceiveScopeTests111 {
             let replay=peerReceiveRequire111(f.store.prepareDerivedOperation(OperationId("receive-replay"),f.parent,f.run,f.source,
                 exactServiceRequestKey(f.source.callId(),f.childPlan),f.childPlan))
             @Expect(replay.value,f.child.value)
-            peerReceiveRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run,f.parent,VNextOperationReceipt("receipt-"+f.child.value,f.child,
+            peerReceiveRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run,f.parent,OperationReceipt("receipt-"+f.child.value,f.child,
                 OperationOutcome.Completed,objectValue([]),objectValue([]),15)))
             @Expect(f.verify().isError())
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts"),1)

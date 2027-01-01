@@ -110,11 +110,19 @@ class MarkerReader:
 
 
 class ShellExecutor:
-    def __init__(self, workspace, *, readonly=False, persistent=True, output_bytes=24576, bash="/bin/bash"):
+    def __init__(self, workspace, *, readonly=False, persistent=True, output_bytes=24576, bash="/bin/bash", path_environment=None):
         self.workspace = Path(workspace).resolve(strict=True)
         self.readonly, self.persistent = readonly, persistent
         self.output_bytes, self.bash = output_bytes, bash
+        self.path_environment = path_environment
         self.process = None
+
+    def child_env(self):
+        if self.path_environment is None:
+            return None
+        env = os.environ.copy()
+        env["PATH"] = self.path_environment
+        return env
 
     def directory(self):
         properties = {"command": {"type": "string", "minLength": 1}, "cwd": {"type": "string"},
@@ -207,6 +215,7 @@ class ShellExecutor:
     def session(self, command, cwd, timeout):
         if self.process is None:
             self.process = subprocess.Popen([self.bash, "--noprofile", "--norc"], cwd=self.workspace,
+                                            env=self.child_env(),
                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                             start_new_session=True)
         process = self.process
@@ -261,6 +270,7 @@ class ShellExecutor:
             if terminal:
                 master, slave = pty.openpty()
             process = subprocess.Popen([self.bash, "--noprofile", "--norc", "-lc", command], cwd=cwd,
+                                       env=self.child_env(),
                                        stdin=subprocess.DEVNULL, stdout=slave if terminal else subprocess.PIPE,
                                        stderr=slave if terminal else subprocess.PIPE, start_new_session=True)
             if slave is not None:
@@ -344,14 +354,19 @@ def main():
     parser.add_argument("--oneshot", action="store_true")
     parser.add_argument("--stream-output", action="store_true")
     parser.add_argument("--output-bytes", type=int, default=None)
+    parser.add_argument("--path", default=None)
     options = parser.parse_args()
     default_output_bytes = 16777216 if options.stream_output else 24576
     output_bytes = default_output_bytes if options.output_bytes is None else options.output_bytes
     if output_bytes < 1 or output_bytes > default_output_bytes:
         parser.error("--output-bytes must be between 1 and " + str(default_output_bytes))
+    if options.path is not None:
+        parts = options.path.split(":")
+        if not options.path or "\x00" in options.path or any(not part or not os.path.isabs(part) for part in parts):
+            parser.error("--path must be a colon-separated list of absolute directories")
     executor = ShellExecutor(options.workspace, readonly=options.readonly,
                              persistent=not options.oneshot, bash=options.bash,
-                             output_bytes=output_bytes)
+                             output_bytes=output_bytes, path_environment=options.path)
     def interrupted(signum, _frame):
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, interrupted)

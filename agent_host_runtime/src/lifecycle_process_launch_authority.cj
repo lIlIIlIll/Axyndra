@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_plugin_registry.*
 import agent_ports.*
 import sandbox4cj.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hostLifecycleProcessLaunchAuthority(): HostLifecycleProcessLaunchAuthority {
     let authority: HostLifecycleProcessLaunchAuthority = HostActualLifecycleProcessLaunchAuthority()

@@ -8,8 +8,8 @@ package product_contract
 
 import agent_product.*
 import workspace_legacy_oracle.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import lsp4cj as library
 import process4cj.*
 import agent_domain.*

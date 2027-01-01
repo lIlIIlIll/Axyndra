@@ -6,8 +6,8 @@ import tool_runtime.*
 import std.convert.*
 import std.sync.*
 import agent_extension_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Full Host checks are outside Artifact/SQL locks. The SQL guard below uses
 // only cancellation, the frozen caller and actual immutable profile files.

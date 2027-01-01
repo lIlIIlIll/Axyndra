@@ -2,8 +2,8 @@ package skills_plugin
 
 import skill_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This source consumes explicit observed data only. Logical paths identify
 // records inside the immutable query; no method opens a host path.

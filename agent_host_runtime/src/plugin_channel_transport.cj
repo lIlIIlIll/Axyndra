@@ -6,8 +6,8 @@ import agent_extension_runtime.*
 import tool_runtime.*
 import std.sync.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Adapter around the existing sealed process lease. No new backend process,
 // startup authority, byte budget, cancellation source or persistence is created.

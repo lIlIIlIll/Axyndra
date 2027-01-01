@@ -3,8 +3,8 @@ package agent_product
 import agent_domain.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The provider result's decoded value outlives its transport only while this
 // explicit query-local lease retains its allocation charge. This carries data,

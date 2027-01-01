@@ -1,7 +1,7 @@
 package agent_domain
 
 import std.sync.*
-import yjson.*
+import oros.json.*
 
 // A path belongs to the reader, not the invocation. MemberAt permits complete
 // object traversal without handing the caller a source-owned key or DOM node.

@@ -5,8 +5,8 @@ import agent_host_runtime.*
 import agent_extension_runtime.reserveNativeControlMetadata
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ProductTaskProjectionDecision151 {
     let kind: String

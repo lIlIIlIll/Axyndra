@@ -6,8 +6,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Selection is from the current operator profile and actual typed provider.
 // These descriptive configuration bytes are never a ReadGrant or Source.

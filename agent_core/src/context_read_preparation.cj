@@ -5,8 +5,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.sync.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Run-local continuation memory, not a second fact registry. The original
 // source and hook input survive approval; actual read data always comes from

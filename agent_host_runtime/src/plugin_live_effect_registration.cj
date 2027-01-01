@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An actual Host registration: the catalog receives the original executor
 // object, preserving its OwnedToolEffectExecutor interface. No lambda wraps

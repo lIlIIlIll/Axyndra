@@ -121,16 +121,21 @@ func rejectedUsageCase(
     let result = AgentCore(model, runs,
         ToolPipeline(catalog, MemoryOperations(), MemoryAudit(), FixtureIds()), catalog
     ).start(request)
-    expect(model.calls == calls && result.isError() == fails,
-        name + " keeps the expected outcome and bounded provider call count")
+    let budgetStopped = match (result) {
+        case Result.Err(error) => error.kind == AgentErrorKind.BudgetExceeded
+        case Result.Ok(AgentRunOutcome.Suspended(_, SuspensionReason.BudgetExceeded(_))) => true
+        case _ => false
+    }
     if (budgetFailure) {
-        expect(match (result) {
-            case Result.Err(error) => error.kind == AgentErrorKind.BudgetExceeded
-            case _ => false
-        }, name + " returns the budget error instead of retrying the original validation error")
-    } else if (fails) {
-        expect(result.error().getOrThrow().code == "model.output_limited_before_decision",
-            name + " retains the output-limit root cause")
+        expect(model.calls == calls && budgetStopped,
+            name + " stops on budget instead of retrying the original validation error")
+    } else {
+        expect(model.calls == calls && result.isError() == fails,
+            name + " keeps the expected outcome and bounded provider call count")
+        if (fails) {
+            expect(result.error().getOrThrow().code == "model.output_limited_before_decision",
+                name + " retains the output-limit root cause")
+        }
     }
     let acceptedOnly = mode == "accepted"
     let zero = mode == "zero"
@@ -149,21 +154,21 @@ func rejectedUsageCase(
 
 func rejectedReplyUsageContract(): Unit {
     // Each reply fits a per-request ceiling of 20, while the combined output is 24.
-    rejectedUsageCase("recovered", ResourceBudget(maxOutputTokens: 20), 2, false)
-    rejectedUsageCase("unknown-price", ResourceBudget(maxOutputTokens: 20), 2, false, priced: false)
-    rejectedUsageCase("adapter-error", ResourceBudget(maxOutputTokens: 20), 2, false, mode: "adapter_error")
-    rejectedUsageCase("accepted-once", ResourceBudget(maxOutputTokens: 20), 1, false, mode: "accepted")
-    rejectedUsageCase("no-auto-retry", ResourceBudget(maxOutputTokens: 20), 1, true, autoRetry: false)
-    rejectedUsageCase("observed-zero", ResourceBudget(maxOutputTokens: 20), 1, true,
+    rejectedUsageCase("recovered", ResourceBudget(maxRequestOutputTokens: 20), 2, false)
+    rejectedUsageCase("unknown-price", ResourceBudget(maxRequestOutputTokens: 20), 2, false, priced: false)
+    rejectedUsageCase("adapter-error", ResourceBudget(maxRequestOutputTokens: 20), 2, false, mode: "adapter_error")
+    rejectedUsageCase("accepted-once", ResourceBudget(maxRequestOutputTokens: 20), 1, false, mode: "accepted")
+    rejectedUsageCase("no-auto-retry", ResourceBudget(maxRequestOutputTokens: 20), 1, true, autoRetry: false)
+    rejectedUsageCase("observed-zero", ResourceBudget(maxRequestOutputTokens: 20), 1, true,
         mode: "zero", autoRetry: false)
-    rejectedUsageCase("request-ceiling", ResourceBudget(maxOutputTokens: 19), 1, true, budgetFailure: true)
-    rejectedUsageCase("total-first", ResourceBudget(maxOutputTokens: 20, maxTotalOutputTokens: 19),
+    rejectedUsageCase("request-ceiling", ResourceBudget(maxRequestOutputTokens: 19), 1, true, budgetFailure: true)
+    rejectedUsageCase("total-first", ResourceBudget(maxRequestOutputTokens: 20, maxOutputTokens: Some(19)),
         1, true, budgetFailure: true)
-    rejectedUsageCase("total-second", ResourceBudget(maxOutputTokens: 20, maxTotalOutputTokens: 23),
+    rejectedUsageCase("total-second", ResourceBudget(maxRequestOutputTokens: 20, maxOutputTokens: Some(23)),
         2, true, budgetFailure: true)
-    rejectedUsageCase("cost-first", ResourceBudget(maxOutputTokens: 20, maxCostMicros: 129),
+    rejectedUsageCase("cost-first", ResourceBudget(maxRequestOutputTokens: 20, maxCostMicros: Some(129)),
         1, true, budgetFailure: true)
-    rejectedUsageCase("cost-second", ResourceBudget(maxOutputTokens: 20, maxCostMicros: 157),
+    rejectedUsageCase("cost-second", ResourceBudget(maxRequestOutputTokens: 20, maxCostMicros: Some(157)),
         2, true, budgetFailure: true)
     rejectedUsageResumeContract()
 }
@@ -172,7 +177,7 @@ func rejectedUsageResumeContract(): Unit {
     let runs = MemoryRuns(failClaimBeforeCommitAt: 1)
     let model = RejectedReplyUsageModel()
     let catalog = ToolCatalog()
-    let request = rejectedUsageRequest("resume", ResourceBudget(maxOutputTokens: 20), Some(rejectedUsagePricing()))
+    let request = rejectedUsageRequest("resume", ResourceBudget(maxRequestOutputTokens: 20), Some(rejectedUsagePricing()))
     let core = AgentCore(model, runs,
         ToolPipeline(catalog, MemoryOperations(), MemoryAudit(), FixtureIds()), catalog,
         threadRuntimes: Some(resumeThreadRegistry("rejected-usage-resume"))

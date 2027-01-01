@@ -3,8 +3,8 @@ package agent_runtime
 import std.collection.*
 import std.sync.*
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Host composition supplies this port after authenticating the real ingress.
 // It must also call connection.revoke() when its live connection/grant ends.

@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let WORKFLOW_DOCUMENT_QUERY = "axyndra.document-data-query/v1"
 let WORKFLOW_DOCUMENT_CHUNK: Int64 = 65536

@@ -1,8 +1,8 @@
 package agent_product
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A bounded neutral preflight before serializing a projection page. Counting
 // stops before arithmetic can overflow and never allocates the serialized JSON.

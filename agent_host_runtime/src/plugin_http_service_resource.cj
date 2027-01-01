@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_store.*
 import tool_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // No backend process is opened or retained here. This owns the actual fixed
 // native endpoint's HTTP lifetime, while each stream invocation retains its

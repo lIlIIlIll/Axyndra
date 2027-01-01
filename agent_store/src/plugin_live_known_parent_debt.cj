@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 
 // No authority is returned. All historical Parent contracts in the same Run
@@ -37,9 +37,9 @@ func liveKnownRequireParentHistoryOwned(tx:SqliteTransaction,parent:OperationId,
         if(!pluginLivePolicyLedgerReferenceValid(prefix,parent.value,through)){
             throw IllegalStateException("known Parent omitted its full own bounded prefix")}
         livePolicyRequireOne(tx,"SELECT 1 FROM operations o JOIN operation_effect_records e ON e.operation_id=o.id "+
-            "JOIN operation_state_registers s ON s.operation_id=o.id JOIN operation_receipts r ON r.operation_id=o.id "+
+            "JOIN operation_receipts r ON r.operation_id=o.id "+
             "JOIN items i ON i.id=e.reserved_result_item_id JOIN threads t ON t.id=i.thread_id JOIN runs run ON run.id=o.run_id "+
-            "WHERE o.id=? AND o.run_id=? AND o.tool_call_item_id=? AND o.state='committed' AND s.state='committed' "+
+            "WHERE o.id=? AND o.run_id=? AND o.tool_call_item_id=? AND o.state='committed' "+
             "AND r.id=e.reserved_receipt_id AND r.id=? AND r.outcome IN ('completed','failed') AND i.id=? AND i.ordinal=? "+
             "AND i.thread_id=? AND i.turn_id=run.turn_id AND i.kind='tool_result' AND t.revision>=? AND run.epoch=?",
             [SqlParameter.Text(parent.value),SqlParameter.Text(run.value),SqlParameter.Text(item.value),
@@ -130,7 +130,7 @@ public func requirePluginLiveKnownRunOperationDebt(tx:SqliteTransaction,thread:T
             if(rows.isEmpty()){break};let id=journalStreamInteger(rows[0].required(0))
             if(tx.query("SELECT 1 FROM operations o JOIN operation_receipts r ON r.operation_id=o.id "+
                 "WHERE o.rowid=? AND o.run_id=? AND o.state='committed'",[SqlParameter.Int64Value(id),SqlParameter.Text(run.value)]).size!=1){
-                livePolicyRequireOne(tx,"SELECT 1 FROM operations o JOIN operation_state_registers s ON s.operation_id=o.id AND s.state='rejected' "+
+                livePolicyRequireOne(tx,"SELECT 1 FROM operations o "+
                     "JOIN operation_effect_records e ON e.operation_id=o.id JOIN operation_receipts r ON r.operation_id=o.id AND r.id=e.reserved_receipt_id "+
                     "JOIN derived_operation_admissions d ON d.operation_id=o.id JOIN operations p ON p.id=d.parent_operation_id AND p.run_id=o.run_id "+
                     "WHERE o.rowid=? AND o.run_id=? AND o.state='rejected' AND r.outcome='rejected' AND d.root_operation_id=p.id AND d.depth=1 "+
@@ -146,13 +146,13 @@ public func requirePluginLiveKnownRunOperationDebt(tx:SqliteTransaction,thread:T
 
 // All other debt components keep the exact old requirement. This opt-in
 // data predicate never releases physical owners or fabricates their ACK.
-public func requirePluginLiveKnownContinuationDebt(tx:SqliteTransaction,thread:ThreadId,value:DurableRunContinuationV1,
+public func requirePluginLiveKnownContinuationDebt(tx:SqliteTransaction,thread:ThreadId,value:RunContinuation,
     allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>,allowUnclaimedInputs!:Bool=false):Unit{
     let debt=value.workDebt
     if((!allowUnclaimedInputs && !debt.unclaimedInputs.isEmpty()) || !debt.activeAttempts.isEmpty() || !debt.uncommittedDecisions.isEmpty() || !debt.pendingApprovals.isEmpty() ||
         !debt.waitingExternal.isEmpty() || !debt.activeChildRuns.isEmpty() || !debt.ownedTasks.isEmpty() ||
-        !debt.deferredContexts.isEmpty() || value.pendingOperationId.isSome() || value.pendingApprovalId.isSome() ||
-        value.waitingExternal.isSome() || value.attemptId.isSome()){
+        !debt.deferredContexts.isEmpty() || value.pendingOperationId().isSome() || value.pendingApprovalId().isSome() ||
+        value.externalWait().isSome() || value.activeAttemptId().isSome()){
         throw IllegalStateException("context.boundary_durable_resource_owner_unavailable")}
     requirePluginLiveKnownRunOperationDebt(tx,thread,value.runId,allocate,guard)
     for(operation in debt.unsettledOperations){

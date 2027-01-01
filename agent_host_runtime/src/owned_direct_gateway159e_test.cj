@@ -7,8 +7,8 @@ import agent_store.*
 import agent_plugin_registry.{PluginRegistry, ProductPluginRecord, PluginRegistryResult}
 import agent_extension_runtime.{JavaScriptToolDescriptor, reserveNativeControlMetadata, nativeControlMetadataUsage113}
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -178,5 +178,77 @@ class ActualOwnedDirectGateway159eTests {
         try { gatewayActualRegistry159e(true) } finally { fixture.close() }
         let after = nativeControlMetadataUsage113()
         @Expect(after[0], before[0]); @Expect(after[1], before[1])
+    }
+    @TestCase
+    func actualDirectCancelledWithUnknownOutcomeRequiresRecoveryAndRefusesCleanupAck(): Unit {
+        let directory = Directory.createTemp("/tmp").toString()
+        try {
+            let database = SqliteDatabase(directory + "/gateway-unknown.db")
+            try {
+                let catalog = ToolCatalog()
+                let ids = HostIds()
+                let operations = DurableOperationStore(database)
+                let pipeline = ToolPipeline(catalog, operations, GatewayAudit159e(database), ids)
+                let threads = SqliteThreadRuntimeRegistry(database,
+                    ContextProjector("gateway-unknown", ConservativeThreadTokenEstimator()), { => agentUtcMillis() })
+                let gateway = HostCanonicalToolGateway(database, catalog, pipeline, ids, threads, operations,
+                    directory, { path => ToolContextDescriptor(workspaceRoot: path, cwd: path) },
+                    { _ => false }, { _ => Result<Unit>.Ok(()) })
+                let cancelSource = CancellationSource()
+                let descriptor = ToolDescriptor(
+                    ModelToolDefinition("gateway_unknown_cancel", "side-effecting cancel test",
+                        objectValue([ValueField("type", textValue("object")), ValueField("properties", objectValue([]))])),
+                    Capability(CapabilityKind.WorkspaceWrite),
+                    sideEffecting: true,
+                    implementationVersion: "gateway-unknown-v1",
+                    implementationFingerprint: "gateway-unknown:frozen"
+                )
+                let executor = GatewayUnknownCancelExecutor(cancelSource)
+                @Expect(catalog.register(descriptor, executor).isOk())
+                let caps = CapabilitySet(values: [Capability(CapabilityKind.WorkspaceWrite)])
+                let owner = HostDirectPreparationOwner({ => Result<Unit>.Ok(()) })
+                try {
+                    let paused = gateway.execute(
+                        SessionId("gateway-thread-unknown"),
+                        caps,
+                        ToolCall("gateway-unknown-call", "gateway_unknown_cancel", objectValue([])),
+                        InvocationContextProjection(),
+                        Some(RunId("gateway-run-unknown")),
+                        None<ApprovalDecision>,
+                        hostCallerCancellation: Some(cancelSource.token),
+                        directPreparationOwner: Some(owner)
+                    )
+                    let approval = match (paused) {
+                        case Result.Ok(ToolInvocationResult.NeedsApproval(value)) => value
+                        case Result.Err(error) => throw IllegalStateException("unexpected gateway error: " + error.code + ": " + error.message)
+                        case _ => throw IllegalStateException("expected NeedsApproval for side-effecting tool")
+                    }
+                    let result = owner.decide(approval.operationId.value, ApprovalDecision.Approve)
+                    @Expect(result.isError())
+                    @Expect(database.query("SELECT state FROM runs WHERE id='gateway-run-unknown'")[0].required(0), "cancelled")
+                    @Expect(database.query("SELECT state FROM operations WHERE run_id='gateway-run-unknown'")[0].required(0), "recovery_required")
+                    @Expect(database.query("SELECT outcome FROM operation_receipts")[0].required(0), "unknown")
+                    let terminal = gateway.terminalState(
+                        RunId("gateway-run-unknown"),
+                        Result.Err(AgentError(AgentErrorKind.Cancelled, "extension.cancelled", "cancelled after external effect"))
+                    )
+                    @Expect(terminal.value().getOrThrow() == RunState.Cancelled)
+                    let ack = owner.closeAcknowledgement()
+                    @Expect(ack.isError())
+                    @Expect(ack.error().getOrThrow().code, "command.cleanup_not_acknowledged")
+                } finally { cancelSource.close() }
+            } finally { database.close() }
+        } finally { remove(directory, recursive: true) }
+    }
+}
+
+private class GatewayUnknownCancelExecutor <: ToolExecutor {
+    private let cancelSource: CancellationSource
+    init(cancelSource: CancellationSource) { this.cancelSource = cancelSource }
+    public func execute(context: ToolInvocationContext, prepared: PreparedToolInvocation): Result<ToolResult> {
+        let _ = context
+        let _ = prepared
+        let _ = cancelSource.cancel()
+        Result.Err(AgentError(AgentErrorKind.Cancelled, "extension.cancelled", "cancelled after external effect"))
     }
 }

@@ -10,8 +10,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Native probing reads metadata only. It refuses every symlink, magic link,
 // multiply-linked file and non-regular object before content can be opened.

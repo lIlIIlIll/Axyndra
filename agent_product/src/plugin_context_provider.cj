@@ -8,8 +8,8 @@ import agent_domain.*
 import agent_extension_runtime.{reserveNativeContentJson}
 import agent_extension_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Discovery identity only; invoke rechecks the enabled generation before and
 // after the pure query. Provider output never chooses its owner or trust level.

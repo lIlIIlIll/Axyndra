@@ -1,7 +1,7 @@
 package agent_core_contract
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_core.*
 import agent_domain.*
 import agent_ports.*
@@ -22,7 +22,7 @@ class OutputLimitTraceModel <: ModelPort {
     private let idleCancelled = AtomicBool(false)
     var calls: Int64 = 0
     let requests = ArrayList<ModelRequest>()
-    let checkpoints = ArrayList<RunningModelCheckpoint>()
+    let checkpoints = ArrayList<ModelCheckpoint>()
 
     init(mode: String, runId: RunId, runs!: ?SqliteRunRepository = None) {
         this.mode = mode
@@ -35,7 +35,7 @@ class OutputLimitTraceModel <: ModelPort {
         match (runs) {
             case Some(repository) =>
                 let continuation = repository.continuation(runId).value().getOrThrow()
-                match (continuation.runningModel) {
+                match (continuation.modelCheckpoint()) {
                     case Some(checkpoint) => checkpoints.add(checkpoint)
                     case None => throw IllegalStateException(
                         "durable output-limit model call has no RunningModel checkpoint"
@@ -239,8 +239,8 @@ func outputTraceRequest(
         )),
         capabilities: capabilities,
         budget: ResourceBudget(
-            maxOutputTokens: 20,
-            maxWallMillis: 60000,
+            maxRequestOutputTokens: 20,
+            maxWallMillis: Some(60000),
             maxIdleMillis: 60000
         ),
         autoRetry: autoRetry,
@@ -323,7 +323,7 @@ func outputTraceFilteredRequest(value: AgentValue): String {
 
 func outputTraceAssertSelfConsistent(
     request: ModelRequest,
-    checkpoint: RunningModelCheckpoint,
+    checkpoint: ModelCheckpoint,
     attempt: DurableModelAttempt,
     message: String
 ): Unit {
@@ -643,20 +643,16 @@ func durableOutputLimitRecoveryRestartContract(root: String): Unit {
         let parent = beforeRuns.modelAttempt(ids[0]).value().getOrThrow()
         let child = beforeRuns.modelAttempt(ids[1]).value().getOrThrow()
         let continuation = beforeRuns.continuation(runId).value().getOrThrow()
-        let checkpoint = continuation.runningModel.getOrThrow()
-        expect(continuation.kind == RunContinuationKind.RunningModel &&
+        let checkpoint = continuation.modelCheckpoint().getOrThrow()
+        expect(continuation.modelCheckpoint().isSome() &&
             parent.lifecycle == ModelAttemptLifecycle.Abandoned &&
             child.lifecycle == ModelAttemptLifecycle.Created &&
             child.attemptNo == 2 && child.parentAttemptId.isSome() &&
             child.parentAttemptId.getOrThrow().value == parent.id.value &&
             child.dispatchState == ModelAttemptDispatchState.Prepared &&
             child.dispatchStartedAtMillis.isNone() &&
-            checkpoint.activeAttemptId.value == child.id.value &&
-            checkpoint.modelRequests == 1 && checkpoint.inputTokens == 100 &&
-            checkpoint.outputTokens == 20 && checkpoint.reasoningTokens == 5 &&
-            checkpoint.cacheReadTokens == 30 && checkpoint.cacheWriteTokens == 10 &&
-            checkpoint.costMicros == Some(130),
-            "T007 kill boundary is after Prepared A2 checkpoint saves exactly A1 usage and before dispatch")
+            checkpoint.activeAttemptId.value == child.id.value,
+            "T007 kill boundary is after Prepared A2 checkpoint and before dispatch without duplicating usage counters")
         expect(checkpoint.semanticRequestDigest == child.semanticRequestDigest &&
             modelPolicySha256Text(canonicalAgentValue(checkpoint.canonicalRequest)) ==
                 checkpoint.semanticRequestDigest &&

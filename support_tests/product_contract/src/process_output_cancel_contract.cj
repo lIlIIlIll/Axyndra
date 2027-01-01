@@ -1,7 +1,7 @@
 package product_contract
 
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 import agent_domain.*
 import agent_runtime.*
 import agent_product.*
@@ -210,6 +210,7 @@ func runProcessRemediationContracts(root: String): Unit {
     }
     expect(executePipelineCall(pipeline, context, blockingGrep(directory + "/first")).isError(), "already cancelled grep cannot start a new operation")
     processes.close().value().getOrThrow()
+    let _ = removeIfExists(directory, recursive: true)
     println("process lifecycle, eval startup, output and cancellation contracts passed")
 }
 

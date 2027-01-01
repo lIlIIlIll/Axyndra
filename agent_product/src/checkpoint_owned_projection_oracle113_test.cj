@@ -8,8 +8,8 @@ import agent_extension_runtime.reserveNativeDocumentPayload
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These are DATA/codec oracles over actual SQLite rows. They do not manufacture
 // a prepared Root, Receipt, legal context cut or execution authorization.

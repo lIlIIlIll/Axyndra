@@ -1,8 +1,8 @@
 package agent_extension_runtime
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Immutable discovery only. Content results are data: descriptors contain no
 // trust, permissions, resource locator grants, context revision or Tool identity.

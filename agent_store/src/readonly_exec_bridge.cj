@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Routing predicate only. An ordinary root acquires no new plan kind or
 // synthetic handoff. Its existing Source, effect and actual handoff remain.

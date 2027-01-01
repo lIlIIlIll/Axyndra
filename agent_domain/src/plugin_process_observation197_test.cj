@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func processObservationInput197(op: String): AgentValue {
     let fields = if (op == "ps") { [ValueField("op", textValue(op)), ValueField("actual_target", nullValue())] }

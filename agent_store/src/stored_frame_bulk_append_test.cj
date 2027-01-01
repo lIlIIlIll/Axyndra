@@ -6,8 +6,8 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Private test oracle is the exact original framing algorithm, never an executor.
 private func originalFrameEncode(value: AgentValue): String {
@@ -50,6 +50,21 @@ func originalFrameAppendFrame(output: ArrayList<Byte>, value: String): Unit {
 
 @Test
 class StoredFrameBulkAppendTests {
+    @TestCase
+    func storedNumberTokensSurviveTheJsonBackendChange(): Unit {
+        // Frozen pre-migration frames: storage uses the token, not the DOM's integer conversion.
+        let frame = "o1:24:argsl1:5d2:-0d1:0d3:1e0d4:1.00d20:184467440737095516164:texts3:雪"
+        let value = decodeStoredValue(frame)
+        let args = value.field("args").getOrThrow().items
+        @Expect(encodeStoredValue(value), frame)
+        @Expect(args[0].asNumberText(), "-0")
+        @Expect(canonicalAgentValueSha256(args[0]) != canonicalAgentValueSha256(args[1]))
+        @Expect(encodeStoredValue(decodeStoredValue("d2:-0")), "d2:-0")
+        @Expect(encodeAgentValue(decodeAgentValue("-0").value().getOrThrow()), "0")
+        @Expect(encodeAgentValue(decodeAgentValue(encodeAgentValue(value)).value().getOrThrow()),
+            #"{"args":[0,0,1e0,1.00,18446744073709551616],"text":"雪"}"#)
+    }
+
     @TestCase
     func everyValueKindAndObjectOrderKeepOriginalCanonicalBytes(): Unit {
         let tail="A"+String.fromUtf8([UInt8(0)])+"雪🙂"

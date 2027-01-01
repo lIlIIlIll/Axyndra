@@ -6,8 +6,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 
 private func startupProductRecord(result: PluginRegistryResult<ProductPluginRecord>): ProductPluginRecord {
     match (result) {

@@ -58,4 +58,39 @@ class NativePlanReviewBindingPressureTests {
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM model_attempts"), 0)
         } finally { f.close() }
     }
+
+    @TestCase
+    func repeatedWorkflowGuidanceCloseDoesNotAccumulateRegistryMetadataCopies(): Unit {
+        let f = WorkflowRolesFixture()
+        let _ = workflowPlanTestSelect(f)
+        let capabilities = f.product.readonlyToolCapabilities(f.session)
+        let tools = f.product.toolsFor(capabilities, threadId: Some(ThreadId(f.session.value)))
+        try {
+            let first = lifecycleTestRequire(queryProductWorkflowGuidanceOwned204(f.product, f.session, "plan", Some(capabilities)))
+            first.close()
+            let baseline = productControlMetadataUsage113()
+            for (_ in 0..10) {
+                let guidance = lifecycleTestRequire(queryProductWorkflowGuidanceOwned204(f.product, f.session, "plan", Some(capabilities)))
+                try {
+                    @Expect(guidance.planTool != "")
+                    @Expect(guidance.system != "")
+                } finally {
+                    guidance.close()
+                }
+            }
+            for (_ in 0..5) {
+                let guidance = lifecycleTestRequire(queryProductWorkflowGuidance(f.product, f.session, "plan", tools))
+                try {
+                    @Expect(guidance.planTool != "")
+                    @Expect(guidance.system != "")
+                } finally {
+                    guidance.close()
+                }
+            }
+            let after = productControlMetadataUsage113()
+            // Closing guidance must release its LogicalJsonOwnerReservation rather than
+            // adopting every query into process-global productRegistryEscapedCopies83.
+            @Expect(after[1] <= baseline[1] + 2097152, true)
+        } finally { f.close() }
+    }
 }

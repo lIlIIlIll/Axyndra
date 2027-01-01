@@ -5,8 +5,8 @@ import jsonrpc4cj.*
 import std.collection.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class DecoderReply {
     let value: JsonNode

@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_CHANNEL_PAYLOAD_INTENT_VERSION = "process-channel-intent-v2"
 public let SERVICE_PAYLOAD_REFERENCE_SCHEMA = "axyndra.service-payload/v1"

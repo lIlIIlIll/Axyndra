@@ -6,8 +6,8 @@ import agent_runtime.*
 import agent_product.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // ACP retains its own JSON-RPC envelope. The generic concrete output port
 // supplies only the actual write/flush witness; no RPC response/chunk frame

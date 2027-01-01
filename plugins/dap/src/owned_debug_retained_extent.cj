@@ -1,8 +1,8 @@
 package dap_plugin
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The original payloadSmallJsonBound deliberately saturates at 65537: it
 // distinguishes tiny fallback messages and cannot pay a retained large value.

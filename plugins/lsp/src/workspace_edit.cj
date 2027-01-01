@@ -1,8 +1,8 @@
 package lsp_plugin
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure in-memory translation of an LSP WorkspaceEdit. The UTF-16/range and
 // descending non-overlap rules are moved from Product's old LSP implementation;

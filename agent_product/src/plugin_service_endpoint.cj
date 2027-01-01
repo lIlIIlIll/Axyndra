@@ -10,8 +10,8 @@ import tool_runtime.*
 import process4cj as process
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Host-only fixed package adapter authorization. This is not a process lease,
 // canonical source or broker I/O grant. Each owner supplies its real policy.

@@ -119,6 +119,15 @@ class JavaScriptHookTimer159h {
         phase = None<LogicalJsonOwnerReservation>; invoice = 0
         paid
     }
+    func canRetireIdle159h(): Bool {
+        phase.isNone() && timerFuture.isNone() && timerAction.isNone() &&
+            cancelFuture.isNone() && cancelAction.isNone()
+    }
+    func retireAfterWorkerCleanup159h(): Unit {
+        if (!canRetireIdle159h()) { return }
+        hookTimerHeaders159h.remove159h(this)
+        header.close()
+    }
 }
 private func addHookTimerBytes159h(total: Int64, bytes: Int64): Int64 {
     if (bytes < 0 || total < 0 || total > (134217728 - 131072) / 32 - bytes) {
@@ -133,5 +142,25 @@ private class HookTimerHeaders159h {
     func add159h(value: JavaScriptHookTimer159h): Unit {
         lock.lock(); try { value.next159h = first; first = Some(value) }
         finally { lock.unlock() }
+    }
+    func remove159h(value: JavaScriptHookTimer159h): Unit {
+        lock.lock()
+        try {
+            var current = first
+            var previous: ?JavaScriptHookTimer159h = None<JavaScriptHookTimer159h>
+            while (current.isSome()) {
+                let selected = current.getOrThrow()
+                if (refEq(selected, value)) {
+                    match (previous) {
+                        case None => first = selected.next159h
+                        case Some(parent) => parent.next159h = selected.next159h
+                    }
+                    selected.next159h = None<JavaScriptHookTimer159h>
+                    return
+                }
+                previous = current
+                current = selected.next159h
+            }
+        } finally { lock.unlock() }
     }
 }

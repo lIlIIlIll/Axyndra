@@ -2,8 +2,8 @@ package shell_readonly_plugin
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let SR_FRAME_BYTES: Int64 = 262144
 let SR_INPUT_BYTES: Int64 = 229376

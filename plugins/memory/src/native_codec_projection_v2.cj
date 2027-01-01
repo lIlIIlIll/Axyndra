@@ -1,7 +1,7 @@
 package memory_plugin
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*

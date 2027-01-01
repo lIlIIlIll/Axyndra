@@ -3,133 +3,64 @@ package agent_runtime
 import agent_domain.*
 
 public enum ContinuationAction {
-    CompileAcceptedInput(DurablePhaseState)
-    | ResumeContextCompilation(DurablePhaseState)
-    | PrepareModelIntent(DurablePhaseState)
-    | DispatchModelEffect(DurablePhaseState, ModelAttemptId)
-    | SettleModelEffect(DurablePhaseState, ModelAttemptId)
-    | CommitModelDecision(DurablePhaseState, ModelDecisionId)
-    | PrepareToolBatch(DurablePhaseState, ToolBatchContinuation)
-    | AwaitApproval(DurablePhaseState, OperationId, ApprovalId)
-    | DispatchToolEffect(DurablePhaseState, OperationId)
-    | SettleToolEffect(DurablePhaseState, OperationId)
-    | PollExternalEffect(DurablePhaseState, ExternalWaitState)
-    | CommitCheckpoint(DurablePhaseState)
-    | FinalizeRun(DurablePhaseState)
+    CompileAcceptedInput(AcceptedPhaseData)
+    | ResumeContextCompilation(ContextCompilingPhaseData)
+    | PrepareModelIntent(ContextManifestId, ?ContextBoundaryState)
+    | DispatchModelEffect(ModelCheckpoint)
+    | SettleModelEffect(ModelCheckpoint)
+    | CommitModelDecision(ModelDecisionId, Array<ItemId>)
+    | PrepareToolBatch(ToolBatchContinuation)
+    | AwaitApproval(ApprovalCheckpoint)
+    | DispatchToolEffect(OperationId)
+    | SettleToolEffect(OperationId)
+    | PollExternalEffect(ExternalWaitState)
+    | ResumeSuspended(SuspensionReason)
+    | CommitCheckpoint(CheckpointPhaseData)
+    | FinalizeRun
 }
 
-// This is deliberately a total, prior-state-free interpreter. Every branch
-// consumes only the current sealed continuation and rejects missing recovery
-// identities instead of reconstructing them from journals or projections.
+// Single pure recovery decision function over the sole sealed RunContinuation.
+// Typed RunExecutionPhase variants already guarantee required phase identities.
 public func interpretRunContinuation(
-    continuation: DurableRunContinuationV1
+    continuation: RunContinuation
 ): Result<ContinuationAction> {
     if (!continuation.isSealed()) {
         return continuationRecovery("Run continuation is not sealed")
     }
     match (continuation.phase) {
-        case RunExecutionPhase.Accepted(state) =>
-            Result.Ok(ContinuationAction.CompileAcceptedInput(state))
-        case RunExecutionPhase.ContextCompiling(state) =>
-            Result.Ok(ContinuationAction.ResumeContextCompilation(state))
-        case RunExecutionPhase.ContextReady(state) =>
-            Result.Ok(ContinuationAction.PrepareModelIntent(state))
-        case RunExecutionPhase.ModelReady(state) =>
-            Result.Ok(ContinuationAction.PrepareModelIntent(state))
-        case RunExecutionPhase.ModelEffectPending(state) =>
-            match ((continuation.semanticRequestId, continuation.attemptId,
-                continuation.reservedDecisionId, continuation.reservedUsageId)) {
-                case (Some(_), Some(attempt), Some(_), Some(_)) =>
-                    Result.Ok(ContinuationAction.DispatchModelEffect(state, attempt))
-                case _ => continuationRecovery(
-                    "ModelEffectPending continuation lacks reserved effect identities"
-                )
-            }
-        case RunExecutionPhase.ModelSettling(state) =>
-            match ((continuation.attemptId, continuation.reservedDecisionId,
-                continuation.reservedUsageId)) {
-                case (Some(attempt), Some(_), Some(_)) =>
-                    Result.Ok(ContinuationAction.SettleModelEffect(state, attempt))
-                case _ => continuationRecovery(
-                    "ModelSettling continuation lacks settlement identities"
-                )
-            }
-        case RunExecutionPhase.DecisionReady(state) =>
-            match (continuation.reservedDecisionId) {
-                case Some(decision) =>
-                    Result.Ok(ContinuationAction.CommitModelDecision(state, decision))
-                case None => continuationRecovery(
-                    "DecisionReady continuation lacks its reserved Decision"
-                )
-            }
-        case RunExecutionPhase.ToolBatchReady(state) =>
-            match (continuation.toolBatch) {
-                case Some(batch) =>
-                    Result.Ok(ContinuationAction.PrepareToolBatch(state, batch))
-                case None => continuationRecovery(
-                    "ToolBatchReady continuation lacks its batch"
-                )
-            }
-        case RunExecutionPhase.WaitingApproval(state) =>
-            match ((continuation.pendingOperationId, continuation.pendingApprovalId)) {
-                case (Some(operation), Some(approval)) =>
-                    if (!containsApprovalDebt(continuation.workDebt, approval)) {
-                        continuationRecovery("WaitingApproval continuation lacks approval work debt")
-                    } else {
-                        Result.Ok(ContinuationAction.AwaitApproval(state, operation, approval))
-                    }
-                case _ => continuationRecovery(
-                    "WaitingApproval continuation lacks operation or approval identity"
-                )
-            }
-        case RunExecutionPhase.ToolEffectPending(state) =>
-            match (continuation.pendingOperationId) {
-                case Some(operation) =>
-                    Result.Ok(ContinuationAction.DispatchToolEffect(state, operation))
-                case None => continuationRecovery(
-                    "ToolEffectPending continuation lacks its Operation"
-                )
-            }
-        case RunExecutionPhase.ToolSettling(state) =>
-            match (continuation.pendingOperationId) {
-                case Some(operation) =>
-                    Result.Ok(ContinuationAction.SettleToolEffect(state, operation))
-                case None => continuationRecovery(
-                    "ToolSettling continuation lacks its Operation"
-                )
-            }
-        case RunExecutionPhase.WaitingExternal(state) =>
-            match (continuation.waitingExternal) {
-                case Some(wait) =>
-                    if (!containsExternalDebt(continuation.workDebt, wait.handleId)) {
-                        continuationRecovery("WaitingExternal continuation lacks external work debt")
-                    } else {
-                        Result.Ok(ContinuationAction.PollExternalEffect(state, wait))
-                    }
-                case None => continuationRecovery(
-                    "WaitingExternal continuation lacks its durable handle"
-                )
-            }
-        case RunExecutionPhase.Checkpoint(state) =>
-            Result.Ok(ContinuationAction.CommitCheckpoint(state))
-        case RunExecutionPhase.Terminalizing(state) =>
-            if (!continuation.workDebt.isEmpty() || continuation.pendingOperationId.isSome() ||
-                continuation.pendingApprovalId.isSome() || continuation.waitingExternal.isSome()) {
+        case RunExecutionPhase.Accepted(data) =>
+            Result.Ok(ContinuationAction.CompileAcceptedInput(data))
+        case RunExecutionPhase.ContextCompiling(data) =>
+            Result.Ok(ContinuationAction.ResumeContextCompilation(data))
+        case RunExecutionPhase.ContextReady(manifestId, boundary) =>
+            Result.Ok(ContinuationAction.PrepareModelIntent(manifestId, boundary))
+        case RunExecutionPhase.ModelEffectPending(checkpoint) =>
+            Result.Ok(ContinuationAction.DispatchModelEffect(checkpoint))
+        case RunExecutionPhase.ModelSettling(checkpoint) =>
+            Result.Ok(ContinuationAction.SettleModelEffect(checkpoint))
+        case RunExecutionPhase.DecisionReady(decisionId, itemIds) =>
+            Result.Ok(ContinuationAction.CommitModelDecision(decisionId, itemIds))
+        case RunExecutionPhase.ToolBatchReady(batch) =>
+            Result.Ok(ContinuationAction.PrepareToolBatch(batch))
+        case RunExecutionPhase.WaitingApproval(checkpoint) =>
+            Result.Ok(ContinuationAction.AwaitApproval(checkpoint))
+        case RunExecutionPhase.ToolEffectPending(operationId) =>
+            Result.Ok(ContinuationAction.DispatchToolEffect(operationId))
+        case RunExecutionPhase.ToolSettling(operationId) =>
+            Result.Ok(ContinuationAction.SettleToolEffect(operationId))
+        case RunExecutionPhase.WaitingExternal(wait) =>
+            Result.Ok(ContinuationAction.PollExternalEffect(wait))
+        case RunExecutionPhase.Suspended(reason) =>
+            Result.Ok(ContinuationAction.ResumeSuspended(reason))
+        case RunExecutionPhase.Checkpoint(data) =>
+            Result.Ok(ContinuationAction.CommitCheckpoint(data))
+        case RunExecutionPhase.Terminalizing =>
+            if (continuation.hasPendingWork()) {
                 continuationRecovery("Terminalizing continuation still owns WorkDebt")
             } else {
-                Result.Ok(ContinuationAction.FinalizeRun(state))
+                Result.Ok(ContinuationAction.FinalizeRun)
             }
     }
-}
-
-func containsApprovalDebt(debt: WorkDebtSnapshot, approval: ApprovalId): Bool {
-    for (item in debt.pendingApprovals where item.value == approval.value) { return true }
-    false
-}
-
-func containsExternalDebt(debt: WorkDebtSnapshot, handle: ExternalHandleId): Bool {
-    for (item in debt.waitingExternal where item.value == handle.value) { return true }
-    false
 }
 
 func continuationRecovery<T>(message: String): Result<T> {

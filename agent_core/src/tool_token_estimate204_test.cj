@@ -5,8 +5,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class ScalarEstimateExecutor204 <: ToolExecutor {
     public func execute(_: ToolInvocationContext, _: PreparedToolInvocation): Result<ToolResult> {

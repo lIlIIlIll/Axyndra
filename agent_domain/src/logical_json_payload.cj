@@ -1,8 +1,8 @@
 package agent_domain
 
 import logical_json_payload as payload
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Source-compatible names are the SAME concrete objects in the neutral
 // library. No wrapper budget, second bank, fresh grant or copied lease exists.

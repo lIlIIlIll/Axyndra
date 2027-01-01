@@ -6,8 +6,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure file-change decisions. These bytes never call File, Directory,
 // Process or a Store; the generic actual Workspace executor is their consumer.

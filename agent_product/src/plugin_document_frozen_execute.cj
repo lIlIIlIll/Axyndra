@@ -9,8 +9,8 @@ import agent_extension_runtime.*
 import tool_runtime.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // v2 execution only consumes Host-frozen intents and complete result bytes.
 // No pure worker cache or business algorithm is consulted after approval.

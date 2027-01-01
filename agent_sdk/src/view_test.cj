@@ -2,8 +2,8 @@ package agent_sdk
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func sdkViewDocument(nodes: Array<JsonNode>, actions!: Array<JsonNode> = []): JsonNode {
     jsonObject([JsonObjectEntry("schema", jsonString(PLUGIN_VIEW_PROTOCOL)),

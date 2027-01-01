@@ -2,18 +2,21 @@ package agent_store
 
 import agent_domain.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Auxiliary model effects use the existing Attempt table and audit stream.
 // The original continuation is read and compared, never replaced by a model
 // checkpoint; a pending Tool approval and all unrelated debt remain byte exact.
 func internalModelOwner(transaction: SqliteTransaction, input: AgentValue): AgentValue {
     let run = httpIntentText(input, "run_id")
-    let rows = transaction.query("SELECT r.thread_id,r.turn_id,r.epoch,r.state,c.payload,c.digest,c.revision," +
-        "initial.kind,initial.provenance,initial.payload,r.lane_snapshot,r.skill_snapshot " +
+    let rows = transaction.query("SELECT r.thread_id,r.turn_id,r.epoch,r.state,f.payload,c.digest,c.revision," +
+        "initial.kind,initial.provenance,initial.payload,r.lane_snapshot,r.skill_snapshot,f.request_snapshot_digest,s.payload " +
         "FROM runs r JOIN threads t ON t.id=r.thread_id JOIN turns turn ON turn.id=r.turn_id " +
-        "JOIN items initial ON initial.id=turn.user_item_id JOIN run_continuations c ON c.run_id=r.id " +
+        "JOIN items initial ON initial.id=turn.user_item_id " +
+        "JOIN run_continuations c ON c.run_id=r.id " +
+        "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+        "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
         "WHERE r.id=? AND t.active_turn_id=r.turn_id AND turn.active_run_id=r.id AND turn.state='active'",
         [SqlParameter.Text(run)])
     if (rows.size != 1) { throw IllegalStateException("internal model has no current Run enclosure") }
@@ -22,19 +25,25 @@ func internalModelOwner(transaction: SqliteTransaction, input: AgentValue): Agen
         Int64.parse(row.required(2)) != Int64.parse(input.field("epoch").getOrThrow().asNumberText())) {
         throw IllegalStateException("internal model Run or epoch changed")
     }
-    let current = decodeDurableRunContinuation(row.required(4))
+    let current = decodeRunContinuationFact(
+        row.required(4),
+        requestPayload: row[13],
+        expectedRequestDigest: row[12]
+    )
     if (current.runId.value != run || current.turnId.value != row.required(1) || current.digest != row.required(5)) {
         throw IllegalStateException("internal model continuation is inconsistent")
     }
     let purpose = httpIntentText(input, "purpose")
     if (purpose == "approval_review") {
-        if (row.required(3) != "waiting_approval" || current.pendingApprovalId.isNone() ||
-            current.pendingOperationId.isNone() ||
-            match (current.phase) { case RunExecutionPhase.WaitingApproval(_) => false; case _ => true }) {
-            throw IllegalStateException("approval review requires its real pending approval")
+        let pendingOp = match (current.phase) {
+            case RunExecutionPhase.WaitingApproval(cp) => cp.operationId
+            case _ => throw IllegalStateException("approval review requires its real pending approval")
+        }
+        if (row.required(3) != "waiting_approval") {
+            throw IllegalStateException("approval review requires waiting_approval Run state")
         }
         let decisions = transaction.query("SELECT operation_id FROM approval_decisions WHERE operation_id=?",
-            [SqlParameter.Text(current.pendingOperationId.getOrThrow().value)])
+            [SqlParameter.Text(pendingOp.value)])
         if (!decisions.isEmpty()) { throw IllegalStateException("approval review cannot follow a consumed decision") }
     } else if (purpose == "context_compaction") {
         let initial = decodeStoredProvenance(row.required(8))
@@ -44,7 +53,7 @@ func internalModelOwner(transaction: SqliteTransaction, input: AgentValue): Agen
             match (decodeStoredThreadContent(row.required(9))) {
                 case ThreadItemContent.SystemNote(text) => text != "Model maintenance: context_compaction"
                 case _ => true } ||
-            current.pendingApprovalId.isSome() || current.pendingOperationId.isSome() || current.toolBatch.isSome() ||
+            current.pendingApprovalId().isSome() || current.pendingOperationId().isSome() || current.toolBatch.isSome() ||
             !current.workDebt.activeAttempts.isEmpty() || !current.workDebt.unsettledOperations.isEmpty() ||
             !current.workDebt.uncommittedDecisions.isEmpty()) {
             throw IllegalStateException("compaction requires its actual zero-Tool maintenance Run")
@@ -131,7 +140,7 @@ public func prepareInternalModelAttemptInTransaction(transaction: SqliteTransact
     let active = transaction.query("SELECT id FROM model_attempts WHERE run_id=? AND lifecycle IN ('created','streaming')",
         [SqlParameter.Text(input.runId.value)])
     if (!active.isEmpty()) { throw IllegalStateException("another model Attempt still owns this Run") }
-    if (!transaction.query("SELECT id FROM model_attempts WHERE provider_request_id=?",
+    if (!transaction.query("SELECT id FROM model_attempts WHERE provider_request_id=? AND provider_request_id<>''",
         [SqlParameter.Text(input.requestId)]).isEmpty()) {
         throw IllegalStateException("internal model request identity was already used")
     }

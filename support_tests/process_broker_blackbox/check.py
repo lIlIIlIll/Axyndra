@@ -949,8 +949,12 @@ def main() -> int:
     arguments = parser.parse_args()
     candidate = arguments.candidate.resolve()
     require(candidate.is_file() and os.access(candidate, os.X_OK), f"agent_app candidate is not executable: {candidate}")
-    require(arguments.workflow_package is not None, "actual Workflow package is required; run scripts/prepare_workflow_plugin.py")
-    BrokerScope.workflow_package = arguments.workflow_package.resolve(strict=True)
+    bundled_workflow = candidate.parent.parent / "share/axyndra/plugins/workflow"
+    if (bundled_workflow / "axyndra.plugin.json").is_file():
+        BrokerScope.workflow_package = bundled_workflow.resolve(strict=True)
+    else:
+        require(arguments.workflow_package is not None, "actual Workflow package is required; run scripts/prepare_workflow_plugin.py")
+        BrokerScope.workflow_package = arguments.workflow_package.resolve(strict=True)
     BrokerScope.temp_parent = arguments.temp_parent.resolve()
     complete = False
     scopes: list[BrokerScope] = []

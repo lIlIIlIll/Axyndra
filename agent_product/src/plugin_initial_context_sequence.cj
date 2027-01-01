@@ -6,8 +6,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Generic pure-provider preparation protocol. Only logical paths already
 // observed by this exact host sequence may become selected body requests.
@@ -80,7 +80,7 @@ class ProductInitialContextSequence {
     }
     func advance(context: ToolInvocationContext, facts: Array<ContextReadFact>): Result<ContextReadNext> {
         match (validate()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        if (facts.size < 1 || facts.size > (if (selection.componentSources.isSome()) { 3 } else { 2 }) || context.runId.value != before.runId.value || context.epoch != before.epoch) {
+        if (facts.size < 1 || facts.size > (if (selection.hasComponentSources) { 3 } else { 2 }) || context.runId.value != before.runId.value || context.epoch != before.epoch) {
             return initialContextError("context.sequence_fact_invalid") }
         for (fact in facts) {
             if (fact.runId.value != before.runId.value || fact.origin.parentCallItemId != "" ||
@@ -90,7 +90,7 @@ class ProductInitialContextSequence {
         }
         var observed = facts[0].output().field("resources").getOrThrow().items.toArray()
         var phase = facts.size; var firstQuery = inputs.query()
-        if (selection.componentSources.isSome()) {
+        if (selection.hasComponentSources) {
             if (componentQuery.isNone()) {
                 if (facts.size != 1) { return initialContextError("context.sequence_order_invalid") }
                 let sourceQuery = withData(firstQuery, observed, facts)

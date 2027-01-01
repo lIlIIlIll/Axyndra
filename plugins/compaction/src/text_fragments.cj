@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import std.io.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func compactionFragmentError(): Nothing {
     throw PureProviderError("compaction.fragment_invalid", "fragment identity, range or carry is invalid")

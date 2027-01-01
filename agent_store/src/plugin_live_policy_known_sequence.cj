@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This lookup is data only. It creates no PreparedToolInvocation, Root,
 // approval decision, execution grant, result lease or recovery registry.
@@ -13,7 +13,6 @@ func livePolicyKnownSequenceAdmission(tx:SqliteTransaction,root:OperationRootSou
     parent:OperationId,run:RunId,sequence:Int64):Int64{
     let rows=tx.query("SELECT a.rowid FROM derived_operation_admissions a JOIN operations o ON o.id=a.operation_id "+
         "JOIN operations p ON p.id=a.parent_operation_id AND p.run_id=o.run_id AND p.tool_call_item_id=o.tool_call_item_id "+
-        "JOIN operation_state_registers s ON s.operation_id=o.id AND s.state=o.state "+
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.tool_call_item_id=o.tool_call_item_id "+
         "JOIN operation_receipts receipt ON receipt.operation_id=o.id AND receipt.id=e.reserved_receipt_id "+
         "WHERE a.parent_operation_id=? AND a.root_operation_id=? AND o.run_id=? AND o.tool_call_item_id=? "+

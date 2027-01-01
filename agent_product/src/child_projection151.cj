@@ -3,8 +3,8 @@ package agent_product
 import agent_domain.*
 import agent_host_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ProductChildProjection151 {
     let payment: HostPaidValueProjection151

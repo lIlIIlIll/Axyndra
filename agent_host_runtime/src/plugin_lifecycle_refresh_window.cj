@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_ports.*
 import tool_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Private host construction. This window owns one actual Refresh root's I/O
 // scope, and never exposes the raw ProcessChannel or renews a startup grant.

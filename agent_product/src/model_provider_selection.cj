@@ -6,7 +6,7 @@ import agent_store.*
 import agent_host_runtime
 import agent_host_runtime.*
 import std.collection.*
-import yjson.*
+import oros.json.*
 
 // Legacy authentication metadata cannot select a provider or supply secrets.
 class ProductLegacyModelDiagnostic <: HostModelMigrationDiagnostic {

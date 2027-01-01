@@ -2,8 +2,8 @@ package agent_product
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func productCompactionOverviewFromReferences(query: ProductCompactionReferenceQuery,
     reply: ModelReply, maxOutputTokens: Int64): AgentValue {

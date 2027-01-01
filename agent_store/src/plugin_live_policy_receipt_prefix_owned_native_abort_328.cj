@@ -1,8 +1,8 @@
 package agent_store
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Full actual own prefix remains a relationship, never Source/permission.
 // Only Unit escapes. The checked small tip/reference stays under this actual

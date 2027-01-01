@@ -1,0 +1,10 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_json_algorithms"
+  description = "Exact Schema, JSONPath, Pointer, Patch, and Merge Patch"
+  version = "0.1.0"
+  output-type = "static"
+  compile-option = "-O2"
+
+[dependencies]
+  oros = { path = "../../core" }

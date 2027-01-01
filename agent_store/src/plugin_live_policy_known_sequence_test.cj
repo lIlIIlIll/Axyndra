@@ -6,7 +6,7 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 private func knownSequenceCommitted68(value:SemanticCommitDecision):Bool{
     match(value){case SemanticCommitDecision.Committed(_,_)=>true;case _=>false}

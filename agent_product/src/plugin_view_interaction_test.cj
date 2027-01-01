@@ -5,8 +5,8 @@ import agent_extension_runtime.nativeControlMetadataUsage113
 import agent_store.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func workflowViewTestOpen(session: ApplicationSession, namespace: String, source: String): AgentValue {
     let observed = lifecycleTestRequire(session.withJavaScriptPluginViewDocument<String>(

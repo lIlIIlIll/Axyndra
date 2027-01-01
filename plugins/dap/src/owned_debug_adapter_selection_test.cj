@@ -2,8 +2,8 @@ package dap_plugin
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func dapOwnedSelectionControlConfiguration():JsonNode{
     parseUnifiedJson("{\"adapter\":\"legacy\",\"launch\":{},\"attach\":{},\"workspace_mode\":\"workspace_readonly\",\"network\":{\"mode\":\"deny\"},\"adapters\":{\"first\":{\"service_id\":\"stdio\",\"fileTypes\":[\".c\"],\"launchDefaults\":{\"stopOnEntry\":true},\"attachDefaults\":{}},\"second\":{\"service_id\":\"secondary\",\"fileTypes\":[\".py\"],\"launchDefaults\":{},\"attachDefaults\":{\"host\":\"localhost\"}}},\"configured_processes\":[{\"service_id\":\"stdio\",\"executable\":\"/usr/bin/first\",\"args\":[\"--first\"],\"environment\":{\"FIXED\":\"first\"},\"compatible_scope\":true},{\"service_id\":\"secondary\",\"executable\":\"/usr/bin/second\",\"args\":[\"--second\"],\"environment\":{\"FIXED\":\"second\"},\"compatible_scope\":true}]}")

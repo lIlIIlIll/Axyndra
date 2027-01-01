@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Separate actual User-rejected Parent path. It never starts a worker or
 // borrows an Executing handoff. Core still owns the canonical rejected

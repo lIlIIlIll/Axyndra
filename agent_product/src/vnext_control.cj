@@ -2,9 +2,9 @@ package agent_product
 
 import agent_plugin_registry.*
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.collection.*
 import std.convert.*
@@ -76,6 +76,32 @@ class ProductPublishedToolIdentity {
     }
 }
 
+func productLedger(
+    maxWorkTurns!: ?Int64 = None,
+    maxModelRequests!: ?Int64 = None,
+    maxToolCalls!: ?Int64 = None,
+    maxConcurrentTools!: Int64 = 1,
+    maxInputTokens!: ?Int64 = None,
+    maxOutputTokens!: ?Int64 = None,
+    maxCostMicros!: ?Int64 = None,
+    deadlineMillis!: ?Int64 = None
+): ResourceLedger {
+    ResourceLedger(budget: ResourceBudget(
+        maxWorkTurns: maxWorkTurns,
+        maxModelRequests: maxModelRequests,
+        maxToolCalls: maxToolCalls,
+        maxConcurrentTools: maxConcurrentTools,
+        maxInputTokens: maxInputTokens,
+        maxOutputTokens: maxOutputTokens,
+        maxCostMicros: maxCostMicros,
+        deadlineMillis: deadlineMillis
+    ))
+}
+
+func productLedgerDeadline(ledger: ResourceLedger): Int64 {
+    ledger.budget().deadlineMillis.getOrDefault({ => 0 })
+}
+
 func codexHookGrantAllows(event: String, capabilities: Array<String>): Bool {
     let workspaceWriteGranted = capabilities.contains("workspace.write")
     if (event == "PreToolUse") { return workspaceWriteGranted }
@@ -103,7 +129,6 @@ public class ProductVnextControl <: HostServiceToolControl {
     private let extensionSignatureVerifier: ?ExtensionPackageSignatureVerifier
     private let javascriptPluginLifecycleLock = Mutex()
     private let stdioIngress: HostStdioIngressRuntime
-    public let storageService: ServiceRegistry<String>
     public let isolatedPlugins: ProductIsolatedPluginHost
     public let javascriptPlugins: ProductJavaScriptPluginHost
 
@@ -149,10 +174,6 @@ public class ProductVnextControl <: HostServiceToolControl {
             { _ => Result<Unit>.Ok(()) })
         stdioIngress = HostStdioIngressRuntime(canonicalTools, threadRuntimes, ids, catalog,
             javascriptPlugins, settingsRoot, workspaceRoot, { root => productToolContext(root) })
-        storageService = ServiceRegistry<String>(ServiceKey<String>(
-            "SemanticStore", 1u32, RealmKind.Host
-        ))
-        let _ = storageService.bind(ProductStorageServiceProvider())
     }
 
     // Read-only current publication identity from this Product's sole catalog.
@@ -365,7 +386,7 @@ public class ProductVnextControl <: HostServiceToolControl {
         call: ToolCall,
         contextSnapshot!: InvocationContextProjection = InvocationContextProjection(),
         runId!: ?RunId = None,
-        budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+        budget!: ResourceLedger = productLedger(maxConcurrentTools: 1),
         operatorOptions180!: ?ProductOperatorOptions180 = None<ProductOperatorOptions180>,
         callerCancellation180!: ?CancellationToken = None<CancellationToken>
     ): Result<ToolInvocationResult> {
@@ -381,7 +402,7 @@ public class ProductVnextControl <: HostServiceToolControl {
         owner: ProductDirectPreparationOwner, cancellation: CancellationToken,
         participant!: ?PluginDocumentCommitParticipant = None,
         contextSnapshot!: InvocationContextProjection = InvocationContextProjection(),
-        budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+        budget!: ResourceLedger = productLedger(maxConcurrentTools: 1),
         operatorOptions180!: ?ProductOperatorOptions180 = None<ProductOperatorOptions180>,
         callerCancellation180!: ?CancellationToken = None<CancellationToken>): Result<ToolInvocationResult> {
         match (owner.current()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
@@ -401,7 +422,6 @@ public class ProductVnextControl <: HostServiceToolControl {
             let rows=database.query("SELECT o.id FROM operations o JOIN runs r ON r.id=o.run_id " +
                 "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id " +
                 "AND e.tool_call_item_id=o.tool_call_item_id AND e.normalized_plan=o.normalized_plan " +
-                "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state " +
                 "JOIN items source ON source.id=o.tool_call_item_id AND source.kind='tool_call' " +
                 "AND source.thread_id=r.thread_id AND source.turn_id=r.turn_id " +
                 "JOIN operation_receipts receipt ON receipt.operation_id=o.id AND receipt.id=e.reserved_receipt_id " +
@@ -462,7 +482,7 @@ public class ProductVnextControl <: HostServiceToolControl {
 
     public func executeCanonicalHostServiceTool(sessionId: SessionId, origin: HostServiceOrigin,
         capabilities: CapabilitySet, call: ToolCall, approvalDecision: ?ApprovalDecision,
-        budget: ExecutionBudget, callerCancellation: ?CancellationToken): Result<ToolInvocationResult> {
+        budget: ResourceLedger, callerCancellation: ?CancellationToken): Result<ToolInvocationResult> {
         executeHostServiceTool(sessionId, origin, capabilities, call, approvalDecision: approvalDecision,
             budget: budget, callerCancellation: callerCancellation)
     }
@@ -473,7 +493,7 @@ public class ProductVnextControl <: HostServiceToolControl {
         capabilities: CapabilitySet,
         call: ToolCall,
         approvalDecision!: ?ApprovalDecision = None,
-        budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+        budget!: ResourceLedger = productLedger(maxConcurrentTools: 1),
         callerCancellation!: ?CancellationToken = None
     ): Result<ToolInvocationResult> {
         canonicalTools.executeHostServiceTool(sessionId, origin, capabilities, call,
@@ -486,7 +506,7 @@ public class ProductVnextControl <: HostServiceToolControl {
     // request JSON nor persisted External origin can call this on its own.
     func executeExternalTool(connection: ExternalIngressConnection, request: ExternalRequestId,
         call: ToolCall, approvalDecision!: ?ApprovalDecision = None,
-        budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+        budget!: ResourceLedger = productLedger(maxConcurrentTools: 1),
         receivedFrame!: ?ExternalReceivedFrame = None): Result<ToolInvocationResult> {
         canonicalTools.executeExternalTool(connection, request, call, approvalDecision: approvalDecision,
             budget: budget, receivedFrame: receivedFrame)
@@ -501,7 +521,7 @@ public class ProductVnextControl <: HostServiceToolControl {
         approvalDecision: ?ApprovalDecision,
         executionRoot!: String = "",
         trustedControl!: Bool = false,
-        budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+        budget!: ResourceLedger = productLedger(maxConcurrentTools: 1),
         hostServiceOrigin!: ?HostServiceOrigin = None,
         hostCallerCancellation!: ?CancellationToken = None,
         externalConnection!: ?ExternalIngressConnection = None,
@@ -560,7 +580,7 @@ public class ProductVnextControl <: HostServiceToolControl {
     }
 
     func executeManagedJob(admission: ManagedJobAdmission, parent: ToolInvocationContext,
-        budget: ExecutionBudget, operation: OperationId): ProductManagedJobExecution {
+        budget: ResourceLedger, operation: OperationId): ProductManagedJobExecution {
         let binding = admission.binding; let job = binding.declaration
         let execution = executeManagedJobRoot(admission, parent, budget, operation)
         let settled = try {
@@ -580,7 +600,7 @@ public class ProductVnextControl <: HostServiceToolControl {
     }
 
     private func executeManagedJobRoot(admission: ManagedJobAdmission, parent: ToolInvocationContext,
-        budget: ExecutionBudget, operation: OperationId): Result<ToolInvocationResult> {
+        budget: ResourceLedger, operation: OperationId): Result<ToolInvocationResult> {
         let launch = admission.binding; let job = launch.declaration
         let runtime = match (threadRuntimes.acquire(job.threadId, parent.workspaceRoot)) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
@@ -615,7 +635,10 @@ public class ProductVnextControl <: HostServiceToolControl {
                                     "receipt-" + operation.value, agentUtcMillis(),
                                     expectedRunId: Some(job.runId), expectedEpoch: Some(started.epoch))) {
                                     case Result.Err(settlement) => Result.Err(settlement)
-                                    case Result.Ok(_) => rejected }
+                                    case Result.Ok(OperationResolutionOutcome.WaitingApproval(_)) =>
+                                        Result.Err(AgentError(AgentErrorKind.RecoveryRequired, "operation.tool_result_missing",
+                                            "managed job rejection did not commit a canonical ToolResult"))
+                                    case Result.Ok(OperationResolutionOutcome.Committed(_, _, _)) => rejected }
                             case Result.Ok(prepared) => ProductTrustedControlToolExecutor(pipeline, operations, runtime)
                                 .executeCanonicalPrepared(context, prepared, root, Option<ApprovalDecision>.None)
                         }
@@ -815,7 +838,19 @@ public class ProductVnextControl <: HostServiceToolControl {
             ItemId(source[0].required(3)), request.operationId, callId, plan,
             OperationAttemptStage.Executing, invocation, source[0].required(4), nowMillis
         )) {
-            case Result.Ok(_) => dispatch
+            case Result.Ok(OperationResolutionOutcome.Committed(terminal, _, _)) =>
+                if (dispatch.isOk() && terminal.receipt.outcome == OperationOutcome.Unknown) {
+                    Result.Err(AgentError(
+                        AgentErrorKind.RecoveryRequired, "operation.outcome_unknown",
+                        "remote operation external outcome is unknown; recovery is required",
+                        fields: [ErrorField("operation_id", request.operationId.value)]
+                    ))
+                } else {
+                    dispatch
+                }
+            case Result.Ok(OperationResolutionOutcome.WaitingApproval(_)) =>
+                Result.Err(AgentError(AgentErrorKind.RecoveryRequired, "operation.tool_result_missing",
+                    "remote execution did not commit a canonical ToolResult"))
             case Result.Err(error) => Result.Err(error)
         }
     }
@@ -943,15 +978,18 @@ public class ProductVnextControl <: HostServiceToolControl {
                 "legacy one-shot plugins cannot execute; migrate to native-executable and the versioned plugin protocol"
             ))
         }
-        let root = productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Root)).trimAscii()
-        if (!isManagedPluginSnapshot(root)) {
-            return Result.Err(AgentError(
-                AgentErrorKind.Configuration,
-                "plugin.root_outside_managed_store",
-                "executable plugin snapshots must remain inside managed package storage"
-            ))
-        }
-        match (checkNativeActivationTrust(descriptor, root, extensionSignatureVerifier)) {
+        let trustCheck = withProductRegistryCopiedText83(descriptor.copyText(PluginDescriptorText.Root), { rawRoot =>
+            let root = rawRoot.trimAscii()
+            if (!isManagedPluginSnapshot(root)) {
+                return Result<Unit>.Err(AgentError(
+                    AgentErrorKind.Configuration,
+                    "plugin.root_outside_managed_store",
+                    "executable plugin snapshots must remain inside managed package storage"
+                ))
+            }
+            checkNativeActivationTrust(descriptor, root, extensionSignatureVerifier)
+        })
+        match (trustCheck) {
             case Result.Err(error) => return Result.Err(error)
             case Result.Ok(_) => ()
         }
@@ -1778,10 +1816,4 @@ func mountAndRegisterJavaScriptPlugin(
 func directControlModelLane(runId: RunId, capabilities: CapabilitySet, threadId!: ?ThreadId = None,
     snapshot!: ?ToolSetSnapshot = None): ModelLane {
     hostControlModelLane(runId, capabilities, threadId: threadId, snapshot: snapshot)
-}
-class ProductStorageServiceProvider <: ServiceProvider<String> {
-    public init() {}
-    public func acquire(scope: ComponentScope): Result<ServiceLease<String>> {
-        Result.Ok(ServiceLease("sqlite-vnext", scope, { => () }))
-    }
 }

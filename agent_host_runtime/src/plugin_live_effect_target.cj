@@ -5,8 +5,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Mechanical target selection from the operator's frozen ceiling. This
 // returns a path, never a capability, Source, approval or execution witness.

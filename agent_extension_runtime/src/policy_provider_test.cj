@@ -6,8 +6,8 @@ import process4cj.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func policyProviderFixture(mode: String): String {
     let root = contentPayloadRoot(mode)

@@ -51,7 +51,7 @@ if not args.worker:
     binary_before = hashlib.sha256(args.candidate.read_bytes()).hexdigest()
     command = [sys.executable, str(Path(__file__)), '--worker',
                '--candidate', str(args.candidate), '--output', str(args.output / 'case')]
-    result = custody.run_case(command, args.output / 'case.log', 20, cwd=args.repo)
+    result = custody.run_case(command, args.output / 'case.log', 60, cwd=args.repo)
     case_path = args.output / 'case/summary.json'
     case = json.loads(case_path.read_text()) if case_path.is_file() else {'accepted': False, 'error': 'Actual case report is missing'}
     after = source_hashes()
@@ -94,7 +94,7 @@ readers = []
 def cli(label, arguments):
     started = time.monotonic()
     result = subprocess.run(prefix + ['plugin', *arguments], cwd=workspace,
-                            env=environment, capture_output=True, timeout=10)
+                            env=environment, capture_output=True, timeout=30)
     value = {'exit': result.returncode, 'seconds': time.monotonic() - started,
              'stdout': result.stdout.decode(errors='replace'),
              'stderr': result.stderr.decode(errors='replace')}

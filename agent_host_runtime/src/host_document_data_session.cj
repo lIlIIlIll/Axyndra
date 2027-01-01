@@ -5,8 +5,8 @@ import agent_runtime.{OperationRuntimePort, PluginLivePolicyProposalCursor, Plug
 import agent_extension_runtime.*
 import agent_store.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.fs.*
 import std.sync.*
@@ -1086,7 +1086,7 @@ public class HostDocumentDataSession {
         // Every failed FD close remains on this same Session for collection.
     }
 
-    // Exact original yjson encoding is paid by the shared Store helper.
+    // Exact original oros.json encoding is paid by the shared Store helper.
     // Its Unit callback owns the complete String/UTF8 copy until all chunks
     // and the finished hash have been consumed. No encoded bytes escape it.
     // Generic content-only preparation input. Caller supplies a child of its

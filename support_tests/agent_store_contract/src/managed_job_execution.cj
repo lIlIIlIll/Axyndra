@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_store.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func managedJobExecutionContract(): Unit {
     var count: Int64 = 0
@@ -209,7 +209,7 @@ func managedJobExecutionScenario(committed: Bool, scenario: String): Unit {
             let reservedReceipt = fixture.database.query("SELECT reserved_receipt_id FROM operation_effect_records WHERE operation_id=?",
                 [SqlParameter.Text(child.value)])[0].required(0)
             expect(reservedReceipt == "receipt-" + child.value, "write receipt uses the immutable identity reserved at actual admission")
-            let receipt = VNextOperationReceipt(reservedReceipt, child,
+            let receipt = OperationReceipt(reservedReceipt, child,
                 if (cancelled) { OperationOutcome.Unknown } else { OperationOutcome.Completed },
                 objectValue([ValueField("written_bytes", integerValue(6))]), objectValue([]), agentUtcMillis())
             httpContractRequire(settleFixtureDerived(fixture.store, child, fixture.childPlan, active.runId, operation, receipt),
@@ -221,7 +221,7 @@ func managedJobExecutionScenario(committed: Bool, scenario: String): Unit {
                 CanonicalToolCallId(fixture.call.callId), plan, OperationAttemptStage.Executing, outcome,
                 "managed-execution-receipt", agentUtcMillis(), expectedRunId: Some(active.runId), expectedEpoch: Some(active.epoch)),
                 "Task root records actual outcome without replacing the completed launch")
-            expect(settled.semanticCommit.isSome() && isStoreCommitted(settled.semanticCommit.getOrThrow()), "Task root result is canonical")
+            expect(isStoreResolutionCommitted(settled), "Task root result is canonical")
         }
         if (cancelled) {
             let token = httpContractRequire(task.childCancellationToken(expectedRunId: Some(active.runId),

@@ -2,8 +2,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This private finite proof is created only after actual source, complete
 // normalized plan, handoff and exact Tool12/Context9 scope checks. The Host

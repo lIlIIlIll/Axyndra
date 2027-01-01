@@ -5,8 +5,8 @@ import std.collection.*
 import std.io.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This adapter has no socket, credential resolver, proxy or direct fallback.
 // All identities below correlate one host-owned invocation; none grant IO.

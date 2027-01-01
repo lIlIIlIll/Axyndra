@@ -1,7 +1,7 @@
 package agent_store_contract
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 import agent_domain.*
 import agent_runtime.*
@@ -70,7 +70,7 @@ func continuationPayloadHistoryScenario(committed:Bool,mode:String):Unit {
             let read=httpContractRequire(runtime.resolveOperation(ItemId("result-"+source.operationId.value),source.operationId,CanonicalToolCallId(call.callId),plan,
                 OperationAttemptStage.Executing,Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call.callId,observed))),
                 "receipt-"+source.operationId.value,13,expectedRunId:Some(run),expectedEpoch:Some(active.epoch)),label+" completed read")
-            expect(read.semanticCommit.isSome() && isStoreCommitted(read.semanticCommit.getOrThrow()),label+" read committed")
+            expect(isStoreResolutionCommitted(read),label+" read committed")
             let fact=httpContractRequire(store.loadContextReadFact(source.operationId,run),label+" frozen read fact")
             documentPayloadFinalWrite(database,runtime,owner,fact,binding,parentCall,active.epoch,"intent-cas-completed",label,
                 frozenContextInput:true)

@@ -4,12 +4,13 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import std.io.*
+import oros.bytes.ByteView
+import oros.io.Writer
 import std.sync.*
 import std.time.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let MEMORY_LIVE_TOOL_DATA_SCHEMA="axyndra.memory-live-tool-data/v1"
 let MEMORY_LIVE_TOOL_SLOT_BYTES:Int64=8388608
@@ -223,7 +224,7 @@ class MemoryLiveSlot {
 
 // First pass of the original PINNED JSON writer. Only complete hashes,
 // lengths and per-reference metadata survive; there is no aggregate8MiB cap.
-class MemoryLiveJsonStream <: OutputStream {
+class MemoryLiveJsonStream <: Writer {
     private let current:()->Unit
     private let pay:(Int64)->Unit
     private let slots=ArrayList<MemoryLiveSlot>()
@@ -237,24 +238,24 @@ class MemoryLiveJsonStream <: OutputStream {
     private var ended=false
     init(current:()->Unit,pay:(Int64)->Unit,start!:Int64=0,bytes!:Int64=0){
         this.current=current;this.pay=pay;this.requestedStart=start;this.requestedBytes=bytes}
-    public func write(value:Array<Byte>):Unit{
+    public func write(value: ByteView): Int64 {
         if(ended){memoryLiveInvalid("JSON output followed EOF")};current()
         var offset:Int64=0
         while(offset<value.size){
             let size=min(65536,min(value.size-offset,MEMORY_LIVE_TOOL_SLOT_BYTES-inPart))
-            let bytes=value[offset..offset+size];whole.write(bytes);part.write(bytes)
+            let bytes=value.slice(offset,size).toArray();whole.write(bytes);part.write(bytes)
             let begin=max(count,requestedStart);let end=min(memoryLiveAdd(count,size),memoryLiveAdd(requestedStart,requestedBytes))
             if(begin<end){selected.add(all:bytes[begin-count..end-count])}
             count=memoryLiveAdd(count,size);inPart+=size;offset+=size
             if(inPart==MEMORY_LIVE_TOOL_SLOT_BYTES){finishPart()};current()
         }
+        value.size
     }
     private func finishPart():Unit{
         if(inPart==0){return};pay(memoryLiveMul(slots.size+1,1024))
         slots.add(MemoryLiveSlot("payload-"+slots.size.toString(),count-inPart,inPart,logicalJsonEncodeHex(part.finish())))
         part=SHA256();inPart=0
     }
-    public func flush():Unit{current()}
     func finish():(Int64,String,Array<MemoryLiveSlot>,Array<Byte>){
         if(ended){memoryLiveInvalid("JSON stream EOF repeated")};finishPart();ended=true;current()
         (count,logicalJsonEncodeHex(whole.finish()),slots.toArray(),selected.toArray())
@@ -293,7 +294,7 @@ class MemoryLiveWriterPayment {
 // Only the caller thread runs its current callback; the producer sees a private
 // stop flag. close wakes a blocked publisher and JOINS its actual Future before
 // the caller may drop the original Node/turn or release any allocation.
-class MemoryLiveJsonProducer <: OutputStream {
+class MemoryLiveJsonProducer <: Writer {
     private let lock=Mutex()
     private let joining=Mutex()
     private let changed:Condition
@@ -353,22 +354,22 @@ class MemoryLiveJsonProducer <: OutputStream {
             current();used=0
         }finally{lock.unlock()}
     }
-    public func write(value:Array<Byte>):Unit{
+    public func write(value: ByteView): Int64 {
         current();var offset:Int64=0
         while(offset<value.size){
             current()
             let size=min(65536-used,min(value.size-offset,MEMORY_LIVE_TOOL_SLOT_BYTES-partBytes))
             if(size<1 || count>expectedBytes-size){memoryLiveInvalid("second writer exceeded its complete original output")}
-            let selected=value[offset..offset+size]
-            for(index in 0..size){buffer[used+index]=selected[index]}
+            value.slice(offset,size).copyTo(buffer,destinationOffset: used)
+            let selected=buffer[used..used+size]
             whole.write(selected);part.write(selected);used+=size;count+=size;partBytes+=size;offset+=size
             if(partBytes==MEMORY_LIVE_TOOL_SLOT_BYTES){finishPart()}
             // Final bytes remain private until complete writer EOF AND whole
             // hash match. Every earlier reference is checked before its tail.
             if(used==65536 && count<expectedBytes){publish(false)}
         }
+        value.size
     }
-    public func flush():Unit{current()}
     private func finish():Unit{
         current();finishPart()
         if(count!=expectedBytes || partIndex!=slots.size || logicalJsonEncodeHex(whole.finish())!=expectedDigest){

@@ -1,8 +1,8 @@
 package agent_embed
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.deriving.*
 import std.sync.*
@@ -345,6 +345,7 @@ func lastJsonLineBoundary(value: String): Int64 {
 public enum HeadlessStatus {
     Completed
     | AwaitingApproval
+    | Suspended
     | Cancelled
     | TimedOut
     | BudgetExceeded
@@ -357,6 +358,7 @@ public func headlessExitCode(status: HeadlessStatus): Int64 {
     match (status) {
         case HeadlessStatus.Completed => 0
         case HeadlessStatus.AwaitingApproval => 3
+        case HeadlessStatus.Suspended => 4
         case HeadlessStatus.ConfigurationError => 64
         case HeadlessStatus.BudgetExceeded => 75
         case HeadlessStatus.PermissionDenied => 77
@@ -472,6 +474,7 @@ public class HeadlessRunner {
                 let status = match (value.status) {
                     case SdkRunStatus.Completed => HeadlessStatus.Completed
                     case SdkRunStatus.AwaitingApproval => HeadlessStatus.AwaitingApproval
+                    case SdkRunStatus.Suspended => HeadlessStatus.Suspended
                 }
                 let captured = text.text()
                 HeadlessResult(

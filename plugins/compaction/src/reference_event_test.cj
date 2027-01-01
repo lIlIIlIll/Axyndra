@@ -1,8 +1,8 @@
 package compaction_plugin
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 import std.unittest.*

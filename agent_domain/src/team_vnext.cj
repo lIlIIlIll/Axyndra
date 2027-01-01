@@ -1,8 +1,8 @@
 package agent_domain
 
-import yjson.*
+import oros.json.*
 
-import yjson_support.*
+import json_support.*
 
 import std.deriving.*
 

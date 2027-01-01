@@ -5,8 +5,8 @@ import agent_domain.*
 import agent_ports.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func coreScopedBinding(): ToolContributionBinding {
     ToolContributionBinding("sha256:" + modelPolicySha256Text("core scoped package"),
@@ -84,7 +84,7 @@ func coreScopedRecoveryGuardContract(): Unit {
     // Even an empty foreign projection is invalid; no missing implementation
     // identity can account for this rejection.
     let lane = ModelLane(ModelLaneRole.Main, "configured", request.model, "agent-core",
-        ModelLaneCapabilitiesSnapshot(tools: true), request.contextWindow, request.budget.maxOutputTokens,
+        ModelLaneCapabilitiesSnapshot(tools: true), request.contextWindow, request.budget.maxRequestOutputTokens,
         request.providerSafetyMargin, "conservative-v1", "never", "default",
         catalog.toolSetSnapshot("foreign-empty", capabilities, threadId: Some(ThreadId("scope-recovery-b"))), "system-v1")
     runtime.startTurn(SemanticTurnId("turn-" + request.runId.value), request.runId, ItemId("user-" + request.runId.value),

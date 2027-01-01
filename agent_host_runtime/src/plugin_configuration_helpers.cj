@@ -2,8 +2,8 @@ package agent_host_runtime
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 foreign func axyndra_read_view_copy(source: CString, witness: CString, destination: CString, maximum: Int64): Int64
 

@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_extension_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func namespaceForQualifiedTool(name: String): String {
     let parts = name.split(".")

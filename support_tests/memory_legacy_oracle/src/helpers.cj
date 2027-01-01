@@ -7,8 +7,8 @@ import std.collection.*
 import std.convert.*
 import std.fs.*
 import std.overflow.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func legacyOracle_ensureDirectory(path: String): Unit {
     if (!exists(Path(path))) { Directory.create(path, recursive: true) }

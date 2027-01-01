@@ -11,8 +11,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let PLUGIN_FILE_PLAN_TOOL = agent_host_runtime.PLUGIN_FILE_PLAN_TOOL
 let PLUGIN_FILE_PLAN_PROPOSAL_BYTES: Int64 = agent_host_runtime.PLUGIN_FILE_PLAN_PROPOSAL_BYTES

@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Private construction occurs only inside the already executing canonical
 // ContextRead transaction. The descriptive interface cannot be decoded from

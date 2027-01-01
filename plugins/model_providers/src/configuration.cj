@@ -4,8 +4,8 @@ import agent_domain.*
 import model_adapters.*
 import model_provider_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let MODEL_CONTRIBUTIONS = ["openai-chat-completions", "openai-responses", "anthropic-messages"]
 

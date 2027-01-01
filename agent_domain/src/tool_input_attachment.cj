@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let TOOL_INPUT_ATTACHMENT_SCHEMA = "axyndra.tool-input-attachment/v1"
 public let TOOL_INPUT_ATTACHMENT_MAX_BYTES: Int64 = 262144

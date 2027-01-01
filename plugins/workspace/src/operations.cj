@@ -8,8 +8,8 @@ import std.convert.*
 import std.fs.*
 import std.math.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func wsInteger(input: JsonNode, name: String, fallback: Int64): Int64 {
     let field = input.field(name) ?? jsonNull()

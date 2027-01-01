@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This counts the current tree's original default JSON encoding. It does not
 // cache a value, identify a Source, grant a capability, or skip any field.

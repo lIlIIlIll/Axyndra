@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 
 private func canonicalComparisonProducer204(owner: ToolCanonicalArgumentsOwner204): Unit {
     owner.installProducerData204(objectValue([ValueField("value", textValue("original"))]))

@@ -7,8 +7,8 @@ import std.fs.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
-import yjson.JsonNode
+import json_support.*
+import oros.json.JsonNode
 
 class RequestPayloadObserver <: JavaScriptHostObserver {
     let calls=AtomicInt64(0)

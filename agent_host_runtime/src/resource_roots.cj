@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import std.convert.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Trusted composition only. These ports borrow resource owners; they neither
 // grant access nor expose an RPC/JS/SDK callback or a database connection.

@@ -7,8 +7,8 @@ import std.collection.*
 import std.env.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is approved, structured scope, never an inference from user prose. It
 // selects project guidance; it does not grant filesystem or tool capability.

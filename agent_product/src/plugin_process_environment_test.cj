@@ -11,8 +11,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let PROCESS_ENV_TEST_NORMAL = "AXYNDRA_PROCESS_TEST_LABEL"
 let PROCESS_ENV_TEST_SECRET = "AXYNDRA_PROCESS_TEST_TOKEN"

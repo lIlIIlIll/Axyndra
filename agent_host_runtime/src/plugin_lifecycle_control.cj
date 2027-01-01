@@ -5,8 +5,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This callback is installed by the host manager, never decoded from a plugin
 // request. The lease exposes only the approved, bounded startup window here.
@@ -81,7 +81,7 @@ public class HostPluginLifecycleControl <: ToolExecutor {
     public func launch(control: HostServiceToolControl, maintenanceThread: SessionId,
         grant: HostPluginLifecycleLaunchGrant, capabilities: CapabilitySet,
         action: HostPluginLifecycleStartup, approvalDecision!: ?ApprovalDecision = None,
-        budget!: ExecutionBudget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1),
+        budget!: ResourceLedger = hostLedger(maxToolCalls: Some(1), maxConcurrentTools: 1),
         callerCancellation!: ?CancellationToken = None,
         nativeDirectoryStartup!:?(ToolInvocationContext,PreparedToolInvocation)->Result<AgentValue>=None
     ): Result<HostPluginLifecycleLaunch> {

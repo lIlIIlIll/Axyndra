@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let CHANNEL_STARTUP_MEMO_BYTES: Int64 = 65536
 

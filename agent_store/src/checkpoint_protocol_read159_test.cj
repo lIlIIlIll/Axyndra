@@ -6,7 +6,7 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 private func checkpointStoreProtocolProducer159(owner: OwnedToolSetSnapshot159): Unit {
     owner.installSnapshot159(ToolSetSnapshot("checkpoint-store-tools", []))

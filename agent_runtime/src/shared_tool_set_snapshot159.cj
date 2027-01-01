@@ -6,6 +6,36 @@ import std.sync.*
 
 private let sharedToolSnapshotDebts159 = SharedToolSnapshotDebts159()
 
+public struct CatalogEntrySignature159 {
+    public let name: String
+    public let description: String
+    public let executorVersion: String
+    public let implementationFingerprint: String
+    public let schemaDigest: String
+    public let planReviewSafe: Bool
+    public let availableAtSnapshot: Bool
+    public let requiredCapabilities: Array<Capability>
+    public init(
+        name: String,
+        description: String,
+        executorVersion: String,
+        implementationFingerprint: String,
+        schemaDigest: String,
+        planReviewSafe: Bool,
+        availableAtSnapshot: Bool,
+        requiredCapabilities: Array<Capability>
+    ) {
+        this.name = name
+        this.description = description
+        this.executorVersion = executorVersion
+        this.implementationFingerprint = implementationFingerprint
+        this.schemaDigest = schemaDigest
+        this.planReviewSafe = planReviewSafe
+        this.availableAtSnapshot = availableAtSnapshot
+        this.requiredCapabilities = requiredCapabilities
+    }
+}
+
 // Opaque snapshot shares contain no public String, Array, schema or callback
 // getter. A fork has its own prepaid handle; closing a handle cannot invalidate
 // a sibling or a real in-flight consumer. It grants no invocation authority.
@@ -25,6 +55,24 @@ public class SharedToolSetSnapshot159 {
             meter.addValue159(value); meter.addSlots159(32); meter.fund159()
             contextDataInvoice180 = meter.retainedInvoice159()
         } finally { lock.unlock() }
+    }
+
+    public func matchesCatalogSignatures159(
+        threadId: ?ThreadId,
+        entries: Array<CatalogEntrySignature159>,
+        hooks: Array<ToolHookHandlerSnapshot>
+    ): Bool {
+        var loan: ?SharedToolSnapshotLoan159 = Some(begin159())
+        try {
+            let answer = sharedSnapshotCatalogSignaturesFrame159(loan.getOrThrow(), threadId, entries, hooks)
+            let payments = sharedSnapshotReturnLoanFrame159(loan.getOrThrow())
+            loan = None<SharedToolSnapshotLoan159>
+            sharedSnapshotClosePayments159(payments)
+            answer
+        } catch (error: Exception) {
+            match (loan) { case Some(value) => value.holdFailure159(); case None => () }
+            throw error
+        }
     }
 
     public func contentEqualsShared159(other: SharedToolSetSnapshot159): Bool {
@@ -760,6 +808,57 @@ class SharedToolSnapshotLoan159 {
         }
         false
     }
+    func catalogSignatures159(
+        threadId: ?ThreadId,
+        entries: Array<CatalogEntrySignature159>,
+        hooks: Array<ToolHookHandlerSnapshot>
+    ): Bool {
+        let actual = snapshot.getOrThrow()
+        let sameThread = match ((actual.threadId, threadId)) {
+            case (None, None) => true
+            case (Some(left), Some(right)) => left.value == right.value
+            case _ => false
+        }
+        if (!sameThread || actual.entries.size != entries.size || actual.hookHandlers.size != hooks.size) {
+            return false
+        }
+        for (index in 0..entries.size) {
+            let left = actual.entries[index]
+            let right = entries[index]
+            if (left.name != right.name ||
+                left.description != right.description ||
+                left.executorVersion != right.executorVersion ||
+                left.implementationFingerprint != right.implementationFingerprint ||
+                left.schemaDigest != right.schemaDigest ||
+                left.planReviewSafe != right.planReviewSafe ||
+                left.availableAtSnapshot != right.availableAtSnapshot ||
+                left.requiredCapabilities.size != right.requiredCapabilities.size) {
+                return false
+            }
+            for (capIndex in 0..left.requiredCapabilities.size) {
+                let leftCap = left.requiredCapabilities[capIndex]
+                let rightCap = right.requiredCapabilities[capIndex]
+                if (leftCap.kind != rightCap.kind || leftCap.resource != rightCap.resource) {
+                    return false
+                }
+            }
+        }
+        for (index in 0..hooks.size) {
+            let left = actual.hookHandlers[index]
+            let right = hooks[index]
+            if (left.event != right.event ||
+                left.pluginId != right.pluginId ||
+                left.pluginVersion != right.pluginVersion ||
+                left.contentDigest != right.contentDigest ||
+                left.packageRoot != right.packageRoot ||
+                left.matcher != right.matcher ||
+                left.command != right.command ||
+                left.timeoutMillis != right.timeoutMillis) {
+                return false
+            }
+        }
+        true
+    }
     func contentShared159(other: SharedToolSnapshotLoan159): Bool {
         content159(other.snapshot.getOrThrow())
     }
@@ -820,6 +919,10 @@ private func sharedSnapshotHasNameFrame159(loan: SharedToolSnapshotLoan159, name
 private func sharedSnapshotAvailableCompleteFrame159(loan: SharedToolSnapshotLoan159, name: String): Bool { loan.availableComplete159(name) }
 private func sharedSnapshotRegistrationFrame159(loan: SharedToolSnapshotLoan159, name: String, version: String, fingerprint: String, digest: String, scope: ?ThreadId): Bool {
     loan.registration159(name, version, fingerprint, digest, scope)
+}
+private func sharedSnapshotCatalogSignaturesFrame159(loan: SharedToolSnapshotLoan159,
+    threadId: ?ThreadId, entries: Array<CatalogEntrySignature159>, hooks: Array<ToolHookHandlerSnapshot>): Bool {
+    loan.catalogSignatures159(threadId, entries, hooks)
 }
 private func sharedSnapshotSameContentFrame159(left: SharedToolSnapshotLoan159, right: SharedToolSnapshotLoan159): Bool { left.contentShared159(right) }
 private func sharedSnapshotLaneDigestFrame159(loan: SharedToolSnapshotLoan159, lane: ModelLane, expected: String): Bool { loan.laneDigest159(lane, expected) }

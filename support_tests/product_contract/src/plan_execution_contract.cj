@@ -15,8 +15,8 @@ import shell_native_contract.*
 import std.collection.*
 import std.fs.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only the dependency failure is deterministic. Source writes, canonical
 // admissions/receipts, continuation and Node verification use production paths.
@@ -691,24 +691,26 @@ func runPlanHardBudgetDrainContract(parent: String): Unit {
         let events = ArrayList<AgentEvent>()
         let failed = planFixtureRunBounded204(product, application.id(),
             "reach hard drain with required source still pending", { event => events.add(event) })
-        var exhausted = false
+        var budgetStopped = false
         var completed = false
         for (event in events) {
             match (event.payload) {
                 case AgentEventPayload.RunCompleted => completed = true
+                case AgentEventPayload.RunStateChanged(_, to, reason) =>
+                    if (to == RunState.Suspended && reason.contains("budget")) { budgetStopped = true }
                 case _ => ()
             }
             match (eventProtocolDetail(event).field("code")) {
-                case Some(code) => if (code.text == "budget.exhausted") { exhausted = true }
+                case Some(code) => if (code.text == "budget.exhausted") { budgetStopped = true }
                 case None => ()
             }
         }
-        expect(failed && exhausted && !completed && !exists(Path(output)),
-            "hard-budget drain cannot bypass required plan evidence or emit successful completion")
+        expect(failed && budgetStopped && !completed && !exists(Path(output)),
+            "explicit finite budget suspension cannot bypass required plan evidence or emit successful completion")
         let thread = ThreadId(application.id().value)
         let page = product.runInspection(thread, product.latestRunId(thread).value().getOrThrow()).value().getOrThrow()
-        expect(page.runState != "completed" && !page.planExecution.field("complete").getOrThrow().asBool(),
-            "hard-budget partial work remains durably incomplete in canonical inspection")
+        expect(page.runState == "suspended" && !page.planExecution.field("complete").getOrThrow().asBool(),
+            "budget-suspended partial work remains durably incomplete in canonical inspection")
         page.returnPlanProjectionAfterConsumption204()
     } finally { planFixtureCloseProduct204(product) }
 }
@@ -1078,11 +1080,13 @@ func planFixtureRunBoundedFrame204(product: ProductRuntime, session: SessionId,
     let request = AgentRunRequest(base.runId, base.sessionId, base.model, base.prompt,
         system: base.system, capabilities: base.capabilities,
         modelCapabilitiesSnapshot: Some(base.modelCapabilitiesSnapshot),
-        budget: ResourceBudget(maxTurns: 1, maxTotalOutputTokens: 2),
+        budget: ResourceBudget(maxWorkTurns: Some(1), maxOutputTokens: Some(2)),
         toolContext: base.toolContext, planContextFacts: base.planContextFacts,
         planRequestCustody204: base.planRequestCustody204)
     let result = product.client.startOwnedCheckpointFailure113(request, sink)
     let failed = match (result) {
+        case OwnedAgentRunResult113.Existing(Result.Ok(AgentRunOutcome.Suspended(snapshot, _))) =>
+            snapshot.status == RunState.Suspended
         case OwnedAgentRunResult113.Existing(value) => value.isError()
         case OwnedAgentRunResult113.Held =>
             throw IllegalStateException("bounded request actual caller remains held")

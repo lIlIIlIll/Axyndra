@@ -18,8 +18,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real installed Product assembly, real Session -> Client -> RunService ->
 // Core/Pipeline/SQLite. The fixture only proposes a ToolCall and its actual
@@ -204,9 +204,9 @@ private class ModelStartupActualCheckpoint11318 {
                 if (detail.field("code").isNone() ||
                     detail.field("code").getOrThrow().text != "model.attempt_policy_applied") { return }
                 let continuation = product.pendingRecoveryContinuation(session).value().getOrThrow().getOrThrow()
-                @Expect(continuation.kind, RunContinuationKind.RunningModel)
+                @Expect(continuation.modelCheckpoint().isSome(), true)
                 @Expect(continuation.runId.value, event.runId.value)
-                let checkpoint = continuation.runningModel.getOrThrow()
+                let checkpoint = continuation.modelCheckpoint().getOrThrow()
                 let rows = database.query("SELECT id,dispatch_state,attempt_no,transcript_snapshot FROM model_attempts WHERE id=?",
                     [SqlParameter.Text(checkpoint.activeAttemptId.value)])
                 @Expect(rows.size, 1); @Expect(rows[0].required(1), "prepared"); @Expect(rows[0].required(2), "1")
@@ -276,8 +276,8 @@ class ActualModelContinuationOwnedStartup11318Tests {
                 modelStartupInstallObserver11318(product, observer)
                 let session = product.applicationSession(sessionId: Some(SessionId("model-startup-thread11318")))
                 let continuation = product.pendingRecoveryContinuation(session.id()).value().getOrThrow().getOrThrow()
-                @Expect(continuation.kind, RunContinuationKind.RunningModel)
-                let checkpoint = continuation.runningModel.getOrThrow()
+                @Expect(continuation.modelCheckpoint().isSome(), true)
+                let checkpoint = continuation.modelCheckpoint().getOrThrow()
                 @Expect(checkpoint.activeAttemptId.value, String.fromUtf8(File.readFrom(root + "/model-ready11318")))
                 let original = database.query("SELECT id,semantic_request_id,semantic_request_digest,wire_policy_digest," +
                     "attempt_no,COALESCE(parent_attempt_id,''),provider_request_id,transcript_snapshot FROM model_attempts WHERE id=?",

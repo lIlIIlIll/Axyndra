@@ -1,10 +1,11 @@
 package persistence_runtime
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
+import agent_store.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
@@ -12,8 +13,6 @@ import std.overflow.*
 
 const RUN_SNAPSHOT_FORMAT_VERSION: Int64 = 3
 const RUN_EVENT_FORMAT_VERSION: Int64 = 1
-const RUN_CONTINUATION_FORMAT_VERSION: Int64 = 5
-const LEGACY_RUN_CONTINUATION_FORMAT_VERSION: Int64 = 4
 
 func ensureDirectory(path: String): Unit {
     if (!exists(Path(path))) { Directory.create(path, recursive: true) }
@@ -90,40 +89,84 @@ func agentValuesEqual(left: AgentValue, right: AgentValue): Bool {
 }
 
 func sameContinuationBinding(left: RunContinuation, right: RunContinuation): Bool {
-    encodeAgentValue(continuationValue(
-        left, approvalRequestBindingValue(left.approval)
-    )) == encodeAgentValue(continuationValue(
-        right, approvalRequestBindingValue(right.approval)
-    ))
+    if (left.isSealed() && right.isSealed()) {
+        return left.digest == right.digest
+    }
+    encodeStoredValue(runContinuationValue(left, false)) ==
+        encodeStoredValue(runContinuationValue(right, false))
+}
+
+func isApprovalReviewAttachment(
+    existing: RunContinuation,
+    next: RunContinuation,
+    existingCp: ApprovalCheckpoint,
+    nextCp: ApprovalCheckpoint
+): Bool {
+    let prev = existingCp.request
+    let curr = nextCp.request
+    if (prev.review.isSome() || curr.review.isNone()) {
+        return false
+    }
+    if (existingCp.approvalId.value != nextCp.approvalId.value ||
+        existingCp.parentContinuationDigest != nextCp.parentContinuationDigest ||
+        existing.compositionSnapshotId.value != next.compositionSnapshotId.value ||
+        existing.modelLaneSnapshotId.value != next.modelLaneSnapshotId.value ||
+        !sameContinuationRequestBinding(existing, next)) {
+        return false
+    }
+    prev.operationId.value == curr.operationId.value &&
+        prev.callId == curr.callId &&
+        prev.toolName == curr.toolName &&
+        prev.capability.kind == curr.capability.kind &&
+        prev.capability.resource == curr.capability.resource &&
+        prev.sessionId == curr.sessionId &&
+        prev.argumentHash == curr.argumentHash &&
+        prev.sessionApprovalAllowed == curr.sessionApprovalAllowed &&
+        prev.riskFlags == curr.riskFlags &&
+        agentValuesEqual(prev.preview, curr.preview)
 }
 
 func sameContinuationRequestBinding(left: RunContinuation, right: RunContinuation): Bool {
-    let leftValue = continuationRequestBindingValue(left)
-    let rightValue = continuationRequestBindingValue(right)
-    if (leftValue.fields.size != rightValue.fields.size) { return false }
-    for (field in leftValue.fields) {
-        match (rightValue.field(field.name)) {
-            case Some(value) => if (field.name == "tool_context") {
-                if (!sameToolContextBinding(field.value, value)) { return false }
-            } else if (encodeAgentValue(field.value) != encodeAgentValue(value)) {
-                return false
-            }
-            case None => return false
-        }
+    if (left.runId.value != right.runId.value ||
+        left.turnId.value != right.turnId.value ||
+        left.laneId.value != right.laneId.value) {
+        return false
     }
-    true
+    match ((left.request, right.request)) {
+        case (Some(l), Some(r)) =>
+            let lv = encodeRunRequestSnapshot(l)
+            let rv = encodeRunRequestSnapshot(r)
+            if (lv.fields.size != rv.fields.size) { return false }
+            for (field in lv.fields) {
+                match (rv.field(field.name)) {
+                    case Some(value) =>
+                        if (field.name == "tool_context") {
+                            if (!sameToolContextBinding(field.value, value)) { return false }
+                        } else if (encodeStoredValue(field.value) != encodeStoredValue(value)) {
+                            return false
+                        }
+                    case None => return false
+                }
+            }
+            true
+        case (None, None) => true
+        case _ => false
+    }
 }
 
 func continuationAcceptsDecision(
     continuation: RunContinuation,
     receipt: ApprovalDecisionReceipt
 ): Bool {
-    continuation.runId.value == receipt.runId.value &&
-        continuation.sessionId.value == receipt.sessionId.value &&
-        continuation.approval.operationId.value == receipt.operationId.value &&
-        continuation.approval.callId == receipt.callId &&
-        continuation.approval.sessionId == receipt.sessionId.value &&
-        continuation.approval.argumentHash == receipt.argumentHash
+    match (continuation.approvalCheckpoint()) {
+        case Some(cp) =>
+            continuation.runId.value == receipt.runId.value &&
+                cp.operationId.value == receipt.operationId.value &&
+                cp.request.callId == receipt.callId &&
+                cp.request.sessionId == receipt.sessionId.value &&
+                cp.request.argumentHash == receipt.argumentHash
+        case None => false
+    }
 }
 
 func sameToolContextBinding(left: AgentValue, right: AgentValue): Bool {
@@ -157,54 +200,6 @@ func sameUnorderedValueList(left: Array<AgentValue>, right: Array<AgentValue>): 
         if (!found) { return false }
     }
     true
-}
-
-func continuationRequestBindingValue(value: RunContinuation): AgentValue {
-    let capabilities = ArrayList<AgentValue>()
-    for (capability in value.capabilities.values) {
-        capabilities.add(capabilityValue(capability))
-    }
-    let images = ArrayList<AgentValue>()
-    for (image in value.imageInputs) { images.add(modelImageValue(image)) }
-    objectValue([
-        ValueField("run_id", textValue(value.runId.value)),
-        ValueField("session_id", textValue(value.sessionId.value)),
-        ValueField("model", textValue(value.model)),
-        ValueField("prompt", textValue(value.prompt)),
-        ValueField("system", textValue(value.system)),
-        ValueField("thinking", textValue(thinkingName(value.thinking))),
-        ValueField("capabilities", listValue(capabilities.toArray())),
-        ValueField("budget", budgetValue(value.budget)),
-        ValueField("approval_mode", textValue(value.approvalMode)),
-        ValueField("auto_retry", boolValue(value.autoRetry)),
-        ValueField("service_tier", textValue(value.serviceTier)),
-        ValueField("pricing", match (value.pricing) {
-            case Some(pricing) => pricingValue(pricing)
-            case None => nullValue()
-        }),
-        ValueField("image_inputs", listValue(images.toArray())),
-        ValueField("structured_output", match (value.structuredOutput) {
-            case Some(spec) => structuredOutputSpecValue(spec)
-            case None => nullValue()
-        }),
-        ValueField("cache_policy", textValue(modelCachePolicyName(value.cachePolicy))),
-        ValueField("cache_key", textValue(value.cacheKey)),
-        ValueField("parallel_tool_calls", boolValue(value.parallelToolCalls)),
-        ValueField("requested_policy", match (value.requestedPolicy) {
-            case Some(policy) => requestedModelPolicyValue(policy)
-            case None => nullValue()
-        }),
-        ValueField("model_capabilities_snapshot", match (value.modelCapabilitiesSnapshot) {
-            case Some(snapshot) => modelCapabilitiesSnapshotValue(snapshot)
-            case None => nullValue()
-        }),
-        ValueField("resolver_version", integerValue(Int64(value.resolverVersion))),
-        ValueField("skill_stack", value.contextSnapshotPayload),
-        ValueField("context_window", integerValue(value.contextWindow)),
-        ValueField("provider_safety_margin", integerValue(value.providerSafetyMargin)),
-        ValueField("tool_context", value.toolContextPayload),
-        ValueField("execution_lane_id", textValue(value.executionLaneId.value))
-    ])
 }
 
 func sameDecisionReceipt(
@@ -350,12 +345,14 @@ func encodeSnapshot(snapshot: RunSnapshot): String {
                 ValueField("sequence", integerValue(snapshot.sequence)),
                 ValueField("summary", textValue(snapshot.summary)),
                 ValueField("model_requests", integerValue(snapshot.modelRequests)),
+                ValueField("internal_model_calls", integerValue(snapshot.internalModelCalls)),
                 ValueField("input_tokens", integerValue(snapshot.inputTokens)),
                 ValueField("output_tokens", integerValue(snapshot.outputTokens)),
                 ValueField("reasoning_tokens", integerValue(snapshot.reasoningTokens)),
                 ValueField("cache_read_tokens", integerValue(snapshot.cacheReadTokens)),
                 ValueField("cache_write_tokens", integerValue(snapshot.cacheWriteTokens)),
                 ValueField("cost_micros", optionalIntegerValue(snapshot.costMicros)),
+                ValueField("has_unknown_cost", boolValue(snapshot.hasUnknownCost)),
                 ValueField("last_input_tokens", integerValue(snapshot.lastInputTokens)),
                 ValueField("last_output_tokens", integerValue(snapshot.lastOutputTokens)),
                 ValueField(
@@ -370,6 +367,10 @@ func encodeSnapshot(snapshot: RunSnapshot): String {
                 }),
                 ValueField("error", match (snapshot.error) {
                     case Some(error) => errorValue(error)
+                    case None => nullValue()
+                }),
+                ValueField("suspension_reason", match (snapshot.suspensionReason) {
+                    case Some(reason) => encodeSuspensionReason(reason)
                     case None => nullValue()
                 })
             ]
@@ -491,6 +492,29 @@ func decodeSnapshot(source: String): Result<RunSnapshot> {
             }
         case None => return codecError("missing field: error")
     }
+    let suspensionReason: ?SuspensionReason = match (value.field("suspension_reason")) {
+        case Some(raw) =>
+            if (raw.unifiedKind == ValueKind.Null) {
+                None
+            } else {
+                try { Some(decodeSuspensionReason(raw)) }
+                catch (error: Exception) { return codecError(error.message) }
+            }
+        case None => None
+    }
+    let internalModelCalls = match (value.field("internal_model_calls")) {
+        case Some(raw) =>
+            if (raw.unifiedKind == ValueKind.Number) {
+                try { Int64.parse(raw.asNumberText()) } catch (_: Exception) { return codecError("invalid internal_model_calls") }
+            } else { return codecError("invalid internal_model_calls") }
+        case None => 0
+    }
+    let hasUnknownCost = match (value.field("has_unknown_cost")) {
+        case Some(raw) =>
+            if (raw.unifiedKind == ValueKind.Boolean) { raw.asBool() }
+            else { return codecError("invalid has_unknown_cost") }
+        case None => false
+    }
     try {
         Result.Ok(RunSnapshot(
             RunId(runId),
@@ -499,13 +523,16 @@ func decodeSnapshot(source: String): Result<RunSnapshot> {
             sequence: sequence,
             summary: summary,
             error: snapshotError,
+            suspensionReason: suspensionReason,
             modelRequests: modelRequests,
+            internalModelCalls: internalModelCalls,
             inputTokens: inputTokens,
             outputTokens: outputTokens,
             reasoningTokens: reasoningTokens,
             cacheReadTokens: cacheReadTokens,
             cacheWriteTokens: cacheWriteTokens,
             costMicros: costMicros,
+            hasUnknownCost: hasUnknownCost,
             lastInputTokens: lastInputTokens,
             lastOutputTokens: lastOutputTokens,
             lastRequestDurationMillis: lastRequestDurationMillis,
@@ -537,698 +564,6 @@ func requiredOptionalInteger(
                 codecError("field is not an integer or null: " + name)
             }
         case None => codecError("missing field: " + name)
-    }
-}
-
-func encodeContinuation(value: RunContinuation): String {
-    encodeAgentValue(continuationValue(
-        value, approvalRequestValue(value.approval)
-    ))
-}
-
-func continuationValue(
-    value: RunContinuation,
-    approval: AgentValue
-): AgentValue {
-    let capabilities = ArrayList<AgentValue>()
-    for (capability in value.capabilities.values) {
-        capabilities.add(capabilityValue(capability))
-    }
-    let imageInputs = ArrayList<AgentValue>()
-    for (image in value.imageInputs) {
-        imageInputs.add(modelImageValue(image))
-    }
-    objectValue([
-        ValueField("version", integerValue(RUN_CONTINUATION_FORMAT_VERSION)),
-        ValueField("kind", textValue(match (value.kind) {
-            case RunContinuationKind.WaitingApproval => "waiting_approval"
-            case RunContinuationKind.RunningModel => "running_model"
-        })),
-        ValueField("run_id", textValue(value.runId.value)),
-        ValueField("session_id", textValue(value.sessionId.value)),
-        ValueField("model", textValue(value.model)),
-        ValueField("prompt", textValue(value.prompt)),
-        ValueField("system", textValue(value.system)),
-        ValueField("thinking", textValue(thinkingName(value.thinking))),
-        ValueField("capabilities", listValue(capabilities.toArray())),
-        ValueField("budget", budgetValue(value.budget)),
-        ValueField("approval_mode", textValue(value.approvalMode)),
-        ValueField("auto_retry", boolValue(value.autoRetry)),
-        ValueField("service_tier", textValue(value.serviceTier)),
-        ValueField("pricing", match (value.pricing) {
-            case Some(pricing) => pricingValue(pricing)
-            case None => nullValue()
-        }),
-        ValueField("image_inputs", listValue(imageInputs.toArray())),
-        ValueField("structured_output", match (value.structuredOutput) {
-            case Some(spec) => structuredOutputSpecValue(spec)
-            case None => nullValue()
-        }),
-        ValueField("cache_policy", textValue(modelCachePolicyName(value.cachePolicy))),
-        ValueField("cache_key", textValue(value.cacheKey)),
-        ValueField("parallel_tool_calls", boolValue(value.parallelToolCalls)),
-        ValueField("approval", approval),
-        ValueField("requested_policy", match (value.requestedPolicy) {
-            case Some(policy) => requestedModelPolicyValue(policy)
-            case None => nullValue()
-        }),
-        ValueField("model_capabilities_snapshot", match (value.modelCapabilitiesSnapshot) {
-            case Some(snapshot) => modelCapabilitiesSnapshotValue(snapshot)
-            case None => nullValue()
-        }),
-        ValueField("resolver_version", integerValue(Int64(value.resolverVersion))),
-        ValueField("skill_stack", value.contextSnapshotPayload),
-        ValueField("context_window", integerValue(value.contextWindow)),
-        ValueField("provider_safety_margin", integerValue(value.providerSafetyMargin)),
-        ValueField("tool_context", value.toolContextPayload),
-        ValueField("execution_lane_id", textValue(value.executionLaneId.value)),
-        ValueField("running_model", match (value.runningModel) {
-            case Some(checkpoint) => runningModelCheckpointValue(checkpoint)
-            case None => nullValue()
-        })
-    ])
-}
-
-func requestedModelPolicyValue(value: RequestedModelPolicy): AgentValue {
-    objectValue([
-        ValueField("user_requested_thinking", match (value.userRequestedThinking) {
-            case Some(level) => textValue(thinkingName(level))
-            case None => nullValue()
-        }),
-        ValueField("policy_requested_thinking", textValue(thinkingName(value.policyRequestedThinking))),
-        ValueField("thinking_source", textValue(thinkingPreferenceSourceName(value.thinkingSource))),
-        ValueField("output_hard_limit", integerValue(value.requestOutputBudget.hardLimit)),
-        ValueField("min_visible_response_tokens", integerValue(
-            value.requestOutputBudget.minVisibleResponseTokens
-        ))
-    ])
-}
-
-func modelCapabilitiesSnapshotValue(value: ModelExecutionCapabilitiesSnapshot): AgentValue {
-    let levels = ArrayList<AgentValue>()
-    for (level in value.thinking.supportedLevels) {
-        levels.add(textValue(thinkingName(level)))
-    }
-    let tiers = ArrayList<AgentValue>()
-    for (tier in value.thinking.budgetTiers) {
-        tiers.add(objectValue([
-            ValueField("level", textValue(thinkingName(tier.level))),
-            ValueField("budget_tokens", integerValue(tier.budgetTokens))
-        ]))
-    }
-    let encoded = objectValue([
-        ValueField("snapshot_schema_version", integerValue(Int64(value.snapshotSchemaVersion))),
-        ValueField("model_id", textValue(value.modelId)),
-        ValueField("thinking_mode", textValue(thinkingControlModeName(value.thinking.mode))),
-        ValueField("supported_levels", listValue(levels.toArray())),
-        ValueField("budget_tiers", listValue(tiers.toArray())),
-        ValueField("model_max_output_tokens", integerValue(value.modelMaxOutputTokens)),
-        ValueField("endpoint_max_output_tokens", optionalIntegerValue(value.endpointMaxOutputTokens)),
-        ValueField("capability_fingerprint", textValue(value.capabilityFingerprint))
-    ])
-    if (value.configurationDigest != "") { encoded.put("configuration_digest", textValue(value.configurationDigest)) }
-    encoded
-}
-
-func runningModelCheckpointValue(value: RunningModelCheckpoint): AgentValue {
-    objectValue([
-        ValueField("semantic_request_id", textValue(value.semanticRequestId.value)),
-        ValueField("canonical_request", value.canonicalRequest),
-        ValueField("semantic_request_digest", textValue(value.semanticRequestDigest)),
-        ValueField("wire_policy_digest", textValue(value.wirePolicyDigest)),
-        ValueField("original_attempt_id", textValue(value.originalAttemptId.value)),
-        ValueField("active_attempt_id", textValue(value.activeAttemptId.value)),
-        ValueField("stable_turn_id", textValue(value.stableTurnId)),
-        ValueField("stable_request_id", textValue(value.stableRequestId)),
-        ValueField("request_started_at_millis", integerValue(value.requestStartedAtMillis)),
-        ValueField("model_requests", integerValue(value.modelRequests)),
-        ValueField("work_model_requests", integerValue(value.workModelRequests)),
-        ValueField("drain_model_requests", integerValue(value.drainModelRequests)),
-        ValueField("request_budget_class", textValue(match (value.requestBudgetClass) {
-            case BudgetChargeClass.Work => "work"
-            case BudgetChargeClass.Drain => "drain"
-        })),
-        ValueField("input_tokens", integerValue(value.inputTokens)),
-        ValueField("output_tokens", integerValue(value.outputTokens)),
-        ValueField("reasoning_tokens", integerValue(value.reasoningTokens)),
-        ValueField("cache_read_tokens", integerValue(value.cacheReadTokens)),
-        ValueField("cache_write_tokens", integerValue(value.cacheWriteTokens)),
-        ValueField("cost_micros", optionalIntegerValue(value.costMicros)),
-        ValueField("last_input_tokens", integerValue(value.lastInputTokens)),
-        ValueField("last_output_tokens", integerValue(value.lastOutputTokens)),
-        ValueField("last_request_duration_millis", integerValue(value.lastRequestDurationMillis)),
-        ValueField("tool_calls", integerValue(value.toolCalls)),
-        ValueField("turns", integerValue(value.turns)),
-        ValueField("consecutive_capability_denials", integerValue(value.consecutiveCapabilityDenials)),
-        ValueField("last_capability_denied_tool", textValue(value.lastCapabilityDeniedTool))
-    ])
-}
-
-func requestedModelPolicyFromValue(value: AgentValue): Result<RequestedModelPolicy> {
-    if (value.unifiedKind != ValueKind.Object) {
-        return codecError("requested model policy must be an object")
-    }
-    let userRequested: ?ThinkingLevel = match (value.field("user_requested_thinking")) {
-        case Some(raw) => if (raw.unifiedKind == ValueKind.Null) {
-            None
-        } else if (raw.unifiedKind == ValueKind.Text) {
-            match (thinkingFromName(raw.text)) {
-                case Result.Ok(level) => Some(level)
-                case Result.Err(error) => return Result.Err(error)
-            }
-        } else {
-            return codecError("user requested thinking must be text or null")
-        }
-        case None => return codecError("missing field: user_requested_thinking")
-    }
-    let requested = match (requiredThinking(value, "policy_requested_thinking")) {
-        case Result.Ok(level) => level
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let source = match (requiredText(value, "thinking_source")) {
-        case Result.Ok("explicit_user") => ThinkingPreferenceSource.ExplicitUser
-        case Result.Ok("mode_preference") => ThinkingPreferenceSource.ModePreference
-        case Result.Ok("model_default") => ThinkingPreferenceSource.ModelDefault
-        case Result.Ok(_) => return codecError("unknown thinking preference source")
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let hardLimit = match (requiredInteger(value, "output_hard_limit")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let reserve = match (requiredInteger(value, "min_visible_response_tokens")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    try {
-        Result.Ok(RequestedModelPolicy(
-            requested,
-            RequestOutputBudget(hardLimit, minVisibleResponseTokens: reserve),
-            userRequestedThinking: userRequested,
-            thinkingSource: source
-        ))
-    } catch (error: Exception) {
-        codecError("invalid requested model policy: " + error.message)
-    }
-}
-
-func modelCapabilitiesSnapshotFromValue(
-    value: AgentValue
-): Result<ModelExecutionCapabilitiesSnapshot> {
-    if (value.unifiedKind != ValueKind.Object) {
-        return codecError("model capabilities snapshot must be an object")
-    }
-    let version = match (requiredInteger(value, "snapshot_schema_version")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    if (version < 0 || version > 4294967295) {
-        return codecError("model capabilities snapshot version is out of range")
-    }
-    let mode = match (requiredText(value, "thinking_mode")) {
-        case Result.Ok("none") => ThinkingControlMode.NoThinking
-        case Result.Ok("toggle") => ThinkingControlMode.Toggle
-        case Result.Ok("effort") => ThinkingControlMode.Effort
-        case Result.Ok("budget") => ThinkingControlMode.Budget
-        case Result.Ok("adaptive") => ThinkingControlMode.Adaptive
-        case Result.Ok(_) => return codecError("unknown thinking control mode")
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let levels = ArrayList<ThinkingLevel>()
-    for (raw in match (requiredList(value, "supported_levels")) {
-        case Result.Ok(items) => items
-        case Result.Err(error) => return Result.Err(error)
-    }) {
-        if (raw.unifiedKind != ValueKind.Text) {
-            return codecError("supported thinking level must be text")
-        }
-        match (thinkingFromName(raw.text)) {
-            case Result.Ok(level) => levels.add(level)
-            case Result.Err(error) => return Result.Err(error)
-        }
-    }
-    let tiers = ArrayList<ThinkingBudgetTier>()
-    for (raw in match (requiredList(value, "budget_tiers")) {
-        case Result.Ok(items) => items
-        case Result.Err(error) => return Result.Err(error)
-    }) {
-        let level = match (requiredThinking(raw, "level")) {
-            case Result.Ok(item) => item
-            case Result.Err(error) => return Result.Err(error)
-        }
-        let tokens = match (requiredInteger(raw, "budget_tokens")) {
-            case Result.Ok(item) => item
-            case Result.Err(error) => return Result.Err(error)
-        }
-        try {
-            tiers.add(ThinkingBudgetTier(level, tokens))
-        } catch (error: Exception) {
-            return codecError("invalid thinking budget tier: " + error.message)
-        }
-    }
-    let endpoint = match (requiredOptionalInteger(value, "endpoint_max_output_tokens")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let modelId = match (requiredNonEmptyText(value, "model_id")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let maxOutput = match (requiredInteger(value, "model_max_output_tokens")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let fingerprint = match (requiredNonEmptyText(value, "capability_fingerprint")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    try {
-        Result.Ok(ModelExecutionCapabilitiesSnapshot(
-            modelId,
-            ThinkingCapabilities(mode, supportedLevels: levels.toArray(), budgetTiers: tiers.toArray()),
-            maxOutput,
-            endpointMaxOutputTokens: endpoint,
-            capabilityFingerprint: fingerprint,
-            configurationDigest: match (value.field("configuration_digest")) {
-                case None => ""
-                case Some(raw) => if (raw.unifiedKind == ValueKind.Text) { raw.text }
-                    else { throw IllegalArgumentException("model configuration digest must be text") }
-            },
-            snapshotSchemaVersion: UInt32(version)
-        ))
-    } catch (error: Exception) {
-        codecError("invalid model capabilities snapshot: " + error.message)
-    }
-}
-
-func runningModelCheckpointFromValue(value: AgentValue): Result<RunningModelCheckpoint> {
-    if (value.unifiedKind != ValueKind.Object) {
-        return codecError("running model checkpoint must be an object")
-    }
-    let canonicalRequest = match (value.field("canonical_request")) {
-        case Some(item) => item
-        case None => return codecError("missing field: canonical_request")
-    }
-    let cost = match (requiredOptionalInteger(value, "cost_micros")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    try {
-        Result.Ok(RunningModelCheckpoint(
-            SemanticModelRequestId(requiredCodecText(value, "semantic_request_id")),
-            canonicalRequest,
-            requiredCodecText(value, "semantic_request_digest"),
-            requiredCodecText(value, "wire_policy_digest"),
-            ModelAttemptId(requiredCodecText(value, "original_attempt_id")),
-            ModelAttemptId(requiredCodecText(value, "active_attempt_id")),
-            requiredCodecText(value, "stable_turn_id"),
-            requiredCodecText(value, "stable_request_id"),
-            requiredCodecInteger(value, "request_started_at_millis"),
-            modelRequests: requiredCodecInteger(value, "model_requests"),
-            workModelRequests: match (value.field("work_model_requests")) {
-                case Some(_) => requiredCodecInteger(value, "work_model_requests")
-                case None => requiredCodecInteger(value, "model_requests")
-            },
-            drainModelRequests: match (value.field("drain_model_requests")) {
-                case Some(_) => requiredCodecInteger(value, "drain_model_requests")
-                case None => 0
-            },
-            requestBudgetClass: match (value.field("request_budget_class")) {
-                case Some(_) => match (requiredCodecText(value, "request_budget_class")) {
-                    case "work" => BudgetChargeClass.Work
-                    case "drain" => BudgetChargeClass.Drain
-                    case _ => throw IllegalArgumentException(
-                        "field has invalid value: request_budget_class"
-                    )
-                }
-                case None => BudgetChargeClass.Work
-            },
-            inputTokens: requiredCodecInteger(value, "input_tokens"),
-            outputTokens: requiredCodecInteger(value, "output_tokens"),
-            reasoningTokens: requiredCodecInteger(value, "reasoning_tokens"),
-            cacheReadTokens: requiredCodecInteger(value, "cache_read_tokens"),
-            cacheWriteTokens: requiredCodecInteger(value, "cache_write_tokens"),
-            costMicros: cost,
-            lastInputTokens: requiredCodecInteger(value, "last_input_tokens"),
-            lastOutputTokens: requiredCodecInteger(value, "last_output_tokens"),
-            lastRequestDurationMillis: requiredCodecInteger(value, "last_request_duration_millis"),
-            toolCalls: requiredCodecInteger(value, "tool_calls"),
-            turns: requiredCodecInteger(value, "turns"),
-            consecutiveCapabilityDenials: requiredCodecInteger(value, "consecutive_capability_denials"),
-            lastCapabilityDeniedTool: requiredCodecAnyText(value, "last_capability_denied_tool")
-        ))
-    } catch (error: Exception) {
-        codecError("invalid running model checkpoint: " + error.message)
-    }
-}
-
-func requiredCodecText(value: AgentValue, name: String): String {
-    match (requiredNonEmptyText(value, name)) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => throw IllegalArgumentException(error.message)
-    }
-}
-
-func requiredCodecInteger(value: AgentValue, name: String): Int64 {
-    match (requiredInteger(value, name)) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => throw IllegalArgumentException(error.message)
-    }
-}
-
-func requiredCodecAnyText(value: AgentValue, name: String): String {
-    match (requiredText(value, name)) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => throw IllegalArgumentException(error.message)
-    }
-}
-
-func structuredOutputSpecValue(value: StructuredOutputSpec): AgentValue {
-    objectValue([
-        ValueField("name", textValue(value.name)),
-        ValueField("description", textValue(value.description)),
-        ValueField("schema", value.schema),
-        ValueField("strict", boolValue(value.strict))
-    ])
-}
-
-func structuredOutputSpecFromValue(
-    value: AgentValue
-): Result<StructuredOutputSpec> {
-    if (value.unifiedKind != ValueKind.Object) {
-        return codecError("structured output specification must be an object")
-    }
-    let name = match (requiredNonEmptyText(value, "name")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let description = match (requiredText(value, "description")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let schema = match (value.field("schema")) {
-        case Some(item) => item
-        case None => return codecError("missing field: structured output schema")
-    }
-    let strict = match (requiredBoolean(value, "strict")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    try {
-        Result.Ok(StructuredOutputSpec(
-            name,
-            schema,
-            description: description,
-            strict: strict
-        ))
-    } catch (error: Exception) {
-        codecError("invalid structured output specification: " + error.message)
-    }
-}
-
-func modelCachePolicyName(value: ModelCachePolicy): String {
-    match (value) {
-        case ModelCachePolicy.Default => "default"
-        case ModelCachePolicy.StablePrefix => "stable_prefix"
-    }
-}
-
-func decodeContinuation(source: String): Result<RunContinuation> {
-    let value = match (decodeAgentValue(source, maxBytes: 67108864)) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    if (value.unifiedKind != ValueKind.Object) {
-        return codecError("run continuation must be an object")
-    }
-    let version = match (requiredInteger(value, "version")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    if (version != RUN_CONTINUATION_FORMAT_VERSION &&
-        version != LEGACY_RUN_CONTINUATION_FORMAT_VERSION) {
-        return codecError("unsupported run continuation version")
-    }
-    let legacyFormat = version == LEGACY_RUN_CONTINUATION_FORMAT_VERSION
-    let kind = match (requiredText(value, "kind")) {
-        case Result.Ok("waiting_approval") => RunContinuationKind.WaitingApproval
-        case Result.Ok("running_model") => RunContinuationKind.RunningModel
-        case Result.Ok(_) => return codecError("unknown run continuation kind")
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let runId = match (requiredNonEmptyText(value, "run_id")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let sessionId = match (requiredNonEmptyText(value, "session_id")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let model = match (requiredNonEmptyText(value, "model")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let prompt = match (requiredNonEmptyText(value, "prompt")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let system = match (requiredText(value, "system")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let thinking = match (requiredThinking(value, "thinking")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let approvalMode = match (requiredApprovalMode(value, "approval_mode")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let autoRetry = match (requiredBoolean(value, "auto_retry")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let persistedServiceTier = match (value.field("service_tier")) {
-        case Some(raw) =>
-            if (raw.unifiedKind == ValueKind.Text) {
-                raw.text
-            } else {
-                return codecError("field is not text: service_tier")
-            }
-        case None => ""
-    }
-    if (persistedServiceTier == "scale") {
-        return codecError(
-            "legacy scale service tier cannot be resumed without changing request semantics; " +
-                "start a new run with an explicitly supported service tier"
-        )
-    }
-    let serviceTier = persistedServiceTier
-    if (serviceTier != "" && serviceTier != "auto" &&
-        serviceTier != "default" && serviceTier != "flex" &&
-        serviceTier != "priority") {
-        return codecError("unknown run continuation service tier")
-    }
-    let pricing: ?ModelPricing = match (value.field("pricing")) {
-        case Some(raw) =>
-            if (raw.unifiedKind == ValueKind.Null) {
-                None
-            } else {
-                match (strictPricingFromValue(raw)) {
-                    case Result.Ok(item) => Some(item)
-                    case Result.Err(error) => return Result.Err(error)
-                }
-            }
-        case None => None
-    }
-    let imageInputs = ArrayList<ModelImage>()
-    for (raw in match (requiredList(value, "image_inputs")) {
-        case Result.Ok(items) => items
-        case Result.Err(error) => return Result.Err(error)
-    }) {
-        match (modelImageFromValue(raw)) {
-            case Result.Ok(item) => imageInputs.add(item)
-            case Result.Err(error) => return Result.Err(error)
-        }
-    }
-    let structuredOutput: ?StructuredOutputSpec = match (value.field("structured_output")) {
-        case Some(raw) =>
-            if (raw.unifiedKind == ValueKind.Null) {
-                None
-            } else {
-                match (structuredOutputSpecFromValue(raw)) {
-                    case Result.Ok(item) => Some(item)
-                    case Result.Err(error) => return Result.Err(error)
-                }
-            }
-        case None => return codecError("missing field: structured_output")
-    }
-    let cachePolicy = match (requiredText(value, "cache_policy")) {
-        case Result.Ok("default") => ModelCachePolicy.Default
-        case Result.Ok("stable_prefix") => ModelCachePolicy.StablePrefix
-        case Result.Ok(_) => return codecError("unknown model cache policy")
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let cacheKey = match (requiredText(value, "cache_key")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let parallelToolCalls = match (requiredBoolean(value, "parallel_tool_calls")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    try {
-        let capabilities = ArrayList<Capability>()
-        for (raw in match (requiredList(value, "capabilities")) {
-            case Result.Ok(items) => items
-            case Result.Err(error) => return Result.Err(error)
-        }) {
-            match (strictCapabilityFrom(raw)) {
-                case Result.Ok(item) => capabilities.add(item)
-                case Result.Err(error) => return Result.Err(error)
-            }
-        }
-        let budget = match (value.field("budget")) {
-            case Some(raw) => match (strictBudgetFromValue(raw, legacyFormat)) {
-                case Result.Ok(item) => item
-                case Result.Err(error) => return Result.Err(error)
-            }
-            case None => return codecError("missing field: budget")
-        }
-        let approval = match (value.field("approval")) {
-            case Some(raw) => match (strictApprovalRequestFromValue(raw, legacyFormat)) {
-                case Result.Ok(item) => item
-                case Result.Err(error) => return Result.Err(error)
-            }
-            case None => return codecError("missing field: approval")
-        }
-        if (approval.sessionId != sessionId || approval.callId == "" ||
-            approval.argumentHash == "") {
-            return codecError("run continuation approval binding is incomplete")
-        }
-        let requestedPolicy: ?RequestedModelPolicy = match (value.field("requested_policy")) {
-            case Some(raw) => if (raw.unifiedKind == ValueKind.Null) { None } else {
-                match (requestedModelPolicyFromValue(raw)) {
-                    case Result.Ok(item) => Some(item)
-                    case Result.Err(error) => return Result.Err(error)
-                }
-            }
-            case None => return codecError("missing field: requested_policy")
-        }
-        let snapshot: ?ModelExecutionCapabilitiesSnapshot = match (
-            value.field("model_capabilities_snapshot")
-        ) {
-            case Some(raw) => if (raw.unifiedKind == ValueKind.Null) { None } else {
-                match (modelCapabilitiesSnapshotFromValue(raw)) {
-                    case Result.Ok(item) => Some(item)
-                    case Result.Err(error) => return Result.Err(error)
-                }
-            }
-            case None => return codecError("missing field: model_capabilities_snapshot")
-        }
-        let resolverVersion = match (requiredInteger(value, "resolver_version")) {
-            case Result.Ok(item) => item
-            case Result.Err(error) => return Result.Err(error)
-        }
-        if (resolverVersion < 0 || resolverVersion > 4294967295) {
-            return codecError("run continuation resolver version is out of range")
-        }
-        let skillStack = match (value.field("skill_stack")) {
-            case Some(item) => item
-            case None => return codecError("missing field: skill_stack")
-        }
-        let contextWindow = match (requiredInteger(value, "context_window")) {
-            case Result.Ok(item) => item
-            case Result.Err(error) => return Result.Err(error)
-        }
-        let safetyMargin = match (requiredInteger(value, "provider_safety_margin")) {
-            case Result.Ok(item) => item
-            case Result.Err(error) => return Result.Err(error)
-        }
-        let toolContext = match (value.field("tool_context")) {
-            case Some(item) => item
-            case None => return codecError("missing field: tool_context")
-        }
-        // v4 payloads written before execution Lane enclosure was introduced
-        // are canonically main-Lane continuations.
-        let executionLaneId = match (value.field("execution_lane_id")) {
-            case Some(item) => if (item.unifiedKind == ValueKind.Text && item.text.trimAscii() != "") {
-                item.text
-            } else {
-                return codecError("field is not non-empty text: execution_lane_id")
-            }
-            case None => "main"
-        }
-        let runningModel: ?RunningModelCheckpoint = match (value.field("running_model")) {
-            case Some(raw) => if (raw.unifiedKind == ValueKind.Null) { None } else {
-                match (runningModelCheckpointFromValue(raw)) {
-                    case Result.Ok(item) => Some(item)
-                    case Result.Err(error) => return Result.Err(error)
-                }
-            }
-            case None => return codecError("missing field: running_model")
-        }
-        match (kind) {
-            case RunContinuationKind.WaitingApproval =>
-                if (runningModel.isSome()) {
-                    return codecError("waiting approval continuation contains running model state")
-                }
-                let policy = match (requestedPolicy) {
-                    case Some(item) => item
-                    case None => return codecError("waiting approval continuation has no requested policy")
-                }
-                let capabilitiesSnapshot = match (snapshot) {
-                    case Some(item) => item
-                    case None => return codecError("waiting approval continuation has no capabilities snapshot")
-                }
-                Result.Ok(RunContinuation(
-                    RunId(runId), SessionId(sessionId), model, prompt, approval,
-                    system: system, thinking: thinking,
-                    capabilities: CapabilitySet(values: capabilities.toArray()),
-                    budget: budget, approvalMode: approvalMode, autoRetry: autoRetry,
-                    serviceTier: serviceTier, pricing: pricing,
-                    imageInputs: imageInputs.toArray(), structuredOutput: structuredOutput,
-                    cachePolicy: cachePolicy, cacheKey: cacheKey,
-                    parallelToolCalls: parallelToolCalls,
-                    requestedPolicy: policy,
-                    modelCapabilitiesSnapshot: capabilitiesSnapshot,
-                    resolverVersion: UInt32(resolverVersion), contextSnapshotPayload: skillStack,
-                    contextWindow: contextWindow, providerSafetyMargin: safetyMargin,
-                    toolContextPayload: toolContext,
-                    executionLaneId: LaneId(executionLaneId)
-                ))
-            case RunContinuationKind.RunningModel =>
-                let policy = match (requestedPolicy) {
-                    case Some(item) => item
-                    case None => return codecError("running model continuation has no requested policy")
-                }
-                let capabilitiesSnapshot = match (snapshot) {
-                    case Some(item) => item
-                    case None => return codecError("running model continuation has no capabilities snapshot")
-                }
-                let checkpoint = match (runningModel) {
-                    case Some(item) => item
-                    case None => return codecError("running model continuation has no checkpoint")
-                }
-                Result.Ok(RunContinuation(
-                    RunContinuationKind.RunningModel,
-                    RunId(runId), SessionId(sessionId), model, prompt,
-                    checkpoint, policy, capabilitiesSnapshot,
-                    system: system, thinking: thinking,
-                    capabilities: CapabilitySet(values: capabilities.toArray()),
-                    budget: budget, approvalMode: approvalMode, autoRetry: autoRetry,
-                    serviceTier: serviceTier, pricing: pricing,
-                    imageInputs: imageInputs.toArray(), structuredOutput: structuredOutput,
-                    cachePolicy: cachePolicy, cacheKey: cacheKey,
-                    parallelToolCalls: parallelToolCalls,
-                    resolverVersion: UInt32(resolverVersion), contextSnapshotPayload: skillStack,
-                    contextWindow: contextWindow, providerSafetyMargin: safetyMargin,
-                    toolContextPayload: toolContext,
-                    executionLaneId: LaneId(executionLaneId)
-                ))
-        }
-    } catch (error: Exception) {
-        codecError("invalid run continuation: " + error.message)
     }
 }
 
@@ -1300,264 +635,10 @@ func decodeDecisionReceipt(source: String): Result<ApprovalDecisionReceipt> {
     }
 }
 
-func budgetValue(value: ResourceBudget): AgentValue {
-    objectValue([
-        ValueField("max_input_tokens", integerValue(value.maxInputTokens)),
-        ValueField("max_output_tokens", integerValue(value.maxOutputTokens)),
-        ValueField("max_model_requests", integerValue(value.maxModelRequests)),
-        ValueField("max_drain_model_requests", integerValue(value.maxDrainModelRequests)),
-        ValueField("max_turns", integerValue(value.maxTurns)),
-        ValueField("max_drain_turns", integerValue(value.maxDrainTurns)),
-        ValueField("max_tool_calls", integerValue(value.maxToolCalls)),
-        ValueField("max_wall_millis", integerValue(value.maxWallMillis)),
-        ValueField("max_idle_millis", integerValue(value.maxIdleMillis)),
-        ValueField("max_children", integerValue(value.maxChildren)),
-        ValueField("max_depth", integerValue(value.maxDepth)),
-        ValueField("max_concurrent_children", integerValue(value.maxConcurrentChildren)),
-        ValueField("max_context_messages", integerValue(value.maxContextMessages)),
-        ValueField("max_total_input_tokens", integerValue(value.maxTotalInputTokens)),
-        ValueField("max_total_output_tokens", integerValue(value.maxTotalOutputTokens)),
-        ValueField("max_cost_micros", integerValue(value.maxCostMicros)),
-        ValueField("deadline_millis", integerValue(value.deadlineMillis)),
-        ValueField("process_limits", executionResourceLimitsValue(value.processLimits))
-    ])
-}
-
-func executionResourceLimitsValue(value: ExecutionResourceLimits): AgentValue {
-    objectValue([
-        ValueField("max_output_bytes", integerValue(value.maxOutputBytes)),
-        ValueField("address_space_bytes", integerValue(value.addressSpaceBytes)),
-        ValueField("file_size_bytes", integerValue(value.fileSizeBytes)),
-        ValueField("open_files", integerValue(value.openFiles)),
-        ValueField("processes", integerValue(value.processes)),
-        ValueField("cpu_seconds", integerValue(value.cpuSeconds))
-    ])
-}
-
-func pricingValue(value: ModelPricing): AgentValue {
-    objectValue([
-        ValueField("input_micros_per_million", optionalIntegerValue(value.inputMicrosPerMillion)),
-        ValueField("output_micros_per_million", optionalIntegerValue(value.outputMicrosPerMillion)),
-        ValueField("cache_read_micros_per_million", optionalIntegerValue(value.cacheReadMicrosPerMillion)),
-        ValueField("cache_write_micros_per_million", optionalIntegerValue(value.cacheWriteMicrosPerMillion))
-    ])
-}
-
 func optionalIntegerValue(value: ?Int64): AgentValue {
     match (value) {
         case Some(number) => integerValue(number)
         case None => nullValue()
-    }
-}
-
-func strictPricingFromValue(value: AgentValue): Result<ModelPricing> {
-    if (value.unifiedKind != ValueKind.Object) {
-        return codecError("field is not an object: pricing")
-    }
-    let input = match (strictOptionalInteger(value, "input_micros_per_million")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let output = match (strictOptionalInteger(value, "output_micros_per_million")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let cacheRead = match (strictOptionalInteger(value, "cache_read_micros_per_million")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let cacheWrite = match (strictOptionalInteger(value, "cache_write_micros_per_million")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    try {
-        Result.Ok(ModelPricing(
-            inputMicrosPerMillion: input,
-            outputMicrosPerMillion: output,
-            cacheReadMicrosPerMillion: cacheRead,
-            cacheWriteMicrosPerMillion: cacheWrite
-        ))
-    } catch (error: Exception) {
-        codecError("invalid run continuation pricing: " + error.message)
-    }
-}
-
-func strictOptionalInteger(
-    value: AgentValue,
-    name: String
-): Result<?Int64> {
-    match (value.field(name)) {
-        case Some(raw) => match (raw.unifiedKind) {
-            case ValueKind.Null => Result.Ok(None)
-            case ValueKind.Number => try {
-                Result.Ok(Some(Int64.parse(raw.asNumberText())))
-            } catch (_: Exception) {
-                codecError("field is not an integer: " + name)
-            }
-            case _ => codecError("field is not an integer or null: " + name)
-        }
-        case None => codecError("missing field: " + name)
-    }
-}
-
-func strictBudgetFromValue(
-    value: AgentValue,
-    legacyFormat: Bool
-): Result<ResourceBudget> {
-    if (value.unifiedKind != ValueKind.Object) {
-        return codecError("field is not an object: budget")
-    }
-    let input = match (requiredInteger(value, "max_input_tokens")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let output = match (requiredInteger(value, "max_output_tokens")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let requests = match (requiredInteger(value, "max_model_requests")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let turns = match (requiredInteger(value, "max_turns")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let tools = match (requiredInteger(value, "max_tool_calls")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let wall = match (requiredInteger(value, "max_wall_millis")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let idle = match (requiredInteger(value, "max_idle_millis")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let children = match (requiredInteger(value, "max_children")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let depth = match (requiredInteger(value, "max_depth")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let concurrent = match (requiredInteger(value, "max_concurrent_children")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let contextMessages = match (requiredInteger(value, "max_context_messages")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    // Fields added after the first continuation schema shipped decode
-    // leniently with their documented defaults so pre-existing durable
-    // payloads keep loading across the upgrade.
-    try {
-        let drainRequests = lenientBudgetInteger(value, "max_drain_model_requests", 2)
-        let drainTurns = lenientBudgetInteger(value, "max_drain_turns", 2)
-        let totalInput = lenientBudgetInteger(value, "max_total_input_tokens", 0)
-        let totalOutput = lenientBudgetInteger(value, "max_total_output_tokens", 0)
-        let costMicros = lenientBudgetInteger(value, "max_cost_micros", 0)
-        let deadline = lenientBudgetInteger(value, "deadline_millis", 0)
-        let processLimits = match (value.field("process_limits")) {
-            case Some(raw) => match (strictExecutionResourceLimitsFromValue(raw)) {
-                case Result.Ok(item) => item
-                case Result.Err(error) => return Result.Err(error)
-            }
-            case None => if (legacyFormat) {
-                ExecutionResourceLimits()
-            } else {
-                return codecError("missing field: process_limits")
-            }
-        }
-        Result.Ok(ResourceBudget(
-            maxInputTokens: input,
-            maxOutputTokens: output,
-            maxModelRequests: requests,
-            maxTurns: turns,
-            maxDrainModelRequests: drainRequests,
-            maxDrainTurns: drainTurns,
-            maxToolCalls: tools,
-            maxWallMillis: wall,
-            maxIdleMillis: idle,
-            maxChildren: children,
-            maxDepth: depth,
-            maxConcurrentChildren: concurrent,
-            maxContextMessages: contextMessages,
-            maxTotalInputTokens: totalInput,
-            maxTotalOutputTokens: totalOutput,
-            maxCostMicros: costMicros,
-            deadlineMillis: deadline,
-            processLimits: processLimits
-        ))
-    } catch (error: Exception) {
-        codecError("invalid run continuation budget: " + error.message)
-    }
-}
-
-func strictExecutionResourceLimitsFromValue(
-    value: AgentValue
-): Result<ExecutionResourceLimits> {
-    if (value.unifiedKind != ValueKind.Object) {
-        return codecError("field is not an object: process_limits")
-    }
-    let maxOutput = match (requiredInteger(value, "max_output_bytes")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let addressSpace = match (requiredInteger(value, "address_space_bytes")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let fileSize = match (requiredInteger(value, "file_size_bytes")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let openFiles = match (requiredInteger(value, "open_files")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let processes = match (requiredInteger(value, "processes")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let cpuSeconds = match (requiredInteger(value, "cpu_seconds")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    try {
-        Result.Ok(ExecutionResourceLimits(
-            maxOutputBytes: maxOutput,
-            addressSpaceBytes: addressSpace,
-            fileSizeBytes: fileSize,
-            openFiles: openFiles,
-            processes: processes,
-            cpuSeconds: cpuSeconds
-        ))
-    } catch (error: Exception) {
-        codecError("invalid run continuation process limits: " + error.message)
-    }
-}
-
-func lenientBudgetInteger(
-    value: AgentValue,
-    name: String,
-    fallback: Int64
-): Int64 {
-    match (value.field(name)) {
-        case Some(raw) => match (raw.unifiedKind) {
-            case ValueKind.Number => try {
-                Int64.parse(raw.asNumberText())
-            } catch (_: Exception) {
-                throw IllegalArgumentException("field is not an integer: " + name)
-            }
-            case _ => throw IllegalArgumentException(
-                "field is not an integer: " + name
-            )
-        }
-        case None => fallback
     }
 }
 
@@ -2358,6 +1439,48 @@ func decodeEventPayload(
             case Result.Ok(item) => Result.Ok(AgentEventPayload.BudgetUpdated(item))
             case Result.Err(error) => Result.Err(error)
         }
+        case "budget_signal" =>
+            let modeText = match (requiredText(detail, "mode")) {
+                case Result.Ok(item) => item
+                case Result.Err(error) => return Result.Err(error)
+            }
+            let mode = match (modeText) {
+                case "normal" => BudgetMode.Normal
+                case "pressure" => BudgetMode.Pressure
+                case "exhausted" => BudgetMode.Exhausted
+                case _ => return codecError("unknown budget mode: " + modeText)
+            }
+            let dimText = match (requiredText(detail, "dimension")) {
+                case Result.Ok(item) => item
+                case Result.Err(error) => return Result.Err(error)
+            }
+            let dimension = match (dimText) {
+                case "work_turns" => BudgetDimension.WorkTurns
+                case "model_requests" => BudgetDimension.ModelRequests
+                case "tool_calls" => BudgetDimension.ToolCalls
+                case "concurrent_tools" => BudgetDimension.ConcurrentTools
+                case "input_tokens" => BudgetDimension.InputTokens
+                case "output_tokens" => BudgetDimension.OutputTokens
+                case "total_tokens" => BudgetDimension.TotalTokens
+                case "cost" => BudgetDimension.Cost
+                case "deadline" => BudgetDimension.Deadline
+                case _ => return codecError("unknown budget dimension: " + dimText)
+            }
+            let limit = match (requiredInteger(detail, "limit")) {
+                case Result.Ok(item) => item
+                case Result.Err(error) => return Result.Err(error)
+            }
+            let used = match (requiredInteger(detail, "used")) {
+                case Result.Ok(item) => item
+                case Result.Err(error) => return Result.Err(error)
+            }
+            let remaining = match (requiredInteger(detail, "remaining")) {
+                case Result.Ok(item) => item
+                case Result.Err(error) => return Result.Err(error)
+            }
+            Result.Ok(AgentEventPayload.BudgetSignal(BudgetSignalSnapshot(
+                mode, dimension, limit, used, remaining
+            )))
         case "context_compacted" =>
             let before = match (requiredInteger(detail, "before_tokens")) {
                 case Result.Ok(item) => item
@@ -2411,6 +1534,7 @@ func requiredRunState(value: AgentValue, name: String): Result<RunState> {
         case "running" => Result.Ok(RunState.Running)
         case "waiting_approval" => Result.Ok(RunState.WaitingApproval)
         case "waiting_external" => Result.Ok(RunState.WaitingExternal)
+        case "suspended" => Result.Ok(RunState.Suspended)
         case "cancelling" => Result.Ok(RunState.Cancelling)
         case "cancelled" => Result.Ok(RunState.Cancelled)
         case "completed" => Result.Ok(RunState.Completed)
@@ -2578,52 +1702,19 @@ func optionalExecutionUsageSplit(value: AgentValue, name: String): Result<Int64>
 }
 
 func requiredExecutionUsage(value: AgentValue): Result<ExecutionUsage> {
-    let turns = match (requiredInteger(value, "turns")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let toolCalls = match (requiredInteger(value, "tool_calls")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let activeTools = match (requiredInteger(value, "active_tools")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let input = match (requiredInteger(value, "input_tokens")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let output = match (requiredInteger(value, "output_tokens")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let cost = match (requiredInteger(value, "cost_micros")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    // Older stored events predate the work/drain split, so an absent field
-    // reads as zero instead of failing the whole decode. A present field must
-    // still be an integer.
-    let modelRequests = match (optionalExecutionUsageSplit(value, "model_requests")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
-    let drainModelRequests = match (optionalExecutionUsageSplit(value, "drain_model_requests")) {
-        case Result.Ok(item) => item
-        case Result.Err(error) => return Result.Err(error)
-    }
     try {
-        Result.Ok(ExecutionUsage(
-            turns: turns,
-            modelRequests: modelRequests,
-            drainModelRequests: drainModelRequests,
-            toolCalls: toolCalls,
-            activeTools: activeTools,
-            inputTokens: input,
-            outputTokens: output,
-            costMicros: cost
-        ))
+        // eventDetail prepends protocol field "code": "budget.updated"; strip it
+        // before strict 12-field ExecutionUsage decoding.
+        let cleaned: AgentValue = if (value.unifiedKind == ValueKind.Object && value.field("code").isSome()) {
+            let fields = ArrayList<ValueField>()
+            for (field in value.fields where field.name != "code") {
+                fields.add(field)
+            }
+            objectValue(fields.toArray())
+        } else {
+            value
+        }
+        Result.Ok(decodeExecutionUsageValue(cleaned))
     } catch (error: Exception) {
         codecError(error.message)
     }
@@ -3034,6 +2125,7 @@ func statusName(status: RunState): String {
         case RunState.Running => "running"
         case RunState.WaitingApproval => "waiting_approval"
         case RunState.WaitingExternal => "waiting_external"
+        case RunState.Suspended => "suspended"
         case RunState.Cancelling => "cancelling"
         case RunState.Cancelled => "cancelled"
         case RunState.Completed => "completed"
@@ -3048,6 +2140,7 @@ func statusFrom(value: String): ?RunState {
         case "running" => Some(RunState.Running)
         case "waiting_approval" => Some(RunState.WaitingApproval)
         case "waiting_external" => Some(RunState.WaitingExternal)
+        case "suspended" => Some(RunState.Suspended)
         case "cancelling" => Some(RunState.Cancelling)
         case "cancelled" => Some(RunState.Cancelled)
         case "completed" => Some(RunState.Completed)

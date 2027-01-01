@@ -5,8 +5,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let OBSERVED_CONTEXT_RESOURCE_PREFIX = "context-observation:"
 let CONTEXT_RESOURCE_TOOL = "read_context_resource"

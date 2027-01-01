@@ -2,8 +2,8 @@ package model_provider_runtime
 
 import agent_domain.*
 import agent_ports.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.unittest.*
 import std.unittest.testmacro.*
 

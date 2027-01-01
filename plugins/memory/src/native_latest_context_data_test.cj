@@ -6,8 +6,8 @@ import std.collection.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These are pure Native lifecycle/codec/original-business oracles. Their
 // reference is descriptive and is never presented as an actual Root grant.

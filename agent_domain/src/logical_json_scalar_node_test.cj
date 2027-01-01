@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func logicalScalarArraySource(items: Int64): String {
     let bytes = Array<Byte>(items * 2 + 1, repeat: b'0')

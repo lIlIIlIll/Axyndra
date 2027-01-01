@@ -6,8 +6,8 @@ import agent_testkit.*
 import std.collection.*
 import std.sync.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func ownedCatalogValue<T>(result: Result<T>): T {
     match (result) {

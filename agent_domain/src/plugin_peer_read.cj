@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Frozen coordination data in the existing ContextRead fact chain. This
 // dialect supplies neither a child Source nor permission to start a Run.

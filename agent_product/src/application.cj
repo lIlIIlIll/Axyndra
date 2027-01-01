@@ -4,9 +4,9 @@ import agent_plugin_registry.*
 
 import agent_plugin_registry.{pluginImportError}
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_cli.*
 import agent_core.*
@@ -377,22 +377,25 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
         }
         match (approvalContinuation) {
             case Some(value) =>
-                let restored = match (product.continuationRequest(value, Some(this), ownedEvents: Some(ownedEventSink()))) {
+                let restored = match (product.continuationRequest(value, sessionId, Some(this), ownedEvents: Some(ownedEventSink()))) {
                     case Result.Ok(request) => request
                     case Result.Err(error) => pendingRecovery = Some(error); return
                 }
                 setCurrentRequest(Some(restored))
-                pendingApproval = Some(value.approval)
-                currentModel = value.model
+                pendingApproval = match (value.approvalCheckpoint()) {
+                    case Some(cp) => Some(cp.request)
+                    case None => None
+                }
+                currentModel = restored.model
             case None => match (modelContinuation) {
                 case Some(value) =>
-                    let restored = match (product.continuationRequest(value, Some(this), ownedEvents: Some(ownedEventSink()))) {
+                    let restored = match (product.continuationRequest(value, sessionId, Some(this), ownedEvents: Some(ownedEventSink()))) {
                         case Result.Ok(request) => request
                         case Result.Err(error) => pendingRecovery = Some(error); return
                     }
                     setCurrentRequest(Some(restored))
                     pendingModelResume = true
-                    currentModel = value.model
+                    currentModel = restored.model
                 case None => ()
             }
         }
@@ -434,6 +437,13 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
                 pendingModelResume = false
                 pendingContextBoundaryResume = false
                 match (settleApproval(request, snapshot, approval, false)) {
+                    case Result.Ok(value) => Result.Ok(Some(value))
+                    case Result.Err(error) => Result.Err(error)
+                }
+            case Result.Ok(AgentRunOutcome.Suspended(snapshot, _)) =>
+                pendingModelResume = false
+                pendingContextBoundaryResume = false
+                match (finishCompletedRun(snapshot, false)) {
                     case Result.Ok(value) => Result.Ok(Some(value))
                     case Result.Err(error) => Result.Err(error)
                 }
@@ -600,6 +610,10 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
         product.tools(threadId: Some(ThreadId(sessionId.value)))
     }
 
+    public func withTools<T>(action: (Array<ModelToolDefinition>) -> T): T {
+        product.withTools(threadId: Some(ThreadId(sessionId.value)), action: action)
+    }
+
     // Same catalog and thread as tools(), without publishing any definitions.
     public func hasPublishedTool(name: String): Bool {
         product.hasPublishedTool159e(name, threadId: Some(ThreadId(sessionId.value)))
@@ -612,6 +626,15 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
         } else {
             product.tools(threadId: Some(ThreadId(sessionId.value)))
         }
+    }
+
+    public func withActiveTools<T>(action: (Array<ModelToolDefinition>) -> T): T {
+        let caps: ?CapabilitySet = if (planModeEnabled || vibeModeEnabled) {
+            Some(product.readonlyToolCapabilities(sessionId))
+        } else {
+            None
+        }
+        product.withTools(capabilities: caps, threadId: Some(ThreadId(sessionId.value)), action: action)
     }
 
     public func workMode(): String {
@@ -1826,6 +1849,12 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
     }
 
     public func handoff(customInstructions!: String = ""): Result<ApplicationHandoffResult> {
+        beginPlanApplicationFrame204()
+        try { handoffFrame204(customInstructions: customInstructions) }
+        finally { returnPlanApplicationFrame204() }
+    }
+
+    private func handoffFrame204(customInstructions!: String = ""): Result<ApplicationHandoffResult> {
         if (currentRequestSnapshot().isSome() || pendingApproval.isSome()) {
             return Result.Err(
                 AgentError(
@@ -1885,6 +1914,15 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
                         AgentErrorKind.Conflict,
                         "session.handoff_tool_call",
                         "handoff generation attempted to call a tool"
+                    )
+                )
+            case Result.Ok(AgentRunOutcome.Suspended(_, reason)) =>
+                let _ = product.removeConversation(temporary)
+                return Result.Err(
+                    AgentError(
+                        AgentErrorKind.BudgetExceeded,
+                        suspensionReasonCode(reason),
+                        "handoff generation suspended before completion"
                     )
                 )
             case Result.Err(error) =>
@@ -2010,7 +2048,13 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
                 fields:[ErrorField("operation_id",approval.operationId.value),ErrorField("tool",approval.toolName)]))
             case None=>()}
         let result=match(actual.output()){
-            case Result.Err(error)=>Result<ProcessResult>.Err(error)
+            case Result.Err(error)=>
+                if(error.code=="shell.command_failed"){
+                    match(actual.observedOutput()){
+                        case Result.Ok(output)=>nativeShellProcessResult(output)
+                        case Result.Err(_)=>Result<ProcessResult>.Err(error)
+                    }
+                }else{Result<ProcessResult>.Err(error)}
             case Result.Ok(output)=>nativeShellProcessResult(output)}
         // Both success and execution error still own the actual output charge.
         // Failed cleanup keeps this same invocation reachable for a later ACK.
@@ -2021,7 +2065,7 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
 
     private func executeAcquiredBash(arguments: AgentValue, actual: ProductNativeToolInvocation): Result<ProcessResult> {
         match(actual.start(arguments,
-            ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1))){
+            productLedger(maxToolCalls:Some(2),maxConcurrentTools:1))){
             case Result.Err(error)=>actual.recordFailure(error)
             case Result.Ok(_)=>()}
         completedBashInvocation(actual)
@@ -2111,15 +2155,17 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
 
     public func dumpLlmRequest(): Result<String> {
         let guidance=match(activeWorkflowGuidance()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
-        product.dumpLlmRequest(
-            sessionId,
-            currentModel,
-            effectiveThinking(),
-            modeSystem: guidance.system,
-            guide: guidance.guide,
-            readOnly: planModeEnabled || vibeModeEnabled,
-            workMode: workMode()
-        )
+        try {
+            product.dumpLlmRequest(
+                sessionId,
+                currentModel,
+                effectiveThinking(),
+                modeSystem: guidance.system,
+                guide: guidance.guide,
+                readOnly: planModeEnabled || vibeModeEnabled,
+                workMode: workMode()
+            )
+        } finally { guidance.close() }
     }
 
     public func frontendSlashDefinitions():Array<SlashCommandDefinition>{
@@ -3423,45 +3469,50 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
         // canonical native plan before consuming Plan mode or human approval.
         let approvalGuidance=match(activeWorkflowGuidance()){
             case Result.Err(error)=>return PlanApprovalOutcome.NotConsumed(error);case Result.Ok(value)=>value}
-        let review = match (latestPlanReview(true)) {
-            case Result.Ok(Some(value)) => value
-            case Result.Ok(None) => return PlanApprovalOutcome.NotConsumed(
-                AgentError(
-                    AgentErrorKind.Conflict,
-                    "application.plan_approval_missing",
-                    "No structured plan is available for approval."
+        let review = try {
+            let value = match (latestPlanReview(true)) {
+                case Result.Ok(Some(value)) => value
+                case Result.Ok(None) => return PlanApprovalOutcome.NotConsumed(
+                    AgentError(
+                        AgentErrorKind.Conflict,
+                        "application.plan_approval_missing",
+                        "No structured plan is available for approval."
+                    )
                 )
-            )
-            case Result.Err(error) => return PlanApprovalOutcome.NotConsumed(error)
-        }
+                case Result.Err(error) => return PlanApprovalOutcome.NotConsumed(error)
+            }
+            let actualHashCheck = planReviewHash(value)
+            if (expectedHash != "" && expectedHash != actualHashCheck) {
+                return PlanApprovalOutcome.NotConsumed(
+                    AgentError(
+                        AgentErrorKind.Conflict,
+                        "application.plan_changed",
+                        "plan changed since review opened; reopen /plan-review",
+                        fields: [ErrorField("current_hash", actualHashCheck)]
+                    )
+                )
+            }
+            let modeCheck = contextMode.trimAscii().toAsciiLower()
+            if (modeCheck != "fresh" && modeCheck != "compact" && modeCheck != "keep") {
+                return PlanApprovalOutcome.NotConsumed(
+                    AgentError(
+                        AgentErrorKind.InvalidInput,
+                        "application.plan_context_mode_invalid",
+                        "plan execution context must be fresh, compact, or keep",
+                        fields: [ErrorField("context_mode", contextMode)]
+                    )
+                )
+            }
+            match(approvalGuidance.validateCurrent()){
+                case Result.Err(error)=>return PlanApprovalOutcome.NotConsumed(error);case Result.Ok(_)=>()}
+            if(!product.workflowPublishedIdentityMatches204(sessionId, approvalGuidance.planTool,
+                approvalGuidance.planVersion, approvalGuidance.planFingerprint)){
+                return PlanApprovalOutcome.NotConsumed(AgentError(AgentErrorKind.Conflict,
+                    "workflow.source_changed","selected plan contribution changed before approval was consumed"))}
+            value
+        } finally { approvalGuidance.close() }
         let actualHash = planReviewHash(review)
-        if (expectedHash != "" && expectedHash != actualHash) {
-            return PlanApprovalOutcome.NotConsumed(
-                AgentError(
-                    AgentErrorKind.Conflict,
-                    "application.plan_changed",
-                    "plan changed since review opened; reopen /plan-review",
-                    fields: [ErrorField("current_hash", actualHash)]
-                )
-            )
-        }
         let mode = contextMode.trimAscii().toAsciiLower()
-        if (mode != "fresh" && mode != "compact" && mode != "keep") {
-            return PlanApprovalOutcome.NotConsumed(
-                AgentError(
-                    AgentErrorKind.InvalidInput,
-                    "application.plan_context_mode_invalid",
-                    "plan execution context must be fresh, compact, or keep",
-                    fields: [ErrorField("context_mode", contextMode)]
-                )
-            )
-        }
-        match(approvalGuidance.validateCurrent()){
-            case Result.Err(error)=>return PlanApprovalOutcome.NotConsumed(error);case Result.Ok(_)=>()}
-        if(!product.workflowPublishedIdentityMatches204(sessionId, approvalGuidance.planTool,
-            approvalGuidance.planVersion, approvalGuidance.planFingerprint)){
-            return PlanApprovalOutcome.NotConsumed(AgentError(AgentErrorKind.Conflict,
-                "workflow.source_changed","selected plan contribution changed before approval was consumed"))}
         let executionContract = match (planReviewContract(review)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return PlanApprovalOutcome.NotConsumed(error)
@@ -3710,21 +3761,23 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
         }
         planCorrectionAttempted = false
         let guidance=match(activeWorkflowGuidance()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
-        let request = match (product.prepareRequest(
-            prompt,
-            sessionId: Some(match (queuedInitiator113) { case Some(value) => SessionId(value.threadId.value); case None => sessionId }),
-            modelOverride: currentModel,
-            thinking: effectiveThinking(),
-            userRequestedThinking: explicitRequestedThinking(),
-            thinkingSource: requestedThinkingSource(),
-            interactions: Some(this),
-            modeSystem: guidance.system,
-            guide: guidance.guide,
-            readOnly: planModeEnabled || vibeModeEnabled,
-            planReviewControl: planModeEnabled,
-            queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113,
-            operatorOptions180: operatorOptions180, callerCancellation180: frontendCancellation180
-        )) { case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
+        let request = try {
+            match (product.prepareRequest(
+                prompt,
+                sessionId: Some(match (queuedInitiator113) { case Some(value) => SessionId(value.threadId.value); case None => sessionId }),
+                modelOverride: currentModel,
+                thinking: effectiveThinking(),
+                userRequestedThinking: explicitRequestedThinking(),
+                thinkingSource: requestedThinkingSource(),
+                interactions: Some(this),
+                modeSystem: guidance.system,
+                guide: guidance.guide,
+                readOnly: planModeEnabled || vibeModeEnabled,
+                planReviewControl: planModeEnabled,
+                queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113,
+                operatorOptions180: operatorOptions180, callerCancellation180: frontendCancellation180
+            )) { case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
+        } finally { guidance.close() }
         setCurrentRequest(Some(request))
         let clientResult = this.startOwnedCheckpointApplication113(request, eventSink())
         match (clientResult) {
@@ -3733,6 +3786,8 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
                 finishCompletedRun(snapshot, true)
             case Result.Ok(AgentRunOutcome.AwaitingApproval(snapshot, approval)) =>
                 settleApproval(request, snapshot, approval, true)
+            case Result.Ok(AgentRunOutcome.Suspended(snapshot, _)) =>
+                finishCompletedRun(snapshot, true)
             case Result.Err(error) =>
                 setCurrentRequest(Option<AgentRunRequest>.None)
                 Result.Err(error)
@@ -3820,6 +3875,9 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
                 finishCompletedRun(snapshot, false)
             case Result.Ok(AgentRunOutcome.AwaitingApproval(snapshot, next)) => settleApproval(request, snapshot, next,
                 false)
+            case Result.Ok(AgentRunOutcome.Suspended(snapshot, _)) =>
+                pendingApproval = None
+                finishCompletedRun(snapshot, false)
             case Result.Err(error) =>
                 match (product.client.find(request.runId)) {
                     case Result.Ok(snapshot) => if (snapshot.status == RunState.WaitingApproval) {
@@ -4018,6 +4076,9 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
                 finishCompletedRun(snapshot, agentInvoked)
             case Result.Ok(AgentRunOutcome.AwaitingApproval(snapshot, next)) => settleApproval(request, snapshot, next,
                 agentInvoked)
+            case Result.Ok(AgentRunOutcome.Suspended(snapshot, _)) =>
+                pendingApproval = None
+                finishCompletedRun(snapshot, agentInvoked)
             case Result.Err(error) =>
                 match (product.client.find(request.runId)) {
                     case Result.Ok(snapshot) => if (snapshot.status == RunState.WaitingApproval) {
@@ -4334,7 +4395,9 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
         match(queryProductWorkflowGuidanceOwned204(product,sessionId,"plan",
             Some(CapabilitySet(values:[Capability(CapabilityKind.WorkspaceRead)])))){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>
-                currentPlanTool=value.planTool;currentPlanFingerprint=value.planFingerprint}
+                try { currentPlanTool=value.planTool;currentPlanFingerprint=value.planFingerprint }
+                finally { value.close() }
+        }
         match (setWorkMode("plan")) {
             case Result.Ok(_) => ()
             case Result.Err(error) => return Result.Err(error)
@@ -4451,7 +4514,7 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
         }
         match(queryProductWorkflowGuidanceOwned204(product,sessionId,"vibe",
             Some(CapabilitySet(values:[Capability(CapabilityKind.WorkspaceRead)])))){
-            case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+            case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value.close()}
         match (setWorkMode("vibe")) {
             case Result.Ok(_) => ()
             case Result.Err(error) => return Result.Err(error)
@@ -5669,18 +5732,20 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
                 }
                 planCorrectionAttempted = true
                 let guidance=match(activeWorkflowGuidance()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
-                let correction = match (product.prepareRequest(
-                    guidance.correction,
-                    sessionId: Some(sessionId),
-                    modelOverride: currentModel,
-                    thinking: effectiveThinking(),
-                    userRequestedThinking: explicitRequestedThinking(),
-                    thinkingSource: requestedThinkingSource(),
-                    interactions: Some(this),
-                    modeSystem: guidance.system,
-                    guide: guidance.guide,
-                    readOnly: true, planReviewControl: true, operatorOptions180: operatorOptions180, callerCancellation180: frontendCancellation180
-                )) { case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
+                let correction = try {
+                    match (product.prepareRequest(
+                        guidance.correction,
+                        sessionId: Some(sessionId),
+                        modelOverride: currentModel,
+                        thinking: effectiveThinking(),
+                        userRequestedThinking: explicitRequestedThinking(),
+                        thinkingSource: requestedThinkingSource(),
+                        interactions: Some(this),
+                        modeSystem: guidance.system,
+                        guide: guidance.guide,
+                        readOnly: true, planReviewControl: true, operatorOptions180: operatorOptions180, callerCancellation180: frontendCancellation180
+                    )) { case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
+                } finally { guidance.close() }
                 setCurrentRequest(Some(correction))
                 match (this.startOwnedCheckpointApplication113(correction, eventSink())) {
                     case Result.Ok(AgentRunOutcome.Completed(next)) =>
@@ -5692,6 +5757,8 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
                         approval,
                         agentInvoked
                     )
+                    case Result.Ok(AgentRunOutcome.Suspended(next, _)) =>
+                        snapshot = next
                     case Result.Err(error) =>
                         setCurrentRequest(Option<AgentRunRequest>.None)
                         return Result.Err(error)
@@ -5717,11 +5784,13 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
             if (pluginContinuation[0]) {
                 let owner = match (pluginContinuation[1]) { case Some(value) => value; case None => break }
                 let guidance=match(activeWorkflowGuidance()){case Result.Err(error)=>owner.revoke();return Result.Err(error);case Result.Ok(value)=>value}
-                let request = match (product.prepareRequest(owner.prompt, sessionId: Some(sessionId), modelOverride: currentModel,
-                    thinking: effectiveThinking(), userRequestedThinking: explicitRequestedThinking(), thinkingSource: requestedThinkingSource(),
-                    interactions: Some(this), modeSystem: guidance.system, readOnly: planModeEnabled || vibeModeEnabled,
-                    operatorOptions180: operatorOptions180, callerCancellation180: frontendCancellation180)) {
-                    case Result.Err(error) => owner.revoke(); return Result.Err(error); case Result.Ok(value) => value }
+                let request = try {
+                    match (product.prepareRequest(owner.prompt, sessionId: Some(sessionId), modelOverride: currentModel,
+                        thinking: effectiveThinking(), userRequestedThinking: explicitRequestedThinking(), thinkingSource: requestedThinkingSource(),
+                        interactions: Some(this), modeSystem: guidance.system, readOnly: planModeEnabled || vibeModeEnabled,
+                        operatorOptions180: operatorOptions180, callerCancellation180: frontendCancellation180)) {
+                        case Result.Err(error) => owner.revoke(); return Result.Err(error); case Result.Ok(value) => value }
+                } finally { guidance.close() }
                 let continuation = match (product.preparePluginContinuation(owner, request)) {
                     case Result.Err(error) =>
                         owner.revoke()
@@ -5735,6 +5804,7 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
                 match (outcome) {
                     case Result.Ok(AgentRunOutcome.Completed(next)) => setCurrentRequest(Option<AgentRunRequest>.None); snapshot = next; continue
                     case Result.Ok(AgentRunOutcome.AwaitingApproval(waiting, approval)) => return settleApproval(request, waiting, approval, agentInvoked)
+                    case Result.Ok(AgentRunOutcome.Suspended(next, _)) => snapshot = next; break
                     case Result.Err(error) => setCurrentRequest(Option<AgentRunRequest>.None); owner.revoke(); return Result.Err(error) }
             }
             // Only a retained actual user-approved PluginContinuationOwner
@@ -5823,7 +5893,7 @@ public class ApplicationSession <: AgentInteractionSource & OwnedAgentEventSourc
         } else { None<CapabilitySet> }
         let value=match(queryProductWorkflowGuidanceOwned204(product,sessionId,workMode(),capabilities)){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
-        match(value.validateCurrent()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
+        match(value.validateCurrent()){case Result.Err(error)=>value.close();return Result.Err(error);case Result.Ok(_)=>()}
         if(planModeEnabled){currentPlanTool=value.planTool;currentPlanFingerprint=value.planFingerprint}
         Result.Ok(value)
     }
@@ -6328,7 +6398,8 @@ func handoffRunRequest(base: AgentRunRequest): AgentRunRequest {
         contextWindow: base.contextWindow,
         providerSafetyMargin: base.providerSafetyMargin,
         executionLaneId: base.executionLaneId,
-        ownedEvents: base.ownedEvents
+        ownedEvents: base.ownedEvents,
+        planRequestCustody204: base.planRequestCustody204
     )
 }
 

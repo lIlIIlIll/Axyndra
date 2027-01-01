@@ -15,27 +15,44 @@ main(): Int64 {
     0
 }
 
+func settleRun(machine: RunStateMachine, scope: RunScope, target: RunState, joinTimeoutMillis: Int64): (RunTransition, RunJoinReport) {
+    let report = scope.join(joinTimeoutMillis)
+    let (actualTarget, reason): (RunState, String) = if (report.quarantinedCount() > 0) {
+        (RunState.RecoveryRequired, "quarantined=" + report.quarantinedCount().toString())
+    } else if (report.failedCount() > 0 && target == RunState.Completed) {
+        (RunState.Failed, "owned_failures=" + report.failedCount().toString())
+    } else {
+        (target, "joined")
+    }
+    let transition = machine.transition(actualTarget, reason: reason).value().getOrThrow()
+    (transition, report)
+}
+
 func failedChildContract(): Unit {
-    let lifecycle = RunLifecycle()
-    lifecycle.start().value().getOrThrow()
-    lifecycle.scope.own("reviewer", spawn {
+    let machine = RunStateMachine()
+    let scope = RunScope()
+    machine.transition(RunState.Running).value().getOrThrow()
+    scope.own("reviewer", spawn {
         throw IllegalStateException("review failed")
     }).value().getOrThrow()
-    let (transition, report) = lifecycle.settle(RunState.Completed, 1000)
+    let (transition, report) = settleRun(machine, scope, RunState.Completed, 1000)
     expect(transition.to == RunState.Failed && report.failedCount() == 1 &&
         transition.reason == "owned_failures=1",
         "owned child failure cannot be published as a completed Run")
+    scope.close()
 }
 
 func completedJoinContract(): Unit {
-    let lifecycle = RunLifecycle()
-    lifecycle.start().value().getOrThrow()
+    let machine = RunStateMachine()
+    let scope = RunScope()
+    machine.transition(RunState.Running).value().getOrThrow()
     let worker = spawn { sleep(Duration.millisecond * 2) }
-    lifecycle.scope.own("model", worker).value().getOrThrow()
-    let (transition, report) = lifecycle.settle(RunState.Completed, 1000)
+    scope.own("model", worker).value().getOrThrow()
+    let (transition, report) = settleRun(machine, scope, RunState.Completed, 1000)
     expect(transition.to == RunState.Completed &&
         report.settlements[0].outcome == OwnedTaskOutcome.Joined,
         "completed state is published only after owned work joins")
+    scope.close()
 }
 
 func stateMachineContract(): Unit {
@@ -46,24 +63,30 @@ func stateMachineContract(): Unit {
     expect(machine.transition(RunState.WaitingExternal).isOk(),
         "run represents external waiting explicitly")
     expect(machine.transition(RunState.Running).isOk(), "external wait resumes")
+    expect(machine.transition(RunState.Suspended, reason: "budget.turns_exceeded").isOk(),
+        "running run can suspend explicitly without draining")
+    expect(machine.transition(RunState.Running, reason: "resumed").isOk(),
+        "suspended run can resume on same Run")
     expect(machine.transition(RunState.Completed).isOk(), "run completes")
     expect(machine.transition(RunState.Running).isError(),
         "terminal run cannot be revived")
 }
 
 func structuredCancellationContract(): Unit {
-    let lifecycle = RunLifecycle()
-    let started = lifecycle.start().value().getOrThrow()
-    let childToken = lifecycle.scope.childToken()
+    let machine = RunStateMachine()
+    let scope = RunScope()
+    let started = machine.transition(RunState.Running).value().getOrThrow()
+    let childToken = scope.childToken()
     let worker = spawn {
         while (!childToken.isCancelled()) { sleep(Duration.millisecond) }
     }
-    lifecycle.scope.own("tool/process", worker).value().getOrThrow()
-    let cancelling = lifecycle.requestCancel().value().getOrThrow()
+    scope.own("tool/process", worker).value().getOrThrow()
+    let cancelling = machine.transition(RunState.Cancelling, reason: "cancel_requested").value().getOrThrow()
+    let _ = scope.cancel()
     expect(childToken.isCancelled(), "parent Run cancellation reaches child token")
-    let (transition, report) = lifecycle.settleCancelled(1000)
-    let (state, sequence) = lifecycle.machine.snapshot()
-    let late = lifecycle.scope.own("late", spawn {})
+    let (transition, report) = settleRun(machine, scope, RunState.Cancelled, 1000)
+    let (state, sequence) = machine.snapshot()
+    let late = scope.own("late", spawn {})
     let lateCode = match (late) {
         case Result.Err(error) => error.code
         case Result.Ok(_) => ""
@@ -86,18 +109,21 @@ func structuredCancellationContract(): Unit {
             lateCode == "run.scope_settling",
         "cooperative cancellation joins its worker and rejects late ownership"
     )
+    scope.close()
 }
 
 func quarantineContract(): Unit {
-    let lifecycle = RunLifecycle()
-    let started = lifecycle.start().value().getOrThrow()
+    let machine = RunStateMachine()
+    let scope = RunScope()
+    let started = machine.transition(RunState.Running).value().getOrThrow()
     let release = AtomicBool(false)
     let stubborn = spawn {
         while (!release.load()) { sleep(Duration.millisecond) }
     }
-    lifecycle.scope.own("mcp/ambiguous", stubborn).value().getOrThrow()
-    let cancelling = lifecycle.requestCancel().value().getOrThrow()
-    let (transition, report) = lifecycle.settleCancelled(5)
+    scope.own("mcp/ambiguous", stubborn).value().getOrThrow()
+    let cancelling = machine.transition(RunState.Cancelling, reason: "cancel_requested").value().getOrThrow()
+    let _ = scope.cancel()
+    let (transition, report) = settleRun(machine, scope, RunState.Cancelled, 5)
     expect(
         started.sequence == 1 && cancelling.sequence == 2 &&
             cancelling.from == RunState.Running &&
@@ -113,12 +139,13 @@ func quarantineContract(): Unit {
     )
     release.store(true)
     stubborn.get()
-    let (state, sequence) = lifecycle.machine.snapshot()
+    let (state, sequence) = machine.snapshot()
     expect(
         state == RunState.RecoveryRequired && sequence == 3 &&
-            lifecycle.scope.own("late", spawn {}).isError(),
+            scope.own("late", spawn {}).isError(),
         "quarantine remains RecoveryRequired after the worker eventually exits"
     )
+    scope.close()
 }
 
 func expect(condition: Bool, message: String): Unit {
@@ -126,10 +153,12 @@ func expect(condition: Bool, message: String): Unit {
 }
 
 func emptyFailureContract(): Unit {
-    let lifecycle = RunLifecycle()
-    lifecycle.start().value().getOrThrow()
-    lifecycle.scope.own("empty", spawn { throw Exception("") }).value().getOrThrow()
-    let (transition, report) = lifecycle.settle(RunState.Completed, 1000)
+    let machine = RunStateMachine()
+    let scope = RunScope()
+    machine.transition(RunState.Running).value().getOrThrow()
+    scope.own("empty", spawn { throw Exception("") }).value().getOrThrow()
+    let (transition, report) = settleRun(machine, scope, RunState.Completed, 1000)
     expect(transition.to == RunState.Failed && report.failedCount() == 1,
         "empty exception message still represents failed owned work")
+    scope.close()
 }

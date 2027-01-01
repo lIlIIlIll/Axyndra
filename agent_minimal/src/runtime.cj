@@ -12,8 +12,8 @@ import agent_host_runtime.*
 import persistence_runtime.*
 import tool_runtime.*
 import process4cj.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
@@ -239,9 +239,9 @@ class MinimalHostRuntime {
         // Unknown names deliberately reach the same canonical rejection and
         // Failed Run with actual user input and no admitted Operation, as Product Direct calls.
         let result = gateway.execute(SessionId(thread), options.capabilities, call,
-            InvocationContextProjection(), Some(run), Option<ApprovalDecision>.None, budget: ExecutionBudget(
-                maxToolCalls: options.maxToolCalls, maxConcurrentTools: 1,
-                deadlineMillis: agentUtcMillis() + options.timeoutMillis))
+            InvocationContextProjection(), Some(run), Option<ApprovalDecision>.None, budget: ResourceLedger(budget: ResourceBudget(
+                maxToolCalls: Some(options.maxToolCalls), maxConcurrentTools: 1,
+                deadlineMillis: Some(agentUtcMillis() + options.timeoutMillis))))
         try {
             match (result) {
                 case Result.Err(error) => invocationFailure(error, thread, run, call)
@@ -287,11 +287,11 @@ class MinimalHostRuntime {
             capabilities: options.capabilities, approvalModeOverride: Some(options.approvalMode), autoRetry: false,
             parallelToolCalls: capabilities.parallelToolCalling, contextWindow: capabilities.contextWindowTokens,
             toolContext: minimalToolContext(workspaceRoot), budget: ResourceBudget(
-                maxInputTokens: capabilities.contextWindowTokens, maxOutputTokens: capabilities.maxOutputTokens,
-                maxModelRequests: 2, maxTurns: 2, maxDrainModelRequests: 1, maxDrainTurns: 1,
-                maxToolCalls: options.maxToolCalls, maxConcurrentTools: 1,
-                maxWallMillis: options.timeoutMillis, maxIdleMillis: options.timeoutMillis,
-                deadlineMillis: agentUtcMillis() + options.timeoutMillis))
+                maxRequestInputTokens: capabilities.contextWindowTokens, maxRequestOutputTokens: capabilities.maxOutputTokens,
+                maxModelRequests: Some(2), maxWorkTurns: Some(2),
+                maxToolCalls: Some(options.maxToolCalls), maxConcurrentTools: 1,
+                maxWallMillis: Some(options.timeoutMillis), maxIdleMillis: options.timeoutMillis,
+                deadlineMillis: Some(agentUtcMillis() + options.timeoutMillis)))
         activeRun = Some(run)
         let result = core.start(request)
         // The canonical Core owns ModelDecision/Attempt creation and terminal
@@ -303,6 +303,10 @@ class MinimalHostRuntime {
                 ValueField("message", textValue("operation requires explicit approval through an interactive frontend")),
                 ValueField("thread_id", textValue(thread)), ValueField("run_id", textValue(run.value)),
                 ValueField("operation_id", textValue(approval.operationId.value))]), runId: run.value)
+            case Result.Ok(AgentRunOutcome.Suspended(_, reason)) => MinimalRuntimeReply(2, objectValue([
+                ValueField("ok", boolValue(false)), ValueField("code", textValue(suspensionReasonCode(reason))),
+                ValueField("message", textValue("run suspended")),
+                ValueField("thread_id", textValue(thread)), ValueField("run_id", textValue(run.value))]), runId: run.value)
             case Result.Ok(AgentRunOutcome.Completed(snapshot)) =>
                 if (snapshot.status != RunState.Completed) {
                     minimalRuntimeFailure(match (snapshot.error) {
@@ -399,9 +403,10 @@ class MinimalHostRuntime {
         finally { releaseToolInvocationPayload(result) }
     }
 
-    private func maintenanceBudget(): ExecutionBudget {
-        ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1,
-            deadlineMillis: frontendLifetime.token.deadlineMillis)
+    private func maintenanceBudget(): ResourceLedger {
+        let dl = frontendLifetime.token.deadlineMillis
+        ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1,
+            deadlineMillis: if (dl > 0) { Some(dl) } else { None }))
     }
 
     private func refreshService(thread: String, namespace: String, serviceId: String,

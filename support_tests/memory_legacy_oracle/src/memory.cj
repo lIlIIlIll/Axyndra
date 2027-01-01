@@ -1,8 +1,8 @@
 package memory_legacy_oracle
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_product.*

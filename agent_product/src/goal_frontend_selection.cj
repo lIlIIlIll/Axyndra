@@ -6,8 +6,8 @@ import agent_plugin_registry.*
 import agent_sdk.*
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Describes one operator-selected installed command. No Source, document
 // permission, Runtime, database or write callback is exposed to a plugin.

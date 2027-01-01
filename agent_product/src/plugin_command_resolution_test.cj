@@ -1,7 +1,7 @@
 package agent_product
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 import agent_domain.*
 import agent_store.*

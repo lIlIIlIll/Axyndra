@@ -22,8 +22,12 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-YJSON_TAG = "0.1.0"
 INVENTORY_PATH = ROOT / "packaging" / "public-packages.toml"
+VENDOR_OROS_ROOT = Path("vendor/oros")
+VENDOR_PACKAGES: dict[str, Path] = {
+    "oros": VENDOR_OROS_ROOT / "src" / "core",
+    "oros_json_algorithms": VENDOR_OROS_ROOT / "src" / "json" / "json_algorithms",
+}
 IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 PATH_DEPENDENCY = re.compile(
     r'^(?P<indent>\s*)(?P<key>"?[A-Za-z_][A-Za-z0-9_]*"?)\s*=\s*\{(?P<body>[^\n{}]*?)\bpath\s*=\s*"[^"]+"(?P<tail>[^\n{}]*?)\}\s*$',
@@ -115,6 +119,74 @@ def package_records() -> dict[str, dict[str, object]]:
             "description": str(package.get("description", "")),
         }
     return records
+
+
+def vendor_records(root: Path = ROOT) -> dict[str, dict[str, object]]:
+    records: dict[str, dict[str, object]] = {}
+    for expected_name, relative_path in VENDOR_PACKAGES.items():
+        manifest_path = root / relative_path / "cjpm.toml"
+        if not manifest_path.is_file():
+            raise ValueError(f"missing vendored package manifest: {relative_path / 'cjpm.toml'}")
+        manifest = load_toml(manifest_path)
+        package = manifest.get("package", {})
+        assert isinstance(package, dict)
+        name = str(package.get("name", ""))
+        version = str(package.get("version", ""))
+        if name != expected_name:
+            raise ValueError(f"vendored package at {relative_path} is named {name!r}, expected {expected_name!r}")
+        if not version:
+            raise ValueError(f"vendored package {name} version is empty")
+        records[name] = {
+            "path": relative_path,
+            "manifest": manifest,
+            "version": version,
+        }
+    return records
+
+
+def vendor_legal_files(root: Path = ROOT) -> list[Path]:
+    vendor_root = root / VENDOR_OROS_ROOT
+    files: list[Path] = []
+    for pattern in ("LICENSE*", "NOTICE*", "THIRD_PARTY_NOTICES.md", "third_party/*/LICENSE"):
+        for path in sorted(candidate for candidate in vendor_root.glob(pattern) if candidate.is_file()):
+            if path.stat().st_size == 0:
+                raise ValueError(f"empty vendored legal metadata: {path.relative_to(root).as_posix()}")
+            files.append(path)
+    return files
+
+
+def scan_no_leaks(root: Path, label: str) -> None:
+    forbidden: list[str] = []
+    home_prefix = str(Path.home()) + "/"
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix in {".so", ".a", ".o"}:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if home_prefix in text or "BEGIN PRIVATE KEY" in text:
+            forbidden.append(path.relative_to(root).as_posix())
+    if forbidden:
+        raise ValueError(f"{label}: staged files contain developer path or private key marker: {forbidden}")
+
+
+def materialize_vendor(destination: Path, root: Path = ROOT) -> tuple[dict[str, Path], dict[str, str]]:
+    records = vendor_records(root)
+    vendor_paths: dict[str, Path] = {}
+    vendor_versions: dict[str, str] = {}
+    ignore = shutil.ignore_patterns("target", ".cache", "cjpm.lock")
+    for name, record in records.items():
+        relative_path = record["path"]
+        assert isinstance(relative_path, Path)
+        target_rel = Path("_vendor") / relative_path.relative_to("vendor")
+        target = destination / target_rel
+        shutil.copytree(root / relative_path, target, ignore=ignore)
+        vendor_paths[name] = target_rel
+        vendor_versions[name] = str(record["version"])
+    for legal_file in vendor_legal_files(root):
+        target = destination / "_vendor" / legal_file.relative_to(root / "vendor")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(legal_file, target)
+    scan_no_leaks(destination / "_vendor", "_vendor")
+    return vendor_paths, vendor_versions
 
 
 def legal_metadata(root: Path = ROOT) -> tuple[list[Path], list[Path], list[str]]:
@@ -245,9 +317,18 @@ def toolchain_identity() -> dict[str, str]:
     sdk_root = os.environ.get("AXYNDRA_SDK_ROOT", "").strip()
     sdk_env = dict(os.environ)
     if sdk_root:
+        sdk_path = Path(sdk_root)
         sdk_env["PATH"] = ":".join(
-            [str(Path(sdk_root) / "bin"), str(Path(sdk_root) / "tools" / "bin"), sdk_env.get("PATH", "")]
+            [str(sdk_path / "bin"), str(sdk_path / "tools" / "bin"), sdk_env.get("PATH", "")]
         )
+        ld_parts = [
+            str(sdk_path / "runtime" / "lib" / "linux_x86_64_cjnative"),
+            str(sdk_path / "tools" / "lib"),
+        ]
+        existing_ld = sdk_env.get("LD_LIBRARY_PATH", "")
+        if existing_ld:
+            ld_parts.append(existing_ld)
+        sdk_env["LD_LIBRARY_PATH"] = ":".join(ld_parts)
     result = {"cjc": "not supplied", "cjpm": "not supplied", "nativeCompiler": "not supplied"}
     commands = {
         "cjc": [str(Path(sdk_root) / "bin" / "cjc"), "-v"] if sdk_root else [],
@@ -291,6 +372,10 @@ def stage(destination: Path) -> None:
     publishable, _, _, config = inventory()
     records = package_records()
     versions = {name: str(record["version"]) for name, record in records.items() if str(record["member"]) in publishable}
+    for name, record in vendor_records().items():
+        if name in versions:
+            raise ValueError(f"vendored package collides with workspace package: {name}")
+        versions[name] = str(record["version"])
     runtime = config.get("runtime_requirements", {})
     stability = config.get("stability", {})
     assert isinstance(runtime, dict) and isinstance(stability, dict)
@@ -347,17 +432,7 @@ def stage(destination: Path) -> None:
             str(stability.get(name, "unspecified")), bool(license_files),
         ), encoding="utf-8")
 
-        forbidden = []
-        for path in sorted(package_root.rglob("*")):
-            if not path.is_file():
-                continue
-            if path.suffix in {".so", ".a", ".o"}:
-                continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            if (str(Path.home()) + "/") in text or "BEGIN PRIVATE KEY" in text:
-                forbidden.append(path.relative_to(package_root).as_posix())
-        if forbidden:
-            raise ValueError(f"{name}: staged files contain developer path or private key marker: {forbidden}")
+        scan_no_leaks(package_root, name)
 
         files = [
             {"path": path.relative_to(package_root).as_posix(), "sha256": sha256(path), "size": path.stat().st_size}
@@ -401,9 +476,9 @@ def normalized_tree(root: Path) -> dict[str, str]:
 
 
 CONSUMER_SOURCES = {
-    "yjson_support": '''package yjson_support_consumer
+    "json_support": '''package json_support_consumer
 
-import yjson_support.*
+import json_support.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -412,7 +487,7 @@ func verify(): Unit {
     if (stringifyUnifiedJson(value) != "{\\\"ok\\\":true}") { throw IllegalStateException("json round trip failed") }
 }
 @Test class ConsumerTests { @TestCase func packageWorks() { verify() } }
-main(): Int64 { verify(); println("yjson_support external consumer passed"); 0 }
+main(): Int64 { verify(); println("json_support external consumer passed"); 0 }
 ''',
     "jsonrpc4cj": '''package jsonrpc4cj_consumer
 
@@ -512,7 +587,16 @@ main(): Int64 { verify(); println("dap4cj external consumer passed"); 0 }
 }
 
 
-def consumer_manifest(name: str, version: str, stage_root: Path, dependencies: list[str]) -> str:
+def consumer_manifest(
+    name: str,
+    version: str,
+    stage_root: Path,
+    dependencies: list[str],
+    vendor_paths: dict[str, Path] | None = None,
+    vendor_versions: dict[str, str] | None = None,
+) -> str:
+    vendor_paths = vendor_paths or {}
+    vendor_versions = vendor_versions or {}
     lines = [
         "[package]",
         '  cjc-version = "1.1.0"',
@@ -525,16 +609,14 @@ def consumer_manifest(name: str, version: str, stage_root: Path, dependencies: l
         "[dependencies]",
     ]
     for dependency in dependencies:
-        if dependency == "yjson":
-            lines.append(
-                '  "yjson" = { git = "https://github.com/lIlIIlIll/yjson.git", '
-                f'tag = "{YJSON_TAG}", output-type = "static" }}'
-            )
-            continue
-        dependency_manifest = load_toml(next(stage_root.glob(f"{dependency}-*/cjpm.toml")))
-        package = dependency_manifest["package"]
-        assert isinstance(package, dict)
-        lines.append(f'  "{dependency}" = {{ version = "{package["version"]}", output-type = "static" }}')
+        if dependency in vendor_versions:
+            dep_version = vendor_versions[dependency]
+        else:
+            dependency_manifest = load_toml(next(stage_root.glob(f"{dependency}-*/cjpm.toml")))
+            package = dependency_manifest["package"]
+            assert isinstance(package, dict)
+            dep_version = str(package["version"])
+        lines.append(f'  "{dependency}" = {{ version = "{dep_version}", output-type = "static" }}')
     lines.extend(["", "[replace]"])
     for package_root in sorted(path for path in stage_root.iterdir() if path.is_dir()):
         package_manifest = load_toml(package_root / "cjpm.toml")
@@ -542,13 +624,17 @@ def consumer_manifest(name: str, version: str, stage_root: Path, dependencies: l
         assert isinstance(package, dict)
         relative = Path("../../packages") / package_root.name
         lines.append(f'  "{package["name"]}" = {{ path = "{relative.as_posix()}" }}')
+    for vendor_name in sorted(vendor_paths):
+        relative = Path("..") / vendor_paths[vendor_name]
+        lines.append(f'  "{vendor_name}" = {{ path = "{relative.as_posix()}" }}')
     return "\n".join(lines) + "\n"
 
 
-def materialize_consumers(stage_root: Path, destination: Path) -> None:
+def materialize_consumers(stage_root: Path, destination: Path, source_repo: Path = ROOT) -> None:
     if destination.exists():
         raise ValueError(f"consumer destination already exists: {destination}")
     destination.mkdir(parents=True)
+    vendor_paths, vendor_versions = materialize_vendor(destination, source_repo)
     versions = {
         str(load_toml(path)["package"]["name"]): str(load_toml(path)["package"]["version"])
         for path in stage_root.glob("*/cjpm.toml")
@@ -558,17 +644,20 @@ def materialize_consumers(stage_root: Path, destination: Path) -> None:
         (root / "src").mkdir(parents=True)
         (root / "src" / "main.cj").write_text(source, encoding="utf-8")
         (root / "README.md").write_text(f"# {name} package readiness consumer\n", encoding="utf-8")
-        (root / "cjpm.toml").write_text(consumer_manifest(name, versions[name], stage_root, [name]), encoding="utf-8")
+        (root / "cjpm.toml").write_text(
+            consumer_manifest(name, versions[name], stage_root, [name], vendor_paths, vendor_versions),
+            encoding="utf-8",
+        )
 
     frozen = {
-        "agent_sdk": (ROOT / "support_tests" / "sdk_fixture_extension", ["agent_sdk", "yjson", "yjson_support"]),
-        "axyndra_agent_testkit": (ROOT / "support_tests" / "testkit_consumer", ["agent_sdk", "yjson", "yjson_support", "axyndra_agent_testkit"]),
+        "agent_sdk": (source_repo / "support_tests" / "sdk_fixture_extension", ["agent_sdk", "oros", "json_support"]),
+        "axyndra_agent_testkit": (source_repo / "support_tests" / "testkit_consumer", ["agent_sdk", "oros", "json_support", "axyndra_agent_testkit"]),
     }
     for name, (source_root, dependencies) in frozen.items():
         root = destination / name
         shutil.copytree(source_root / "src", root / "src")
         shutil.copy2(source_root / "README.md", root / "README.md")
-        manifest = consumer_manifest(name, versions[name], stage_root, dependencies)
+        manifest = consumer_manifest(name, versions[name], stage_root, dependencies, vendor_paths, vendor_versions)
         if name == "agent_sdk":
             manifest = manifest.replace('name = "agent_sdk_consumer"', 'name = "sdk_fixture_extension"')
             (root / "src" / "runner.cj").write_text(
@@ -581,7 +670,8 @@ def materialize_consumers(stage_root: Path, destination: Path) -> None:
                 '''package testkit_consumer
 
 import agent_sdk.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import axyndra_agent_testkit.*
 
 main(): Int64 {
@@ -600,7 +690,13 @@ main(): Int64 {
         (root / "cjpm.toml").write_text(manifest, encoding="utf-8")
 
 
-def replace_table(stage_root: Path, relative_prefix: Path, exclude: str = "") -> str:
+def replace_table(
+    stage_root: Path,
+    relative_prefix: Path,
+    exclude: str = "",
+    vendor_paths: dict[str, Path] | None = None,
+) -> str:
+    vendor_paths = vendor_paths or {}
     lines = ["", "[replace]"]
     for package_root in sorted(path for path in stage_root.iterdir() if path.is_dir()):
         package_manifest = load_toml(package_root / "cjpm.toml")
@@ -611,13 +707,19 @@ def replace_table(stage_root: Path, relative_prefix: Path, exclude: str = "") ->
             continue
         relative = relative_prefix / package_root.name
         lines.append(f'  "{name}" = {{ path = "{relative.as_posix()}" }}')
+    for vendor_name in sorted(vendor_paths):
+        if vendor_name == exclude:
+            continue
+        relative = Path("..") / vendor_paths[vendor_name]
+        lines.append(f'  "{vendor_name}" = {{ path = "{relative.as_posix()}" }}')
     return "\n".join(lines) + "\n"
 
 
-def materialize_validation(stage_root: Path, destination: Path) -> None:
+def materialize_validation(stage_root: Path, destination: Path, source_repo: Path = ROOT) -> None:
     if destination.exists():
         raise ValueError(f"validation destination already exists: {destination}")
     destination.mkdir(parents=True)
+    vendor_paths, _ = materialize_vendor(destination, source_repo)
     for package_root in sorted(path for path in stage_root.iterdir() if path.is_dir()):
         manifest = load_toml(package_root / "cjpm.toml")
         package = manifest["package"]
@@ -628,7 +730,7 @@ def materialize_validation(stage_root: Path, destination: Path) -> None:
         manifest_path = target / "cjpm.toml"
         manifest_path.write_text(
             manifest_path.read_text(encoding="utf-8")
-            + replace_table(stage_root, Path("../../packages"), exclude=name),
+            + replace_table(stage_root, Path("../../packages"), exclude=name, vendor_paths=vendor_paths),
             encoding="utf-8",
         )
 
@@ -654,6 +756,92 @@ def self_test_legal_metadata() -> None:
         _, _, blockers = legal_metadata(root)
         assert any("empty LICENSE metadata" in blocker for blocker in blockers)
         assert any("no non-empty LICENSE" in blocker for blocker in blockers)
+
+
+def self_test_oros_packaging() -> None:
+    publishable, held, private, config = inventory()
+    assert "libs/json_support" in publishable
+    assert "libs/yjson_support" not in publishable
+    classified = publishable + held + private
+    assert not any("vendor/oros" in item for item in classified)
+    stability = config.get("stability", {})
+    assert isinstance(stability, dict)
+    assert "Native source-authoring API 4" in str(stability.get("agent_sdk", ""))
+    assert "Native wire SDK 2.1" in str(stability.get("agent_sdk", ""))
+    assert "5.0.0" in str(stability.get("agent_sdk", ""))
+    assert "4.0.0" in str(stability.get("axyndra_agent_testkit", ""))
+    runtime = config.get("runtime_requirements", {})
+    assert isinstance(runtime, dict)
+    assert "json_support" in runtime and "yjson_support" not in runtime
+
+    versions = {"json_support": "0.1.0", "oros": "0.1.0", "oros_json_algorithms": "0.1.0"}
+    source_manifest = (
+        '[package]\n  name = "agent_sdk"\n  version = "5.0.0"\n\n[dependencies]\n'
+        '  "oros" = { path = "../vendor/oros/src/core", output-type = "static" }\n'
+        '  "oros_json_algorithms" = { path = "../vendor/oros/src/json/json_algorithms", output-type = "static" }\n'
+        '  "json_support" = { path = "../libs/json_support", output-type = "static" }\n'
+    )
+    transformed = transform_manifest(source_manifest, versions)
+    assert "path =" not in transformed
+    assert '"oros" = { version = "0.1.0", output-type = "static" }' in transformed
+    assert '"oros_json_algorithms" = { version = "0.1.0", output-type = "static" }' in transformed
+    assert '"json_support" = { version = "0.1.0", output-type = "static" }' in transformed
+
+    with tempfile.TemporaryDirectory(prefix="axyndra-oros-vendor-") as value:
+        root = Path(value)
+        repo = root / "repo"
+        stage_root = root / "packages"
+        dest = root / "consumers"
+        for pkg_name, rel in VENDOR_PACKAGES.items():
+            pkg_dir = repo / rel
+            (pkg_dir / "src").mkdir(parents=True)
+            (pkg_dir / "target").mkdir(parents=True)
+            (pkg_dir / "target" / "ignored.o").write_text("stale", encoding="utf-8")
+            (pkg_dir / "cjpm.toml").write_text(
+                f'[package]\n  name = "{pkg_name}"\n  version = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            (pkg_dir / "src" / "lib.cj").write_text(f"package {pkg_name}\n", encoding="utf-8")
+        (repo / VENDOR_OROS_ROOT / "LICENSE").write_text("oros license\n", encoding="utf-8")
+        (repo / VENDOR_OROS_ROOT / "NOTICE").write_text("oros notice\n", encoding="utf-8")
+
+        (stage_root / "json_support-0.1.0").mkdir(parents=True)
+        (stage_root / "json_support-0.1.0" / "cjpm.toml").write_text(
+            '[package]\n  name = "json_support"\n  version = "0.1.0"\n',
+            encoding="utf-8",
+        )
+
+        dest.mkdir(parents=True)
+        vendor_paths, vendor_versions = materialize_vendor(dest, repo)
+        assert vendor_versions == {"oros": "0.1.0", "oros_json_algorithms": "0.1.0"}
+        assert (dest / "_vendor" / VENDOR_OROS_ROOT.relative_to("vendor") / "LICENSE").is_file()
+        assert (dest / "_vendor" / VENDOR_OROS_ROOT.relative_to("vendor") / "NOTICE").is_file()
+        assert not (dest / "_vendor" / VENDOR_PACKAGES["oros"].relative_to("vendor") / "target").exists()
+
+        manifest = consumer_manifest(
+            "agent_sdk", "5.0.0", stage_root, ["json_support", "oros"], vendor_paths, vendor_versions
+        )
+        assert "yjson" not in manifest
+        assert "../vendor/" not in manifest
+        assert '"oros" = { version = "0.1.0", output-type = "static" }' in manifest
+        assert '"oros" = { path = "../_vendor/oros/src/core" }' in manifest
+        assert '"oros_json_algorithms" = { path = "../_vendor/oros/src/json/json_algorithms" }' in manifest
+
+        replace = replace_table(stage_root, Path("../../packages"), exclude="json_support", vendor_paths=vendor_paths)
+        assert '"oros" = { path = "../_vendor/oros/src/core" }' in replace
+        assert '"oros_json_algorithms" = { path = "../_vendor/oros/src/json/json_algorithms" }' in replace
+
+        (repo / VENDOR_PACKAGES["oros"] / "src" / "leak.cj").write_text(
+            f"// {Path.home()}/secret\n", encoding="utf-8"
+        )
+        leak_dest = root / "leak-dest"
+        leak_dest.mkdir(parents=True)
+        try:
+            materialize_vendor(leak_dest, repo)
+        except ValueError as error:
+            assert "developer path" in str(error)
+        else:
+            raise AssertionError("expected developer path leak to fail")
 
 
 def main() -> int:
@@ -693,7 +881,8 @@ def main() -> int:
         return 0
     if args.command == "self-test":
         self_test_legal_metadata()
-        print("package legal metadata policy tests passed")
+        self_test_oros_packaging()
+        print("package readiness self-tests passed")
         return 0
     if args.command == "stage":
         stage(args.destination.resolve())

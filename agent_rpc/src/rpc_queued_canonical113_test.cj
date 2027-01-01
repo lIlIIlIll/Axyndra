@@ -13,8 +13,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These controls use the actual Product/SQLite/Core queue path. An ordinary
 // callback below witnesses the complete worker return, never a StdOut ACK.

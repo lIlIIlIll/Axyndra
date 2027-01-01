@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This callback is installed only by the actual lifecycle/catalog factory.
 // It lends that installation's real generation/publication fence; binding

@@ -11,8 +11,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func pluginHttpTransportCapabilities(): CapabilitySet {
     CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke), Capability(CapabilityKind.NetworkAccess)])
@@ -118,7 +118,7 @@ class PluginHttpTransportTests {
         try {
             let output = pluginHttpTransportOutput(fixture.product.vnext.executeCanonicalTool(SessionId("http-redirect"),
                 pluginHttpTransportCapabilities(), ToolCall("redirect-call", fixture.tool(), objectValue([])),
-                budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1)), fixture)
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1))), fixture)
             fixture.awaitObserved(1)
             @Expect(output.field("service_result").getOrThrow().field("output").getOrThrow()
                 .field("status").getOrThrow().asNumberText(), "302")
@@ -134,7 +134,7 @@ class PluginHttpTransportTests {
         try {
             let accepted = pluginHttpTransportOutput(fixture.product.vnext.executeCanonicalTool(SessionId("http-bound-exact"),
                 pluginHttpTransportCapabilities(), ToolCall("exact-boundary-call", fixture.tool(), objectValue([])),
-                budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1)), fixture)
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1))), fixture)
             fixture.awaitObserved(1)
             let exactBody = accepted.field("service_result").getOrThrow().field("output").getOrThrow()
                 .field("body").getOrThrow().text
@@ -170,7 +170,7 @@ class PluginHttpTransportTests {
                 count += 1
                 let result = fixture.product.vnext.executeCanonicalTool(SessionId("http-strict-" + count.toString()),
                     pluginHttpTransportCapabilities(), ToolCall("strict-call", fixture.tool(), objectValue([])),
-                    budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1, processLimits: limits))
+                    budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1, processLimits: limits)))
                 @Expect(pluginHttpTransportFailure(result), ":code=plugin.resource_limit_unavailable")
             }
             @Expect(count, 2)
@@ -199,7 +199,7 @@ class PluginHttpTransportTests {
             })
             let expired = fixture.product.vnext.executeCanonicalTool(SessionId("http-expired"),
                 pluginHttpTransportCapabilities(), ToolCall("expired-call", fixture.tool(), objectValue([])),
-                budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1, deadlineMillis: agentUtcMillis() - 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1, deadlineMillis: Some(agentUtcMillis() - 1))))
             let code = pluginHttpTransportFailure(expired)
             @Expect(code == ":code=run.deadline_exceeded" || code == ":code=budget.deadline_exceeded" ||
                 code == ":code=extension.cancelled")
@@ -217,7 +217,7 @@ class PluginHttpTransportTests {
             let pending = spawn {
                 fixture.product.vnext.executeCanonicalTool(SessionId("http-parent-deadline"),
                     pluginHttpTransportCapabilities(), ToolCall("deadline-call", fixture.tool(), objectValue([])),
-                    budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1, deadlineMillis: started + 6000))
+                    budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1, deadlineMillis: Some(started + 6000))))
             }
             fixture.awaitObserved(1)
             let _ = pending.get()

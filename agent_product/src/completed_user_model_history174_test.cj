@@ -9,8 +9,8 @@ import std.collection.*
 import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func userModelScalar174(db: SqliteDatabase,sql: String): Int64 {
     userModelScalar174(db,sql,[])
@@ -137,12 +137,12 @@ private func userModelAuditOriginal174(db: SqliteDatabase,original: AgentThreadS
         userModelTableCells174(db,history,target,item,"runs"," FROM runs WHERE thread_id=? AND turn_id=?",args)
         let runs="SELECT id FROM runs WHERE thread_id=? AND turn_id=?"
         for(table in ["model_attempts","operations","run_model_usage","run_journal","app_run_events",
-            "app_run_event_heads","run_continuations","run_continuation_facts","step_records","run_composition_bindings"]){
+            "app_run_event_heads","run_request_snapshots","run_continuations","run_continuation_facts","step_records","run_composition_bindings"]){
             userModelTableCells174(db,history,target,item,table," FROM "+table+" WHERE run_id IN ("+runs+")",args)
         }
         userModelTableCells174(db,history,target,item,"model_decisions",
             " FROM model_decisions WHERE attempt_id IN (SELECT id FROM model_attempts WHERE run_id IN ("+runs+"))",args)
-        for(table in ["operation_receipts","operation_effect_records","operation_state_registers"]){
+        for(table in ["operation_receipts","operation_effect_records"]){
             userModelTableCells174(db,history,target,item,table,
                 " FROM "+table+" WHERE operation_id IN (SELECT id FROM operations WHERE run_id IN ("+runs+"))",args)
         }

@@ -2,68 +2,74 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 
-public func withContextBoundaryProjection(value: DurableRunContinuationV1, data: AgentValue): DurableRunContinuationV1 {
-    let fields = ArrayList<ValueField>()
-    for (field in runExecutionPhasePayload(value.phase).fields where field.name != "core_context_boundary") { fields.add(field) }
-    fields.add(ValueField("core_context_boundary", data))
-    let result = continuationWithPhaseFields(value, fields)
+public func withContextBoundaryState(
+    value: RunContinuation,
+    boundary: ContextBoundaryState
+): RunContinuation {
+    let nextPhase: RunExecutionPhase = match (value.phase) {
+        case RunExecutionPhase.ContextCompiling(data) =>
+            RunExecutionPhase.ContextCompiling(ContextCompilingPhaseData(
+                reason: data.reason,
+                previousToolSetId: data.previousToolSetId,
+                toolSetId: data.toolSetId,
+                boundary: Some(boundary)
+            ))
+        case RunExecutionPhase.ContextReady(manifestId, _) =>
+            RunExecutionPhase.ContextReady(manifestId, Some(boundary))
+        case _ => throw IllegalStateException("ContextBoundaryState is only valid in ContextCompiling or ContextReady")
+    }
+    let result = sealRunContinuation(RunContinuation(
+        value.runId, value.laneId, value.turnId, value.stepOrdinal, nextPhase,
+        value.compositionSnapshotId, value.modelLaneSnapshotId,
+        request: value.request,
+        contextManifestId: value.contextManifestId,
+        toolBatch: value.toolBatch,
+        toolLoopState: value.toolLoopState,
+        workDebt: value.workDebt,
+        recoveryPolicyVersion: value.recoveryPolicyVersion
+    ))
     let _ = RunContextBoundary(result)
     result
-}
-
-// Only prompt compilation phases inherit this marker. A newly prepared model
-// Attempt replaces it atomically; old RunningModel projections are unchanged.
-func preserveContextBoundaryProjection(tx: SqliteTransaction, value: DurableRunContinuationV1): DurableRunContinuationV1 {
-    match (value.phase) { case RunExecutionPhase.ContextCompiling(_) | RunExecutionPhase.ContextReady(_) => ()
-        case _ => return value }
-    if (contextBoundaryData(value).isSome()) { return value }
-    let rows = tx.query("SELECT payload FROM run_continuations WHERE run_id=?", [SqlParameter.Text(value.runId.value)])
-    if (rows.size != 1) { return value }
-    let previous = decodeDurableRunContinuation(rows[0].required(0))
-    match (contextBoundaryData(previous)) {
-        case None => value
-        case Some(data) =>
-            if (value.runId.value != previous.runId.value || value.turnId.value != previous.turnId.value ||
-                value.laneId.value != previous.laneId.value || value.compositionSnapshotId.value != previous.compositionSnapshotId.value ||
-                value.modelLaneSnapshotId.value != previous.modelLaneSnapshotId.value) {
-                throw IllegalStateException("context boundary enclosure changed during compilation") }
-            withContextBoundaryProjection(value, data)
-    }
 }
 
 // Re-read canonical SQL inside the caller's transaction. This data check is
 // never a Source or permission to replay unknown execution/cleanup obligations.
 public func requireContextBoundaryCurrent(tx: SqliteTransaction, expected: RunContextBoundary): RunContextBoundary {
     let v = expected.continuation
-    let rows = tx.query("SELECT c.payload,c.digest,r.thread_id,r.epoch,r.lane_snapshot,r.skill_snapshot,b.snapshot_id " +
-        "FROM run_continuations c JOIN runs r ON r.id=c.run_id JOIN turns turn ON turn.id=r.turn_id " +
+    let rows = tx.query("SELECT f.payload,c.digest,r.thread_id,r.epoch,r.lane_snapshot,r.skill_snapshot,b.snapshot_id,f.request_snapshot_digest,s.payload " +
+        "FROM run_continuations c JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+        "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+        "JOIN runs r ON r.id=c.run_id JOIN turns turn ON turn.id=r.turn_id " +
         "JOIN threads t ON t.id=r.thread_id JOIN run_composition_bindings b ON b.run_id=r.id " +
         "WHERE r.id=? AND r.turn_id=? AND r.state='running' AND r.finished_at_millis IS NULL " +
         "AND turn.state='active' AND turn.active_run_id=r.id AND t.active_turn_id=turn.id " +
-        "AND EXISTS (SELECT 1 FROM run_continuation_facts f WHERE f.run_id=c.run_id AND f.thread_id=r.thread_id " +
-        "AND f.revision=c.revision AND f.commit_sequence=c.updated_commit_sequence AND f.payload=c.payload AND f.digest=c.digest)",
+        "AND f.thread_id=r.thread_id AND f.commit_sequence=c.updated_commit_sequence AND f.digest=c.digest",
         [SqlParameter.Text(v.runId.value), SqlParameter.Text(v.turnId.value)])
-    if (rows.size != 1 || rows[0].required(1) != v.digest || rows[0].required(0) != encodeDurableRunContinuation(v)) {
+    let (expectedFactPayload, expectedReqPayload, expectedReqDigest) = encodeRunContinuationFact(v)
+    if (rows.size != 1 || rows[0].required(1) != v.digest || rows[0].required(0) != expectedFactPayload ||
+        rows[0][7] != expectedReqDigest || rows[0][8] != expectedReqPayload) {
         throw IllegalStateException("context boundary current revision changed") }
-    let actual = RunContextBoundary(decodeDurableRunContinuation(rows[0].required(0)))
-    let data = actual.data()
-    if (rows[0].required(2) != contextBoundaryText(data, "thread_id") ||
-        rows[0].required(3) != contextBoundaryInteger(data, "epoch").toString() ||
+    let actual = RunContextBoundary(decodeRunContinuationFact(
+        rows[0].required(0),
+        requestPayload: rows[0][8],
+        expectedRequestDigest: rows[0][7]
+    ))
+    let state = actual.state
+    if (rows[0].required(2) != state.threadId.value ||
+        rows[0].required(3) != state.epoch.toString() ||
         rows[0].required(6) != v.compositionSnapshotId.value ||
-        contextReadProjectionDigest(contextSnapshotFromValue(decodeStoredValue(rows[0].required(5)))) != contextBoundaryText(data, "context_digest") ||
-        modelPolicySha256Text(canonicalAgentValue(decodeStoredValue(rows[0].required(4)))) != contextBoundaryText(data, "lane_digest")) {
+        contextReadProjectionDigest(contextSnapshotFromValue(decodeStoredValue(rows[0].required(5)))) != state.contextDigest ||
+        modelPolicySha256Text(canonicalAgentValue(decodeStoredValue(rows[0].required(4)))) != state.laneDigest) {
         throw IllegalStateException("context boundary owner, lane, composition or context changed") }
-    requireUserOrConsumedContinuation(tx, ThreadId(rows[0].required(2)), v.turnId, v.runId, contextBoundaryInteger(data, "epoch"))
+    requireUserOrConsumedContinuation(tx, ThreadId(rows[0].required(2)), v.turnId, v.runId, state.epoch)
     let debt = v.workDebt
-    if (!debt.activeAttempts.isEmpty() || !debt.uncommittedDecisions.isEmpty() || !debt.unsettledOperations.isEmpty() ||
-        !debt.pendingApprovals.isEmpty() || !debt.waitingExternal.isEmpty() || !debt.activeChildRuns.isEmpty() ||
-        !debt.ownedTasks.isEmpty() || !debt.deferredContexts.isEmpty() || v.pendingOperationId.isSome() ||
-        v.pendingApprovalId.isSome() || v.waitingExternal.isSome() || v.attemptId.isSome()) {
+    if (!debt.isEmpty() || v.pendingOperationId().isSome() ||
+        v.pendingApprovalId().isSome() || v.externalWait().isSome() || v.activeAttemptId().isSome()) {
         throw IllegalStateException("context.boundary_durable_resource_owner_unavailable") }
     if (!tx.query("SELECT o.id FROM operations o LEFT JOIN operation_receipts receipt ON receipt.operation_id=o.id WHERE o.run_id=? AND (o.state!='committed' OR receipt.id IS NULL)",
         [SqlParameter.Text(v.runId.value)]).isEmpty() ||
@@ -75,7 +81,7 @@ public func requireContextBoundaryCurrent(tx: SqliteTransaction, expected: RunCo
         throw IllegalStateException("context boundary cannot restart unknown effects") }
     let pending = HashSet<String>()
     for (row in tx.query("SELECT payload FROM items WHERE thread_id=? AND turn_id=? " +
-        "AND kind IN ('tool_call','tool_result') ORDER BY ordinal", [SqlParameter.Text(contextBoundaryText(data, "thread_id")), SqlParameter.Text(v.turnId.value)])) {
+        "AND kind IN ('tool_call','tool_result') ORDER BY ordinal", [SqlParameter.Text(state.threadId.value), SqlParameter.Text(v.turnId.value)])) {
         match (decodeStoredThreadContent(row.required(0))) {
             case ThreadItemContent.ToolCall(id, _, _) =>
                 if (pending.contains(id.value)) { throw IllegalStateException("duplicate canonical call at context recovery") }
@@ -84,31 +90,32 @@ public func requireContextBoundaryCurrent(tx: SqliteTransaction, expected: RunCo
             case _ => throw IllegalStateException("invalid canonical tool round at context recovery") }
     }
     if (!pending.isEmpty()) { throw IllegalStateException("context recovery requires terminal canonical ToolResults") }
-    requireContextBoundaryBudget(tx, v.runId, contextBoundaryField(data, "usage"))
+    requireContextBoundaryBudget(tx, v.runId, state.usage)
     actual
 }
 
-// Typed storage has eight usage fields; public event detail also carries its
-// exact discriminator. Neither projection introduces execution authority.
 func contextBoundaryBudgetEventUsage(detail: AgentValue): ExecutionUsage {
     if (detail.field("code").isNone()) { return contextBoundaryUsage(detail) }
-    contextBoundaryShape(detail, ["code", "turns", "model_requests", "drain_model_requests", "tool_calls",
-        "active_tools", "input_tokens", "output_tokens", "cost_micros"])
+    contextBoundaryShape(detail, [
+        "code", "work_turns", "model_requests", "internal_model_calls",
+        "tool_calls", "active_tools", "input_tokens", "output_tokens",
+        "reasoning_tokens", "cache_read_tokens", "cache_write_tokens",
+        "cost_micros", "has_unknown_cost", "known_cost_micros"
+    ])
     if (contextBoundaryText(detail, "code") != "budget.updated") {
         throw IllegalStateException("context boundary accounting discriminator is invalid") }
-    let fields = ArrayList<ValueField>(8)
+    let fields = ArrayList<ValueField>(13)
     for (field in detail.fields where field.name != "code") { fields.add(field) }
     contextBoundaryUsage(objectValue(fields.toArray()))
 }
 
-public func requireContextBoundaryBudget(tx: SqliteTransaction, run: RunId, usage: AgentValue): Unit {
-    let _ = contextBoundaryUsage(usage)
+public func requireContextBoundaryBudget(tx: SqliteTransaction, run: RunId, usage: ExecutionUsage): Unit {
+    if (usage.activeTools != 0) {
+        throw IllegalStateException("context boundary accounting requires zero active tools")
+    }
     let rows = tx.query("SELECT payload,sequence FROM app_run_events WHERE run_id=? AND json_valid(payload)=1 " +
         "AND json_extract(payload,'$.payload_type')='budget_updated' ORDER BY sequence DESC LIMIT 1", [SqlParameter.Text(run.value)])
     if (rows.size != 1 || rows[0].required(0).size > 8192) { throw IllegalStateException("context boundary accounting event missing") }
-    // app_run_events uses original encodeEvent JSON, not StoredValue frames.
-    // Decode through its actual JSON codec and validate the original event
-    // envelope as well as the complete original ExecutionUsage.
     let event = match (decodeAgentValue(rows[0].required(0), maxBytes: 8192)) {
         case Result.Ok(value) => value
         case Result.Err(error) => throw IllegalStateException(error.describe()) }
@@ -123,73 +130,85 @@ public func requireContextBoundaryBudget(tx: SqliteTransaction, run: RunId, usag
         contextBoundaryInteger(event, "timestamp_ms") < 0 || contextBoundaryText(event, "trace_id") == "" ||
         contextBoundaryText(event, "kind") != "budget" ||
         contextBoundaryText(event, "run_id") != run.value || contextBoundaryText(event, "payload_type") != "budget_updated" ||
-        canonicalAgentValue(contextBoundaryUsageValue(contextBoundaryBudgetEventUsage(contextBoundaryField(event, "detail")))) != canonicalAgentValue(usage) ||
-        contextBoundaryUsage(usage).activeTools != 0) { throw IllegalStateException("context boundary accounting mismatch") }
+        canonicalAgentValue(contextBoundaryUsageValue(contextBoundaryBudgetEventUsage(contextBoundaryField(event, "detail")))) !=
+            canonicalAgentValue(contextBoundaryUsageValue(usage))) {
+        throw IllegalStateException("context boundary accounting mismatch") }
 }
 
-// This is called only from the existing legal cut transaction, after all its
+// Called only from the existing legal safe-cut transaction, after all its
 // Root/Receipt, immutable old-Prepared, current context and lane checks passed.
-func bindCoreContextBoundaryAtCut(tx: SqliteTransaction, continuation: DurableRunContinuationV1,
-    input: AgentValue, thread: ThreadId, epoch: Int64, context: InvocationContextProjection, lane: ModelLane): DurableRunContinuationV1 {
-    let request = contextBoundaryField(input, "request")
-    if (contextBoundaryText(request, "run_id") != continuation.runId.value || contextBoundaryText(request, "thread_id") != thread.value ||
-        contextBoundaryText(request, "lane_id") != continuation.laneId.value) { throw IllegalStateException("context boundary request ownership mismatch") }
-    let requestFields = ArrayList<ValueField>()
-    for (field in request.fields) { requestFields.add(if (field.name == "context_snapshot") {
-        ValueField(field.name, contextSnapshotValue(context)) } else { field }) }
-    let fields = ArrayList<ValueField>()
-    for (field in input.fields where !["thread_id", "epoch", "context_digest", "lane_digest", "request"].contains(field.name)) { fields.add(field) }
-    fields.add(ValueField("request", objectValue(requestFields.toArray())))
-    fields.add(ValueField("thread_id", textValue(thread.value)))
-    fields.add(ValueField("epoch", integerValue(epoch)))
-    fields.add(ValueField("context_digest", textValue(contextReadProjectionDigest(context))))
-    fields.add(ValueField("lane_digest", textValue(modelPolicySha256Text(canonicalAgentValue(modelLaneSnapshotValue(lane))))))
-    requireContextBoundaryBudget(tx, continuation.runId, contextBoundaryField(input, "usage"))
-    withContextBoundaryProjection(continuation, objectValue(fields.toArray()))
+func bindCoreContextBoundaryAtCut(tx: SqliteTransaction, continuation: RunContinuation,
+    input: ContextBoundaryState, thread: ThreadId, epoch: Int64, context: InvocationContextProjection, lane: ModelLane): RunContinuation {
+    if (input.threadId.value != thread.value) {
+        throw IllegalStateException("context boundary thread ownership mismatch")
+    }
+    let bound = ContextBoundaryState(
+        input.point,
+        thread,
+        epoch,
+        contextReadProjectionDigest(context),
+        modelPolicySha256Text(canonicalAgentValue(modelLaneSnapshotValue(lane))),
+        input.wallStartMillis,
+        input.usage,
+        recentStats: input.recentStats,
+        requestSerial: input.requestSerial,
+        turnSerial: input.turnSerial,
+        batchSerial: input.batchSerial,
+        contextReadSerial: input.contextReadSerial,
+        activeTurnId: input.activeTurnId
+    )
+    requireContextBoundaryBudget(tx, continuation.runId, bound.usage)
+    withContextBoundaryState(continuation, bound)
 }
 
 public func advanceContextBoundaryTurn(tx: SqliteTransaction, expected: RunContextBoundary,
-    replacement: AgentValue, observedAt: Int64): RunContextBoundary {
+    replacement: ContextBoundaryState, observedAt: Int64): RunContextBoundary {
     let actual = requireContextBoundaryCurrent(tx, expected)
-    let before = actual.data()
-    if (contextBoundaryText(before, "point") != "after_safe_cut" || contextBoundaryText(replacement, "point") != "turn_reserved") {
-        throw IllegalStateException("context boundary turn reservation is not a single transition") }
-    for (name in ["schema", "request", "tool_loop_state", "thread_id", "epoch", "context_digest", "lane_digest", "wall_start_millis"]) {
-        if (canonicalAgentValue(contextBoundaryField(before, name)) != canonicalAgentValue(contextBoundaryField(replacement, name))) {
-            throw IllegalStateException("turn reservation changed frozen boundary data") }
+    let before = actual.state
+    if (before.point != ContextBoundaryPoint.AfterSafeCut ||
+        replacement.point != ContextBoundaryPoint.TurnReserved) {
+        throw IllegalStateException("context boundary turn reservation is not a single transition")
     }
-    let oldUsage = contextBoundaryUsage(contextBoundaryField(before, "usage"))
-    let newUsage = contextBoundaryUsage(contextBoundaryField(replacement, "usage"))
-    if (oldUsage.turns == Int64.Max || newUsage.turns != oldUsage.turns + 1) { throw IllegalStateException("turn charge is not exactly one") }
-    for (name in ["model_requests", "drain_model_requests", "tool_calls", "active_tools", "input_tokens", "output_tokens", "cost_micros"]) {
-        if (contextBoundaryInteger(contextBoundaryField(before, "usage"), name) != contextBoundaryInteger(contextBoundaryField(replacement, "usage"), name)) {
-            throw IllegalStateException("turn reservation changed another budget charge") }
+    if (before.threadId.value != replacement.threadId.value ||
+        before.epoch != replacement.epoch ||
+        before.contextDigest != replacement.contextDigest ||
+        before.laneDigest != replacement.laneDigest ||
+        before.wallStartMillis != replacement.wallStartMillis ||
+        before.requestSerial != replacement.requestSerial ||
+        before.batchSerial != replacement.batchSerial ||
+        before.contextReadSerial != replacement.contextReadSerial) {
+        throw IllegalStateException("turn reservation changed frozen boundary data")
     }
-    let oldCounter = contextBoundaryField(before, "counter")
-    let newCounter = contextBoundaryField(replacement, "counter")
-    if (contextBoundaryInteger(oldCounter, "turns") == Int64.Max ||
-        contextBoundaryInteger(newCounter, "turns") != contextBoundaryInteger(oldCounter, "turns") + 1) {
-        throw IllegalStateException("context boundary counter did not advance exactly once") }
-    for (field in oldCounter.fields where field.name != "turns") {
-        if (canonicalAgentValue(field.value) != canonicalAgentValue(contextBoundaryField(newCounter, field.name))) {
-            throw IllegalStateException("turn charge changed an unrelated counter") }
+    if (before.usage.workTurns == Int64.Max ||
+        replacement.usage.workTurns != before.usage.workTurns + 1) {
+        throw IllegalStateException("turn charge is not exactly one")
     }
-    let oldControl = contextBoundaryField(before, "control")
-    let newControl = contextBoundaryField(replacement, "control")
-    if (contextBoundaryInteger(oldControl, "turn_serial") == Int64.Max ||
-        contextBoundaryInteger(newControl, "turn_serial") != contextBoundaryInteger(oldControl, "turn_serial") + 1 ||
-        contextBoundaryText(newControl, "active_turn_id") != actual.continuation.runId.value + "-turn-" +
-            contextBoundaryInteger(newControl, "turn_serial").toString()) {
-        throw IllegalStateException("context boundary turn identity was reused") }
-    for (field in oldControl.fields where field.name != "turn_serial" && field.name != "active_turn_id") {
-        if (canonicalAgentValue(field.value) != canonicalAgentValue(contextBoundaryField(newControl, field.name))) {
-            throw IllegalStateException("turn charge changed an unrelated control serial") }
+    if (before.usage.modelRequests != replacement.usage.modelRequests ||
+        before.usage.internalModelCalls != replacement.usage.internalModelCalls ||
+        before.usage.toolCalls != replacement.usage.toolCalls ||
+        before.usage.activeTools != replacement.usage.activeTools ||
+        before.usage.inputTokens != replacement.usage.inputTokens ||
+        before.usage.outputTokens != replacement.usage.outputTokens ||
+        before.usage.reasoningTokens != replacement.usage.reasoningTokens ||
+        before.usage.cacheReadTokens != replacement.usage.cacheReadTokens ||
+        before.usage.cacheWriteTokens != replacement.usage.cacheWriteTokens ||
+        before.usage.costMicros != replacement.usage.costMicros ||
+        before.usage.hasUnknownCost != replacement.usage.hasUnknownCost) {
+        throw IllegalStateException("turn reservation changed another budget charge")
     }
-    let next = withContextBoundaryProjection(actual.continuation, replacement)
-    let revisions = tx.query("SELECT revision FROM run_continuations WHERE run_id=? AND digest=?",
-        [SqlParameter.Text(next.runId.value), SqlParameter.Text(actual.continuation.digest)])
-    if (revisions.size != 1) { throw IllegalStateException("context boundary turn CAS failed") }
-    putClaimContinuation(tx, ThreadId(contextBoundaryText(before, "thread_id")), next,
-        Int64.parse(revisions[0].required(0)), observedAt)
+    if (before.turnSerial == Int64.Max ||
+        replacement.turnSerial != before.turnSerial + 1 ||
+        replacement.activeTurnId != Some(actual.continuation.runId.value + "-turn-" + replacement.turnSerial.toString())) {
+        throw IllegalStateException("context boundary turn identity was reused")
+    }
+    let next = withContextBoundaryState(actual.continuation, replacement)
+    let live = match (loadCurrentContinuationRow(tx, next.runId)) {
+        case Some(row) => row
+        case None => throw IllegalStateException("context boundary turn CAS failed")
+    }
+    if (live[2] != actual.continuation.digest) {
+        throw IllegalStateException("context boundary turn CAS digest mismatch")
+    }
+    let _ = persistContinuation(tx, before.threadId, Some(live[0]), next, observedAt)
     RunContextBoundary(next)
 }

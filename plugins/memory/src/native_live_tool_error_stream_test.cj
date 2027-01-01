@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func error289Upload(data:NativeMemoryLiveToolData,error:AgentError):AgentValue{
     let raw=stringifyUnifiedJson(memoryLiveErrorValue(error))

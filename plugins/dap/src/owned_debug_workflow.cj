@@ -3,8 +3,8 @@ package dap_plugin
 import process4cj.*
 import std.collection.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // No operation in this file calls a Host service or touches a process. Each
 // concrete write/spawn/close is returned as descriptive data, frozen until the

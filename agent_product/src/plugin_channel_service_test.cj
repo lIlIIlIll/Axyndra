@@ -8,8 +8,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func channelTestInput(hex: String, mode!: String = "echo"): AgentValue {
     objectValue([ValueField("bytes_hex", textValue(hex)), ValueField("mode", textValue(mode))])
@@ -45,7 +45,7 @@ func channelTestOutput(fixture: LifecycleManagerFixture, thread: String, call: S
     throw IllegalStateException("missing actual canonical channel ToolResult")
 }
 func channelTestCall(fixture: LifecycleManagerFixture, thread: String, call: String, input: AgentValue,
-    budget!: ExecutionBudget = ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1)): Result<ToolInvocationResult> {
+    budget!: ResourceLedger = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1))): Result<ToolInvocationResult> {
     fixture.product.vnext.executeCanonicalTool(SessionId(thread), fixture.ceiling(), ToolCall(call, fixture.name, input), budget: budget)
 }
 func channelTestAwaitReleased(fixture: LifecycleManagerFixture): Unit {
@@ -247,7 +247,7 @@ class ProductPluginChannelServiceTests {
             let longHex = String.fromUtf8(Array<Byte>(12000, repeat: 0x61))
             let started = agentUtcMillis()
             let pending = spawn { channelTestCall(fixture, "channel-deadline", "deadline-call", channelTestInput(longHex),
-                budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1, deadlineMillis: started + 3000)) }
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1, deadlineMillis: Some(started + 3000)))) }
             try {
                 channelTestAwaitHandoff(fixture, "channel-deadline")
                 @Expect(managedRejected(pending.get()))

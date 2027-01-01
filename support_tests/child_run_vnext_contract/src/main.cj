@@ -1,8 +1,8 @@
 package child_run_vnext_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_runtime.*
@@ -110,64 +110,64 @@ func capabilityCeilingContract(): Unit {
 }
 
 func budgetReservationContract(): Unit {
-    let tokenParent = ChildBudgetPool(ExecutionBudget(maxTotalInputTokens: 100, maxTotalOutputTokens: 100), 2)
-    expect(tokenParent.reserve("unbounded-input", ExecutionBudget(maxTotalOutputTokens: 10)).isError(),
+    let tokenParent = ChildBudgetPool(ResourceLedger(budget: ResourceBudget(maxInputTokens: Some(100), maxOutputTokens: Some(100))), 2)
+    expect(tokenParent.reserve("unbounded-input", ResourceBudget(maxOutputTokens: Some(10))).isError(),
         "bounded input parent rejects unbounded child input")
-    expect(tokenParent.reserve("unbounded-output", ExecutionBudget(maxTotalInputTokens: 10)).isError(),
+    expect(tokenParent.reserve("unbounded-output", ResourceBudget(maxInputTokens: Some(10))).isError(),
         "bounded output parent rejects unbounded child output")
 
-    let pool = ChildBudgetPool(ExecutionBudget(
-        maxTurns: 10, maxToolCalls: 20, maxConcurrentTools: 4,
-        maxInputTokens: 1000, maxOutputTokens: 500,
-        maxTotalInputTokens: 1000, maxTotalOutputTokens: 500, maxCostMicros: 100
-    ), 2)
-    let child = ExecutionBudget(
-        maxTurns: 4, maxToolCalls: 8, maxConcurrentTools: 2,
-        maxInputTokens: 400, maxOutputTokens: 200,
-        maxTotalInputTokens: 400, maxTotalOutputTokens: 200, maxCostMicros: 40
+    let pool = ChildBudgetPool(ResourceLedger(budget: ResourceBudget(
+        maxWorkTurns: Some(10), maxToolCalls: Some(20), maxConcurrentTools: 4,
+        maxRequestInputTokens: 1000, maxRequestOutputTokens: 500,
+        maxInputTokens: Some(1000), maxOutputTokens: Some(500), maxCostMicros: Some(100)
+    )), 2)
+    let child = ResourceBudget(
+        maxWorkTurns: Some(4), maxToolCalls: Some(8), maxConcurrentTools: 2,
+        maxRequestInputTokens: 400, maxRequestOutputTokens: 200,
+        maxInputTokens: Some(400), maxOutputTokens: Some(200), maxCostMicros: Some(40)
     )
     let first = pool.reserve("first", child).value().getOrThrow()
     let second = pool.reserve("second", child).value().getOrThrow()
     expect(pool.reserve("third", child).isError(), "child concurrency is reserved up front")
-    let boundedParent = ChildBudgetPool(ExecutionBudget(maxCostMicros: 10), 1)
-    expect(boundedParent.reserve("unbounded", ExecutionBudget()).isError(),
+    let boundedParent = ChildBudgetPool(ResourceLedger(budget: ResourceBudget(maxCostMicros: Some(10))), 1)
+    expect(boundedParent.reserve("unbounded", ResourceBudget()).isError(),
         "bounded parent rejects an unbounded child cost reservation")
     let inputBoundedParent = ChildBudgetPool(
-        ExecutionBudget(maxTotalInputTokens: 10), 1
+        ResourceLedger(budget: ResourceBudget(maxInputTokens: Some(10))), 1
     )
-    expect(inputBoundedParent.reserve("unbounded-input", ExecutionBudget()).isError(),
+    expect(inputBoundedParent.reserve("unbounded-input", ResourceBudget()).isError(),
         "bounded parent rejects an unbounded child cumulative input reservation")
     let outputBoundedParent = ChildBudgetPool(
-        ExecutionBudget(maxTotalOutputTokens: 10), 1
+        ResourceLedger(budget: ResourceBudget(maxOutputTokens: Some(10))), 1
     )
-    expect(outputBoundedParent.reserve("unbounded-output", ExecutionBudget()).isError(),
+    expect(outputBoundedParent.reserve("unbounded-output", ResourceBudget()).isError(),
         "bounded parent rejects an unbounded child cumulative output reservation")
     let settled = first.settle(ExecutionUsage(
-        turns: 2, toolCalls: 3, inputTokens: 100, outputTokens: 50, costMicros: 10
+        workTurns: 2, toolCalls: 3, inputTokens: 100, outputTokens: 50, costMicros: Some(10)
     )).value().getOrThrow()
     expect(settled.totalChildrenStarted == 2 && settled.activeReservations == 1 &&
-        settled.consumed.turns == 2 &&
-        settled.reserved.turns == 0 && settled.reserved.inputTokens == 400,
+        settled.consumed.workTurns == 2 &&
+        settled.reserved.workTurns == 0 && settled.reserved.inputTokens == 400,
         "actual usage is consumed and unused aggregate budget is released")
     expect(first.settle(ExecutionUsage()).isError(), "budget lease settles exactly once")
     second.settle(ExecutionUsage()).value().getOrThrow()
     expect(pool.reserve("after-settle", child).isError(),
         "maxChildren is a lifetime Run limit, not only active child concurrency")
-    let sharedBudget = ExecutionBudget(maxTotalInputTokens: 100)
+    let sharedBudget = ResourceLedger(budget: ResourceBudget(maxInputTokens: Some(100)))
     let _ = sharedBudget.reserve(BudgetCharge(inputTokens: 80)).value().getOrThrow()
     let sharedPool = ChildBudgetPool(sharedBudget, 2)
     let parentLimited = sharedPool.reserve(
-        "uses-remaining-parent", ExecutionBudget(maxTotalInputTokens: 30)
+        "uses-remaining-parent", ResourceBudget(maxInputTokens: Some(30))
     )
     expect(parentLimited.isError() &&
         parentLimited.error().getOrThrow().code == "child.parent_budget_exceeded",
         "child reservation includes cumulative usage already charged to its parent")
 
-    let settleBudget = ExecutionBudget(maxTotalInputTokens: 100)
+    let settleBudget = ResourceLedger(budget: ResourceBudget(maxInputTokens: Some(100)))
     let _ = settleBudget.reserve(BudgetCharge(inputTokens: 20)).value().getOrThrow()
     let settlePool = ChildBudgetPool(settleBudget, 1)
     let childLease = settlePool.reserve(
-        "settles-to-parent", ExecutionBudget(maxTotalInputTokens: 60)
+        "settles-to-parent", ResourceBudget(maxInputTokens: Some(60))
     ).value().getOrThrow()
     let _ = childLease.settle(ExecutionUsage(inputTokens: 25)).value().getOrThrow()
     let parentAfterChild = settleBudget.snapshot()
@@ -177,34 +177,34 @@ func budgetReservationContract(): Unit {
         "settled child usage is charged once to the shared parent budget")
 
 
-    let concurrencyPool = ChildBudgetPool(ExecutionBudget(
-        maxTurns: 20, maxToolCalls: 30, maxConcurrentTools: 4,
-        maxInputTokens: 2000, maxOutputTokens: 1000
-    ), 3, maxConcurrentChildren: 2)
-    let twoTools = ExecutionBudget(
-        maxTurns: 2, maxToolCalls: 4, maxConcurrentTools: 2,
-        maxInputTokens: 100, maxOutputTokens: 100
+    let concurrencyPool = ChildBudgetPool(ResourceLedger(budget: ResourceBudget(
+        maxWorkTurns: Some(20), maxToolCalls: Some(30), maxConcurrentTools: 4,
+        maxInputTokens: Some(2000), maxOutputTokens: Some(1000)
+    )), 3, maxConcurrentChildren: 2)
+    let twoTools = ResourceBudget(
+        maxWorkTurns: Some(2), maxToolCalls: Some(4), maxConcurrentTools: 2,
+        maxInputTokens: Some(100), maxOutputTokens: Some(100)
     )
     let _ = concurrencyPool.reserve("tools-a", twoTools).value().getOrThrow()
     let _ = concurrencyPool.reserve("tools-b", twoTools).value().getOrThrow()
-    expect(concurrencyPool.reserve("tools-c", ExecutionBudget(
-        maxTurns: 1, maxToolCalls: 1, maxConcurrentTools: 1,
-        maxInputTokens: 1, maxOutputTokens: 1
+    expect(concurrencyPool.reserve("tools-c", ResourceBudget(
+        maxWorkTurns: Some(1), maxToolCalls: Some(1), maxConcurrentTools: 1,
+        maxInputTokens: Some(1), maxOutputTokens: Some(1)
     )).isError(), "child reservations cannot exceed parent child concurrency")
 
-    let normalizedIds = ChildBudgetPool(ExecutionBudget(), 2, maxConcurrentChildren: 2)
-    let normalizedLease = normalizedIds.reserve("same", ExecutionBudget())
+    let normalizedIds = ChildBudgetPool(ResourceLedger(), 2, maxConcurrentChildren: 2)
+    let normalizedLease = normalizedIds.reserve("same", ResourceBudget())
         .value().getOrThrow()
-    let duplicate = normalizedIds.reserve(" same ", ExecutionBudget())
+    let duplicate = normalizedIds.reserve(" same ", ResourceBudget())
     expect(duplicate.isError() && duplicate.error().getOrThrow().code ==
         "child.duplicate_budget_id",
         "child reservation identity is normalized before duplicate detection")
     normalizedLease.settle(ExecutionUsage()).value().getOrThrow()
 
-    let overspendParent = ExecutionBudget(maxTotalInputTokens: 100)
+    let overspendParent = ResourceLedger(budget: ResourceBudget(maxInputTokens: Some(100)))
     let overspendPool = ChildBudgetPool(overspendParent, 1)
     let overspendLease = overspendPool.reserve(
-        "overspend", ExecutionBudget(maxTotalInputTokens: 100)
+        "overspend", ResourceBudget(maxInputTokens: Some(100))
     ).value().getOrThrow()
     let overspend = overspendLease.settle(ExecutionUsage(inputTokens: 101))
     let overspendSnapshot = overspendPool.snapshot()
@@ -218,26 +218,26 @@ func budgetReservationContract(): Unit {
     expect(repeatedOverspend.isError() && repeatedOverspend.error().getOrThrow().code ==
         "child.budget_lease_settled",
         "an overspent child lease is terminal and cannot be settled repeatedly")
-    let deadlineParent = ExecutionBudget(deadlineMillis: 1)
+    let deadlineParent = ResourceLedger(budget: ResourceBudget(deadlineMillis: Some(1)))
     let deadlinePool = ChildBudgetPool(deadlineParent, 1)
-    let expiredChild = deadlinePool.reserve("expired-parent", ExecutionBudget())
+    let expiredChild = deadlinePool.reserve("expired-parent", ResourceBudget())
     expect(expiredChild.isError() &&
         expiredChild.error().getOrThrow().code == "budget.deadline_exceeded" &&
         deadlinePool.snapshot().activeReservations == 0,
         "expired parent deadlines reject child work before reservation")
 
-    let unboundedParent = ExecutionBudget()
+    let unboundedParent = ResourceLedger()
     let unboundedPool = ChildBudgetPool(unboundedParent, 1)
     let unboundedLease = unboundedPool.reserve(
-        "unbounded-parent", ExecutionBudget()
+        "unbounded-parent", ResourceBudget()
     ).value().getOrThrow()
     let unboundedSettlement = unboundedLease.settle(ExecutionUsage(
-        inputTokens: 12, outputTokens: 4, costMicros: 5
+        inputTokens: 12, outputTokens: 4, costMicros: Some(5)
     ))
     let unboundedUsage = unboundedParent.snapshot()
     expect(unboundedSettlement.isOk() && unboundedUsage.inputTokens == 12 &&
-        unboundedUsage.outputTokens == 4 && unboundedUsage.costMicros == 5,
-        "zero child reservation remains unbounded while actual usage is charged")
+        unboundedUsage.outputTokens == 4 && unboundedUsage.costMicros == Some(5),
+        "None child reservation remains unbounded while actual usage is charged")
 }
 
 func isolatedResultContract(): Unit {
@@ -253,7 +253,7 @@ func isolatedResultContract(): Unit {
         let _ = ChildRunSpec(
             RunId("child"), "edit", emptyProjection(),
             ChildWorkspaceView("workspace", "/repo", ChildWorkspaceMode.SharedReadOnly),
-            ToolSetSnapshot("tools", []), [], ExecutionBudget(),
+            ToolSetSnapshot("tools", []), [], ResourceBudget(),
             CapabilitySet(values: [Capability(CapabilityKind.WorkspaceWrite, resource: "/repo/file")]),
             source.token
         )

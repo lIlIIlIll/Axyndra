@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A new-family data callback ONLY. All Source/current/prefix checks are
 // performed inside this actual same read transaction before and after the

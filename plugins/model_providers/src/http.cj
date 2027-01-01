@@ -4,8 +4,8 @@ import agent_domain.*
 import model_adapters.*
 import model_provider_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // ProviderSpec and wire codecs retain their existing behavior. This transport
 // owns no sockets, OS processes, environment lookup, credentials or retries.

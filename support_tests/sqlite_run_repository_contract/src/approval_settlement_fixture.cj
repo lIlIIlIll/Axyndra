@@ -64,11 +64,13 @@ class RepositoryApprovalSettlementFixture {
             plan, OperationAttemptStage.Executing,
             Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult("migration-call", objectValue([])))),
             "migration-tool-receipt", 25).value().getOrThrow()
-        expect(result.semanticCommit.isSome() && repositoryFixtureCommitted(result.semanticCommit.getOrThrow()),
-            "actual Receipt and canonical ToolResult commit atomically")
-        let current = SqliteSemanticStore(database).continuation(run).value().getOrThrow()
-        expect(runExecutionPhaseName(current.phase) == "checkpoint" && current.pendingOperationId.isNone() &&
-            current.pendingApprovalId.isNone() && current.workDebt.unsettledOperations.isEmpty() &&
+        expect(match (result) {
+            case OperationResolutionOutcome.Committed(_, _, _) => true
+            case _ => false
+        }, "actual Receipt and canonical ToolResult commit atomically")
+        let current = database.transaction { tx => loadRunContinuation(tx, run) }.getOrThrow()
+        expect(runExecutionPhaseName(current.phase) == "checkpoint" && current.pendingOperationId().isNone() &&
+            current.pendingApprovalId().isNone() && current.workDebt.unsettledOperations.isEmpty() &&
             current.workDebt.pendingApprovals.isEmpty() && current.laneId.value == "review" &&
             database.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE id='migration-tool-receipt' AND outcome='completed'") == 1 &&
             database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE run_id='migration-run' AND kind='approval_continuation_settled'") == 1,

@@ -6,8 +6,8 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func storedPaymentOriginalAccepts(raw:String):Bool{
     try{let _=decodeStoredValue(raw);true}catch(_:Exception){false}

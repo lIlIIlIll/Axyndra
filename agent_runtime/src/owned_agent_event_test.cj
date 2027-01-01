@@ -5,8 +5,8 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class OwnedEventCalls { var value: Int64 = 0 }
 private class OwnedEventStreamObservation {

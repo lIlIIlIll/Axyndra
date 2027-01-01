@@ -7,8 +7,8 @@ import agent_product.*
 import agent_store.*
 import persistence_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Historical test oracle only. It borrows the fixture's real SQLite handle
 // and actual catalog; no production module imports this package.

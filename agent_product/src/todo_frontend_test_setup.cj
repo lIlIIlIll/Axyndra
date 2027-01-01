@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_plugin_registry.*
 import std.env.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func todoTestInstallNative(product: ProductRuntime): ProductPluginRecord {
     let record=match(product.importLocalPlugin(getVariable("AXYNDRA_WORKFLOW_PLUGIN_PACKAGE").getOrThrow())){

@@ -150,7 +150,7 @@ public class ToolCatalogHostConsumer204 {
     }
     func observeActualExecution204(result: Result<ToolInvocationResult>): Unit {
         match (result) {
-            case Result.Ok(ToolInvocationResult.Completed(value)) => if (value.isError) { holdUnknown204() }
+            case Result.Ok(ToolInvocationResult.Completed(_)) => ()
             case _ => holdUnknown204()
         }
         lock.lock(); try { resultObserved = true } finally { lock.unlock() }

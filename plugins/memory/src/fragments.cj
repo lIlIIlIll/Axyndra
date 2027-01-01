@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import std.io.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure, stateless proposals. A carry never names a resource or authorizes a
 // read. The caller binds it to one exact immutable record and contiguous input.

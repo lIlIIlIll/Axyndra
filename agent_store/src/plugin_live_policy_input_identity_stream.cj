@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Identity of the ORIGINAL appendStoredValue grammar. No durable format,
 // Source, admission or metadata receipt is created here. UTF-8 strings and

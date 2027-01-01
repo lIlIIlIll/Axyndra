@@ -5,8 +5,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_ports.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class HookContextCapture240 {
     var beforeContext: ?ToolInvocationContext = None<ToolInvocationContext>

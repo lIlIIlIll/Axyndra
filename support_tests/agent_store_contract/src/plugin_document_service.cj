@@ -6,8 +6,8 @@ import agent_store.*
 import std.fs.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func documentServiceValue(read: Bool, epoch: Int64, scenario: String): AgentValue {
     let digest = modelPolicySha256Text("document-fixture")
@@ -119,7 +119,7 @@ func documentServiceScenario(committed: Bool, read: Bool, scenario: String): Uni
         httpContractRequire(admitted, label + " admitted exact child")
         if (scenario == "cancelling-prepared-rejected") {
             documentBeginCancellation(runtime, cancellation, run, active.epoch, database, label)
-            httpContractRequire(settleFixtureDerived(store, child, childPlan, run, parent, VNextOperationReceipt("receipt-document-child", child,
+            httpContractRequire(settleFixtureDerived(store, child, childPlan, run, parent, OperationReceipt("receipt-document-child", child,
                 OperationOutcome.Rejected, objectValue([]), objectValue([]), 13)), label + " close unexecuted obligation")
             expect(repository.read(thread, LaneId("main"), "axyndra:workflow", "todo").value().getOrThrow().encoded == original.encoded &&
                 store.markExecuting(child, run, childPlan, 14, false).isError(), label + " rejection writes no document and cannot reexecute")
@@ -162,7 +162,7 @@ func documentServiceScenario(committed: Bool, read: Bool, scenario: String): Uni
             database.execute("CREATE TRIGGER document_receipt_fail BEFORE INSERT ON operation_receipts WHEN NEW.operation_id='document-child' BEGIN SELECT RAISE(ABORT,'fixture Receipt insertion failure'); END") }
         let outcome = if (scenario == "cancelling-unknown") { OperationOutcome.Unknown } else { OperationOutcome.Completed }
         let result = if (scenario == "wrong-result" || scenario == "cancelling-unknown") { objectValue([]) } else { intent.result() }
-        let receipt = VNextOperationReceipt("receipt-document-child", child, outcome, result, objectValue([]), 15)
+        let receipt = OperationReceipt("receipt-document-child", child, outcome, result, objectValue([]), 15)
         let actualToken = httpContractRequire(runtime.childCancellationToken(expectedRunId: Some(run),
             expectedEpoch: Some(active.epoch)), label + " actual parent token")
         let cancellationBoundary = AtomicBool(false)
@@ -216,7 +216,7 @@ func documentServiceScenario(committed: Bool, read: Bool, scenario: String): Uni
                 expect(current.revision == original.revision && current.encoded == original.encoded &&
                     database.scalarInt("SELECT COUNT(*) FROM operation_receipts") == 0,
                     label + " cancelled transaction rolls back document and completed Receipt together")
-                httpContractRequire(settleFixtureDerived(store, child, childPlan, run, parent, VNextOperationReceipt("receipt-document-child", child,
+                httpContractRequire(settleFixtureDerived(store, child, childPlan, run, parent, OperationReceipt("receipt-document-child", child,
                     OperationOutcome.Unknown, objectValue([]), objectValue([]), 16)), label + " close the existing handed obligation as Unknown")
                 expect(store.loadDerivedOperationReceipt(child, run).value().getOrThrow().getOrThrow().outcome == OperationOutcome.Unknown,
                     label + " cancellation cannot turn the handed child into a known failure")
@@ -269,7 +269,7 @@ func documentServiceScenario(committed: Bool, read: Bool, scenario: String): Uni
                 httpContractRequire(settle(), label + " retry atomic settlement only; no new execution")
             }
             if (scenario == "changed-before-settle") {
-                httpContractRequire(settleFixtureDerived(store, child, childPlan, run, parent, VNextOperationReceipt("receipt-document-child", child,
+                httpContractRequire(settleFixtureDerived(store, child, childPlan, run, parent, OperationReceipt("receipt-document-child", child,
                     OperationOutcome.Unknown, objectValue([]), objectValue([]), 16)), label + " close old uncertainty after competing CAS")
                 expect(repository.read(thread, LaneId("main"), "axyndra:workflow", "todo").value().getOrThrow().encoded == "\"competitor\"",
                     label + " Unknown does not erase competing committed document")

@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Host composition injects accounting verification from Persistence. Store
 // owns the transaction; the callback MUST use only this supplied transaction,

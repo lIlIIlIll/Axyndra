@@ -1,8 +1,8 @@
 package program_plugin
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Business mapping only. The descriptor describes bytes retained by the Host;
 // it neither grants this process a Store/FS port nor changes a Tool Source.

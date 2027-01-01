@@ -9,8 +9,8 @@ import std.collection.*
 import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func coreCompletedCheckpoint173d(f: CompactionPolicyFixture): Unit {
     let session = f.product.applicationSession(sessionId: Some(f.session))

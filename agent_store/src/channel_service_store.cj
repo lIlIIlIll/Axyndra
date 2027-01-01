@@ -1,18 +1,18 @@
 package agent_store
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An already completed startup permits the host to retain a process, not to
 // write arbitrary future bytes. This proof only connects that exact retained
 // lease to the separate current parent intent and its normal authorization.
 func requireChannelStartupReceipt(transaction: SqliteTransaction, binding: AgentValue, parent: NormalizedOperationPlan): Unit {
     let operationId = httpIntentText(binding, "startup_operation_id")
-    let rows = transaction.query("SELECT o.run_id,o.tool_call_item_id,o.normalized_plan,o.state,s.state,e.normalized_plan," +
+    let rows = transaction.query("SELECT o.run_id,o.tool_call_item_id,o.normalized_plan,o.state,o.state,e.normalized_plan," +
         "r.thread_id,r.turn_id,r.epoch,r.state,call.payload,call.provenance,initial.kind,initial.provenance,initial.id," +
         "turn.state,COALESCE(turn.active_run_id,''),COALESCE(thread.active_turn_id,'') " +
-        "FROM operations o JOIN operation_state_registers s ON s.operation_id=o.id " +
+        "FROM operations o " +
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.tool_call_item_id=o.tool_call_item_id " +
         "JOIN runs r ON r.id=o.run_id JOIN turns turn ON turn.id=r.turn_id AND turn.thread_id=r.thread_id " +
         "JOIN threads thread ON thread.id=r.thread_id " +

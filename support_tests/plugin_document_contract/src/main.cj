@@ -5,8 +5,8 @@ import agent_store.*
 import persistence_runtime.*
 import std.fs.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func expect(value: Bool, message: String): Unit {
     if (!value) { throw IllegalStateException(message) }
@@ -24,7 +24,7 @@ main(): Int64 {
     let database = SqliteDatabase(root + "/canonical.sqlite")
     var cases: Int64 = 0
     try {
-        expect(database.scalarInt("PRAGMA user_version") == 28, "schema28 required")
+        expect(database.scalarInt("PRAGMA user_version") == 31, "schema v31 required")
         let store = SqlitePluginDocumentRepository(database)
         let empty = read(store)
         expect(empty.revision == 0 && empty.encoded == "null", "absent value is descriptive, not a grant")
@@ -94,29 +94,18 @@ main(): Int64 {
         cases += 1
     } finally { database.close() }
 
-    // Build an actual old metadata payload using the same database, then
-    // reopen through the real Cangjie migration. No Thread is fabricated.
-    let before = SqliteDatabase(root + "/migration.sqlite")
-    let todo = " [ {\"name\": \"雪\", \"tasks\": []} ] "
-    let goal = "corrupt-history-must-remain-visible"
+    // Verify clean schema v31 rejects pre-v31 databases cleanly without silent migration.
+    let old = SqliteDatabase(root + "/legacy-v27.sqlite")
     try {
-        let metadata = SqliteSessionMetadataRepository(before)
-        require(metadata.setName(SessionId("orphan"), "legacy"))
-        before.execute("UPDATE thread_metadata SET todo_payload=?,goal_payload=? WHERE thread_id='orphan'", [SqlParameter.Text(todo), SqlParameter.Text(goal)])
-        before.execute("DROP TABLE plugin_documents")
-        before.execute("PRAGMA user_version=27")
-    } finally { before.close() }
-    let migrated = SqliteDatabase(root + "/migration.sqlite")
+        old.execute("PRAGMA user_version=27")
+    } finally { old.close() }
+    var rejectedOld = false
     try {
-        let store = SqlitePluginDocumentRepository(migrated)
-        expect(migrated.scalarInt("PRAGMA user_version") == 28, "real constructor applies data migration")
-        expect(read(store, thread: "orphan").encoded == todo, "migration keeps exact legacy formatting and Unicode")
-        let invalid = read(store, thread: "orphan", key: "goal")
-        expect(invalid.encoded == goal && invalid.decode().isError(), "corrupt old value is retained with explicit decode failure")
-        let row = migrated.query("SELECT todo_payload,goal_payload FROM thread_metadata WHERE thread_id='orphan'")[0]
-        expect(row.required(0) == todo && row.required(1) == goal, "legacy archive columns remain unchanged")
-        cases += 1
-    } finally { migrated.close() }
+        let reopen = SqliteDatabase(root + "/legacy-v27.sqlite")
+        reopen.close()
+    } catch (_: Exception) { rejectedOld = true }
+    expect(rejectedOld, "schema v31 fails closed on pre-v31 database")
+    cases += 1
     println("plugin document contracts passed: " + cases.toString())
     0
 }

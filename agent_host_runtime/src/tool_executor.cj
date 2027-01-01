@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_ports.*
 import agent_store.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 import std.sync.*
@@ -317,7 +317,26 @@ public class HostTrustedControlToolExecutor {
             prepared.operationPlan, stage, execution, receiptId, observedAtMillis,
             expectedRunId: Some(context.runId), expectedEpoch: Some(context.epoch),
             knownParentSource: knownParentSource, knownParentGuard: knownGuard)) {
-            case Result.Ok(_) => Result.Ok(()); case Result.Err(error) => Result.Err(error) }
+            case Result.Ok(OperationResolutionOutcome.Committed(terminal, _, _)) =>
+                match (execution) {
+                    case Result.Ok(ToolInvocationResult.Completed(_)) =>
+                        if (terminal.receipt.outcome == OperationOutcome.Unknown) {
+                            Result.Err(AgentError(
+                                AgentErrorKind.RecoveryRequired, "operation.outcome_unknown",
+                                "operation external outcome is unknown; recovery is required",
+                                fields: [ErrorField("operation_id", prepared.operationId.value)]
+                            ))
+                        } else {
+                            Result.Ok(())
+                        }
+                    case _ => Result.Ok(())
+                }
+            case Result.Ok(OperationResolutionOutcome.WaitingApproval(_)) => Result.Err(AgentError(
+                AgentErrorKind.RecoveryRequired, "operation.tool_result_missing",
+                "operation did not commit a canonical ToolResult"
+            ))
+            case Result.Err(error) => Result.Err(error)
+        }
     }
 
     // Shared scheduler, handoff and atomic Receipt/ToolResult settlement for
@@ -489,9 +508,16 @@ public class HostTrustedControlToolExecutor {
             let stage = if (enteredExecution.load() || handedOff.load()) { OperationAttemptStage.Executing } else { OperationAttemptStage.Prepared }
             match (progress) {
                 case Result.Err(error) =>
-                    let _ = resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
-                        stage, Result.Err(error), receiptId, agentUtcMillis())
-                    Result.Err(error)
+                    match (resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
+                        stage, Result.Err(error), receiptId, agentUtcMillis())) {
+                        case Result.Ok(_) => Result.Err(error)
+                        case Result.Err(resolveErr) =>
+                            if (resolveErr.kind == AgentErrorKind.RecoveryRequired && error.kind != AgentErrorKind.RecoveryRequired) {
+                                Result.Err(resolveErr)
+                            } else {
+                                Result.Err(error)
+                            }
+                    }
                 case Result.Ok(OwnedToolPipelineProgress.Waiting(publication)) =>
                     Result.Ok(ToolInvocationResult.NeedsApproval(publication.continuation.approval))
                 case Result.Ok(OwnedToolPipelineProgress.Completed(outcome)) =>
@@ -523,10 +549,18 @@ public class HostTrustedControlToolExecutor {
                         case Result.Ok(ToolInvocationResult.Completed(_)) => prepared.source.operationRoot
                         case _ => None
                     }
-                    let _ = resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
+                    let resolveRes = resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
                         stage, canonicalOutcome, receiptId, agentUtcMillis(), knownParentSource: known)
                     releaseToolInvocationPayload(canonicalOutcome)
-                    Result.Err(debt)
+                    match (resolveRes) {
+                        case Result.Err(resolveErr) =>
+                            if (resolveErr.kind == AgentErrorKind.RecoveryRequired && debt.kind != AgentErrorKind.RecoveryRequired) {
+                                Result.Err(resolveErr)
+                            } else {
+                                Result.Err(debt)
+                            }
+                        case Result.Ok(_) => Result.Err(debt)
+                    }
                 case Result.Ok(OwnedToolPipelineProgress.Retained(output)) =>
                     match (output.prepareCanonicalBacking()) {
                         case Result.Err(error) => return Result.Err(error)
@@ -560,7 +594,7 @@ public class HostTrustedControlToolExecutor {
                         case Result.Err(error) => return Result.Err(error)
                         case Result.Ok(_) => ()
                     }
-                    let _ = output.withOutput({ actual =>
+                    let resolveRes = output.withOutput({ actual =>
                         let withReceipt = ToolResult(actual.callId, actual.output, isError: actual.isError,
                             receiptId: receiptId, payloadLease: actual.payloadLease)
                         resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
@@ -568,12 +602,27 @@ public class HostTrustedControlToolExecutor {
                             knownParentSource: prepared.source.operationRoot)
                     })
                     let _ = output.closeAfterConsumption()
-                    Result.Err(debt)
+                    match (resolveRes) {
+                        case Result.Err(resolveErr) =>
+                            if (resolveErr.kind == AgentErrorKind.RecoveryRequired && debt.kind != AgentErrorKind.RecoveryRequired) {
+                                Result.Err(resolveErr)
+                            } else {
+                                Result.Err(debt)
+                            }
+                        case Result.Ok(_) => Result.Err(debt)
+                    }
                 case Result.Ok(OwnedToolPipelineProgress.FailedRetained(failed, error)) =>
                     let _ = failed.closeAfterFailure()
-                    let _ = resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
-                        stage, Result.Err(error), receiptId, agentUtcMillis())
-                    Result.Err(error)
+                    match (resolvePreparedRuntimeRaw204(context, prepared, resultItem, CanonicalToolCallId(call.callId),
+                        stage, Result.Err(error), receiptId, agentUtcMillis())) {
+                        case Result.Ok(_) => Result.Err(error)
+                        case Result.Err(resolveErr) =>
+                            if (resolveErr.kind == AgentErrorKind.RecoveryRequired && error.kind != AgentErrorKind.RecoveryRequired) {
+                                Result.Err(resolveErr)
+                            } else {
+                                Result.Err(error)
+                            }
+                    }
             }
     }
 }

@@ -1,8 +1,8 @@
 package compaction_plugin
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Native owns the original report/goal/summary recipe. These are policy DATA;
 // an ordinal, a successful check, or an echoed value is never a Source or cut.

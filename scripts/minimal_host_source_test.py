@@ -19,12 +19,13 @@ class MinimalHostSourceTests(unittest.TestCase):
         self.package("agent_minimal", 'core = { path = "../core" }')
         self.package("core")
 
-    def package(self, name, dependencies=""):
+    def package(self, name, dependencies="", package_name=None):
         p = self.root / name
         p.mkdir(parents=True, exist_ok=True)
         (p / "src").mkdir(exist_ok=True)
         (p / "src/main.cj").write_text("package " + name.replace("/", "_") + "\n", encoding="utf-8")
-        (p / "cjpm.toml").write_text('[package]\nname = "' + name.rsplit("/", 1)[-1] + '"\n[dependencies]\n' + dependencies + '\n', encoding="utf-8")
+        declared_name = package_name or name.rsplit("/", 1)[-1]
+        (p / "cjpm.toml").write_text('[package]\nname = "' + declared_name + '"\n[dependencies]\n' + dependencies + '\n', encoding="utf-8")
         return p
 
     def test_exact_transitive_closure_excludes_optional_sources_and_binary_cache(self):
@@ -116,20 +117,28 @@ class MinimalHostSourceTests(unittest.TestCase):
                     package_closure(self.root)
 
     def neutral_model(self):
-        dependencies = []
-        for name in ["agent_domain", "agent_ports", "yjson", "yjson_support"]:
-            self.package(name)
-            dependencies.append(name + ' = { path = "../' + name + '" }')
+        self.package("agent_domain")
+        self.package("agent_ports")
+        self.package("vendor/oros/src/core", package_name="oros")
+        self.package("vendor/oros/src/json/json_algorithms", 'oros = { path = "../../core" }', package_name="oros_json_algorithms")
+        self.package("libs/json_support", 'oros_json_algorithms = { path = "../../vendor/oros/src/json/json_algorithms" }', package_name="json_support")
+        dependencies = [
+            'agent_domain = { path = "../agent_domain" }',
+            'agent_ports = { path = "../agent_ports" }',
+            'oros = { path = "../vendor/oros/src/core" }',
+            'json_support = { path = "../libs/json_support" }',
+        ]
         self.package("model_provider_runtime", "\n".join(dependencies))
         self.package("core", 'model_provider_runtime = { path = "../model_provider_runtime" }')
 
     def test_actual_neutral_model_boundary_is_source_only_and_generic(self):
         self.neutral_model()
         (self.root / "model_provider_runtime/src/main.cj").write_text(
-            "package model_provider_runtime\nimport agent_domain.*\nimport agent_ports.*\nimport std.sync.*\n", encoding="utf-8")
+            "package model_provider_runtime\nimport agent_domain.*\nimport agent_ports.*\nimport oros.json.*\nimport json_support.*\nimport std.sync.*\n", encoding="utf-8")
         report = materialize(self.root, self.base / "neutral")
         self.assertEqual(set(report["packages"]), {"agent_minimal", "core", "model_provider_runtime",
-            "agent_domain", "agent_ports", "yjson", "yjson_support"})
+            "agent_domain", "agent_ports", "vendor/oros/src/core", "vendor/oros/src/json/json_algorithms",
+            "libs/json_support"})
         self.assertEqual(report["status"], "SOURCE_INPUT_ONLY_NOT_BUILT")
 
     def test_fake_neutral_model_extra_vendor_dependency_is_rejected(self):
@@ -143,7 +152,7 @@ class MinimalHostSourceTests(unittest.TestCase):
 
     def test_fake_neutral_model_undeclared_wire_import_is_rejected(self):
         self.neutral_model()
-        for imported in ["llm4cj", "model_adapters", "provider_wire_hidden"]:
+        for imported in ["llm4cj", "model_adapters", "provider_wire_hidden", "yjson", "yjson_support"]:
             with self.subTest(imported=imported):
                 (self.root / "model_provider_runtime/src/main.cj").write_text(
                     "package model_provider_runtime\nimport " + imported + ".*\n", encoding="utf-8")

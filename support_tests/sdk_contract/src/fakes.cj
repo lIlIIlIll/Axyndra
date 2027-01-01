@@ -1,8 +1,8 @@
 package sdk_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_runtime.*
 import agent_domain.*
@@ -132,7 +132,7 @@ class FakeRunStore <: RunRepository {
         try {
             for (entry in entries where entry.snapshot.sessionId.value == sessionId.value) {
                 match (entry.continuation) {
-                    case Some(value) => if (value.kind == RunContinuationKind.RunningModel) {
+                    case Some(value) => if (value.modelCheckpoint().isSome()) {
                         return Result.Ok(Some(value))
                     }
                     case None => ()
@@ -239,7 +239,7 @@ class FakeRunStore <: RunRepository {
                 case None => return missing<Unit>("run", runId.value)
             }
             match (entry.continuation) {
-                case Some(value) => match (value.runningModel) {
+                case Some(value) => match (value.modelCheckpoint()) {
                     case Some(checkpoint) => if (checkpoint.activeAttemptId.value != activeAttemptId.value) {
                         return conflict<Unit>("model continuation Attempt binding drift")
                     }

@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Private historical evidence, never a Source, execution permit, lease or
 // acknowledgement. The only writer below runs around the original Core
@@ -114,9 +114,6 @@ func liveKnownImmutableQueries(parent:OperationId,run:RunId,item:ItemId,read:Con
             "(SELECT operation_id FROM derived_operation_admissions WHERE parent_operation_id=?)",
             ["r.id","r.operation_id","r.outcome","r.detail","r.verification","r.created_at_millis"],
             [false,false,false,true,true,false],[SqlParameter.Text(run.value),SqlParameter.Text(parent.value)]),
-        LiveKnownHistoryQuery("s.rowid"," FROM operation_state_registers s JOIN operations o ON o.id=s.operation_id WHERE o.run_id=? AND o.id IN "+
-            "(SELECT operation_id FROM derived_operation_admissions WHERE parent_operation_id=?)",
-            ["s.operation_id","s.state","s.revision"],[false,false,false],[SqlParameter.Text(run.value),SqlParameter.Text(parent.value)]),
         LiveKnownHistoryQuery("a.rowid"," FROM audit_events a WHERE a.run_id=? AND (a.operation_id=? OR a.operation_id IN "+
             "(SELECT operation_id FROM derived_operation_admissions WHERE parent_operation_id=?)) AND a.kind<>?",
             ["a.id","a.thread_id","a.run_id","a.operation_id","a.kind","a.payload","a.created_at_millis","a.commit_sequence"],
@@ -152,11 +149,11 @@ func liveKnownImmutableQueries(parent:OperationId,run:RunId,item:ItemId,read:Con
 func liveKnownCanonicalDigest(tx:SqliteTransaction,parent:OperationId,run:RunId,thread:ThreadId,
     owner:LogicalJsonOwnerReservation,retained:Int64,guard:()->Result<Unit>):String{
     liveKnownHistoryDigest(tx,[
-        LiveKnownHistoryQuery("o.rowid"," FROM operations o JOIN operation_state_registers s ON s.operation_id=o.id "+
+        LiveKnownHistoryQuery("o.rowid"," FROM operations o "+
             "JOIN operation_effect_records e ON e.operation_id=o.id JOIN operation_receipts r ON r.operation_id=o.id AND r.id=e.reserved_receipt_id "+
-            "WHERE o.id=? AND o.run_id=? AND o.state='committed' AND s.state='committed' AND r.outcome IN ('completed','failed')",
-            ["o.id","o.state","o.revision","s.state","s.revision","r.id","r.outcome","r.detail","r.verification","r.created_at_millis"],
-            [false,false,false,false,false,false,false,true,true,false],[SqlParameter.Text(parent.value),SqlParameter.Text(run.value)]),
+            "WHERE o.id=? AND o.run_id=? AND o.state='committed' AND r.outcome IN ('completed','failed')",
+            ["o.id","o.state","o.revision","r.id","r.outcome","r.detail","r.verification","r.created_at_millis"],
+            [false,false,false,false,false,true,true,false],[SqlParameter.Text(parent.value),SqlParameter.Text(run.value)]),
         LiveKnownHistoryQuery("i.rowid"," FROM items i JOIN operation_effect_records e ON e.reserved_result_item_id=i.id "+
             "WHERE e.operation_id=? AND e.run_id=? AND i.thread_id=? AND i.kind='tool_result'",
             ["i.id","i.thread_id","i.turn_id","i.ordinal","i.kind","i.payload","i.provenance"],
@@ -168,9 +165,9 @@ func liveKnownRequireCanonical(tx:SqliteTransaction,transition:ThreadTransition,
     allocate:(Int64)->LogicalJsonOwnerReservation,owner:LogicalJsonOwnerReservation,retained:Int64,guard:()->Result<Unit>):Unit{
     let item=transition.committedItems[0];let receipt=transition.operationReceipt.getOrThrow()
     livePolicyRequireOne(tx,"SELECT 1 FROM operations o JOIN operation_effect_records e ON e.operation_id=o.id "+
-        "JOIN operation_state_registers s ON s.operation_id=o.id JOIN operation_receipts r ON r.operation_id=o.id "+
+        "JOIN operation_receipts r ON r.operation_id=o.id "+
         "JOIN items i ON i.id=e.reserved_result_item_id JOIN threads t ON t.id=i.thread_id "+
-        "WHERE o.id=? AND o.run_id=? AND o.tool_call_item_id=? AND o.state='committed' AND s.state=o.state "+
+        "WHERE o.id=? AND o.run_id=? AND o.tool_call_item_id=? AND o.state='committed' "+
         "AND r.id=e.reserved_receipt_id AND r.id=? AND r.outcome=? AND i.id=? AND i.thread_id=? AND i.turn_id=? "+
         "AND i.ordinal=? AND i.kind='tool_result' AND t.revision=?",
         [SqlParameter.Text(scope.operation.value),SqlParameter.Text(scope.run.value),SqlParameter.Text(scope.source.itemId().value),

@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hubProcessRootTicketValue180(value: HubProcessRootHandoff180): AgentValue {
     objectValue([
@@ -32,11 +32,9 @@ func requireHubProcessRootTicketInTransaction180(transaction: SqliteTransaction,
     let rows = transaction.query(
         "SELECT COUNT(*) FROM operations child " +
         "JOIN runs actual ON actual.id=child.run_id " +
-        "JOIN operation_state_registers state ON state.operation_id=child.id AND state.state=child.state " +
         "JOIN derived_operation_admissions derived ON derived.operation_id=child.id " +
         "JOIN operations parent ON parent.id=derived.parent_operation_id AND parent.run_id=child.run_id " +
         "AND parent.tool_call_item_id=child.tool_call_item_id " +
-        "JOIN operation_state_registers parentstate ON parentstate.operation_id=parent.id AND parentstate.state=parent.state " +
         "JOIN operation_effect_records effect ON effect.operation_id=child.id AND effect.run_id=child.run_id " +
         "AND effect.tool_call_item_id=child.tool_call_item_id AND effect.normalized_plan=child.normalized_plan " +
         "JOIN audit_events lease ON lease.operation_id=child.id AND lease.run_id=child.run_id " +

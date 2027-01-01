@@ -3,8 +3,8 @@ package agent_store_contract
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func managedJobFixtureDeclaration(): ManagedJobDeclaration {
     ManagedJobDeclaration("managed-test-job", ThreadId("managed-task-thread"), RunId("managed-task-run"), agentUtcMillis() + 60000, 4)
@@ -25,7 +25,7 @@ func managedJobCommitLaunch(fixture: ChannelIntentStoreFixture, reservation: Man
         CanonicalToolCallId(fixture.call.callId), fixture.rootPlan, OperationAttemptStage.Executing,
         attempt, "managed-launch-receipt", agentUtcMillis(), expectedRunId: Some(fixture.run), expectedEpoch: Some(fixture.epoch)),
         "managed launch commits its actual Receipt and ToolResult")
-    expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()), "managed launch canonical settlement succeeds")
+    expect(isStoreResolutionCommitted(resolved), "managed launch canonical settlement succeeds")
 }
 
 func managedJobFoundationContract(): Unit {

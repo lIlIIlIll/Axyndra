@@ -1,7 +1,8 @@
 # axyndra-agent-testkit
 
-Version 3.0.0 is the public deterministic testing companion for Native plugin
-data handlers. It depends only on `agent_sdk`, yjson and the JSON seam.
+Version 4.0.0 (`native-authoring-v4`) is the public deterministic testing
+companion for Native plugin data handlers. It depends only on `agent_sdk`, Oros
+JSON (`oros`, `import oros.json.*`), and the JSON seam (`json_support`).
 
 `NativePluginContractHarness` validates a contribution and invokes the actual
 pure handler. `PreparedNativePluginCase` is untrusted fixture data, not Kernel

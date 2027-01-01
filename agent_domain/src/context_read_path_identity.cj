@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This observation names an actual resource. It creates no Source, read
 // grant, effect authorization or file-content projection. The existing

@@ -4,7 +4,7 @@ import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson_support.*
+import json_support.*
 
 // Existing ContextRead admission, Store facts and Direct scheduler are reused.
 // A command never substitutes a model Decision or injects a fact envelope.
@@ -301,9 +301,10 @@ func settleUnpreparedDirectParent(operations: OperationRuntimePort, runtime: Age
         source.operationId, CanonicalToolCallId(call.callId), plan, OperationAttemptStage.Prepared,
         execution, result.receiptId, agentUtcMillis(), expectedRunId: Some(context.runId), expectedEpoch: Some(context.epoch))) {
         case Result.Err(error) => Result.Err(error)
-        case Result.Ok(_) =>
-            // A stale service binding is a known tool refusal. Expose the
-            // typed cause only after the canonical rejection has settled.
+        case Result.Ok(OperationResolutionOutcome.WaitingApproval(_)) =>
+            Result.Err(AgentError(AgentErrorKind.RecoveryRequired, "operation.tool_result_missing",
+                "direct parent rejection did not commit a canonical ToolResult"))
+        case Result.Ok(OperationResolutionOutcome.Committed(_, _, _)) =>
             if (cause.code == "plugin.lifecycle_invocation_stale") {
                 return Result.Ok(ToolInvocationResult.Completed(
                     recoverableToolResult(call.callId, cause, receiptId: result.receiptId)))
@@ -311,13 +312,8 @@ func settleUnpreparedDirectParent(operations: OperationRuntimePort, runtime: Age
             if (cause.code == "managed_channel.configured_resource_changed") {
                 return execution
             }
-            // The original cause is the only accurate explanation of why the
-            // Direct call was rejected, so it is preserved instead of being
-            // replaced by a synthetic success result. The rejection itself is
-            // still recorded above (prepareDirectRejection + resolveOperation
-            // at Prepared), so no execution fact is lost, and the caller that
-            // branches on `isError` now also learns the real reason.
-            Result.Err(cause) }
+            Result.Err(cause)
+    }
 }
 func requireDirectPreparationOwner(runtime: AgentThreadRuntime, context: ToolInvocationContext, expected: RunState): Result<Unit> {
     let active = match (runtime.activeRunControl159()) { case Some(value) => value

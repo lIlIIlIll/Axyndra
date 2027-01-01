@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func managedPlanTestBinding(active!:Bool=false,lease!:String="adapter-lease"):AgentValue{
     let digest=String.fromUtf8(Array<Byte>(64,repeat:b'a'))

@@ -3,7 +3,7 @@ package agent_host_runtime
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
+import oros.json.*
 
 // Actual parser DATA and its original Runtime scope, installed before startup.
 // Native transfer slots are released by the real caller, never queued as loans.

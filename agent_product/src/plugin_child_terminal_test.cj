@@ -6,8 +6,8 @@ import tool_runtime.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is the existing FixtureModelPort's nonretryable real model failure.
 // It changes no fixture API or canonical source and must still leave an actual
@@ -122,7 +122,7 @@ class InstalledWorkflowKnownChildTerminalTests111 {
         let f=WorkflowChildFixture111();let thread=SessionId("child-depth-refusal-111")
         try {
             let outcome=f.product.vnext.executeCanonicalTool(thread,f.capabilities(),f.call(thread.value),
-                budget:ExecutionBudget(maxToolCalls:12,maxConcurrentTools:1,maxChildren:0,maxConcurrentChildren:1,maxDepth:4))
+                budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(12),maxConcurrentTools:1,maxChildren:0,maxConcurrentChildren:1,maxDepth:4)))
             match(outcome){case Result.Err(_)=>()
                 case Result.Ok(ToolInvocationResult.Completed(value))=>try{@Expect(value.isError)}finally{value.releasePayload()}
                 case _=>@Expect(false)}

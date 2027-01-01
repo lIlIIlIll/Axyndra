@@ -9,8 +9,8 @@ import std.collection.*
 import std.convert.*
 import std.env.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Temporary opt-in test diagnostics. Only stage and a bounded host error code
 // are emitted: never messages, fields, paths, arguments or stream bytes.
@@ -109,6 +109,7 @@ class HostManagedChannelInvocation <: HostManagedServiceInvocation {
     private let artifacts: HostServiceArtifactSession
     let writeAttempted = AtomicBool(false)
     let writeFailed = AtomicBool(false)
+    private let invocationReleased = AtomicBool(false)
 
     init(service: HostPluginManagedService, lease: HostPluginLifecycleLease,
         context: ToolInvocationContext, prepared: PreparedToolInvocation, binding: AgentValue,
@@ -116,8 +117,18 @@ class HostManagedChannelInvocation <: HostManagedServiceInvocation {
         this.service = service; this.lease = lease; this.context = context
         this.prepared = prepared; this.bindingText = stringifyUnifiedJson(binding); this.broker = broker
         artifacts = HostServiceArtifactSession(lease, context, prepared, binding)
+        lease.beginChannelInvocation()
     }
-    public func close(): Result<Unit> { gate.close(); artifacts.close() }
+    public func close(): Result<Unit> {
+        gate.close()
+        if (invocationReleased.compareAndSwap(false, true)) { lease.endChannelInvocation() }
+        let artifactResult = artifacts.close()
+        let brokerResult = broker.returnOwnedInvocationFrame159()
+        match (artifactResult) {
+            case Result.Err(error) => Result.Err(error)
+            case Result.Ok(_) => brokerResult
+        }
+    }
     public func owns(child: PreparedToolInvocation): Bool {
         gate.isOpen() && child.source.parentOperationId.isSome() &&
             child.source.parentOperationId.getOrThrow().value == prepared.operationId.value &&
@@ -415,7 +426,7 @@ func hostOperationOmittedObservation(encoded: String): OperationObservation {
 }
 public func hostManagedChannelCallerCancelled(context: ToolInvocationContext): Bool {
     context.cancellation.isCancelled() ||
-        (context.budget.deadlineMillis > 0 && agentUtcMillis() >= context.budget.deadlineMillis)
+        (ledgerDeadlineMillis(context.budget) > 0 && agentUtcMillis() >= ledgerDeadlineMillis(context.budget))
 }
 
 public func hostManagedChannelFailure<T>(error: AgentError, wrote: Bool, callerCancelled!: Bool = false, readonlyParent!: Bool = false): Result<T> {

@@ -5,7 +5,7 @@
     "agent_plugin_registry",
     "agent_history",
     "agent_minimal",
-    "libs/yjson_support",
+    "libs/json_support",
     "libs/logical_json_payload",
     "libs/jsonrpc4cj",
     "libs/mcp4cj",
@@ -47,7 +47,7 @@
     "agent_history",
     "agent_minimal",
 
-    "libs/yjson_support",
+    "libs/json_support",
     "libs/logical_json_payload",
     "libs/jsonrpc4cj",
     "libs/mcp4cj",
@@ -89,7 +89,7 @@
     "agent_history",
     "agent_minimal",
 
-    "libs/yjson_support",
+    "libs/json_support",
     "libs/logical_json_payload",
     "libs/jsonrpc4cj",
     "libs/mcp4cj",

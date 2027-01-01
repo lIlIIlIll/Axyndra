@@ -6,8 +6,8 @@ import std.collection.*
 import stdx.crypto.digest.SHA256
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func streamEventTestRaw(contentLiteral:String,extra!:String=""):String{
     "{\"version\":3,\"operation\":\"retain\",\"record\":{\"id\":\"m-stream\",\"kind\":\"project_fact\","+

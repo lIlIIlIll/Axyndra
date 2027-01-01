@@ -1,8 +1,8 @@
 package agent_host_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Content-only wire representation. Decoded bytes still obey the original
 // 16 KiB append limit and strict UTF-8 contract. The current invocation and

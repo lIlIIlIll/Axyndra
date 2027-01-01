@@ -6,8 +6,8 @@ import agent_extension_runtime.*
 import agent_store.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Actual installed Native, real Pipeline and real SQLite. No test creates
 // Prepared/Source/Receipt or calls the frame-retirement callback itself.

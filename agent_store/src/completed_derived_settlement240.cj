@@ -14,7 +14,6 @@ func requireCompletedDerivedSettlement240(tx: SqliteTransaction, rowid: Int64, r
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id " +
         "AND e.tool_call_item_id=o.tool_call_item_id AND CAST(e.normalized_plan AS BLOB)=CAST(o.normalized_plan AS BLOB) " +
         "JOIN operation_receipts receipt ON receipt.operation_id=o.id AND receipt.id=e.reserved_receipt_id " +
-        "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state " +
         "WHERE o.rowid=? AND o.run_id=? AND call.kind='tool_call' AND " +
         "((o.state='rejected' AND receipt.outcome='rejected') OR (o.state='cancelled' AND receipt.outcome='cancelled') OR " +
         "(o.state='timed_out' AND receipt.outcome='timed_out') OR (o.state='failed' AND receipt.outcome='failed')) " +

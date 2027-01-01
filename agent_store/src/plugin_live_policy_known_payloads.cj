@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These readers are trusted fixed-FD Artifact assembly. Native code never
 // receives the SQL transaction, Source, reservation or current-check closure.

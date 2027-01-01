@@ -64,6 +64,11 @@ def main() -> int:
             failures.append(
                 f"schema documentation drift: both architecture.md and compatibility.md must name {expected}"
             )
+        stale_schema_match = re.search(r"current sqlite schema is v(\d+)", architecture.lower())
+        if stale_schema_match is not None and stale_schema_match.group(1) != schema_version:
+            failures.append(
+                f"schema documentation drift: architecture.md still claims current sqlite schema is v{stale_schema_match.group(1)} instead of v{schema_version}"
+            )
 
     command_source = (ROOT / "agent_cli/src/commands.cj").read_text(encoding="utf-8")
     inspect_match = re.search(

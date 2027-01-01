@@ -2,8 +2,8 @@ package agent_runtime
 
 import agent_domain.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Exact original Store field/order/default comparator, consumed only by the
 // private Shared snapshot loan. Caller cannot inject an ACK predicate.

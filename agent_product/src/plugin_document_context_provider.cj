@@ -5,8 +5,8 @@ import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Generic observed-document content selection. The only read happens after
 // actual Core admission/approval/Source/handoff, through canonical ContextRead.

@@ -3,8 +3,8 @@ package legacy_extension_runtime
 import agent_sdk.*
 import legacy_extension_sdk.*
 import agent_extension_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 import std.deriving.*

@@ -6,8 +6,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class NativeMemoryTools {
     private let memories: NativeMemoryJournal

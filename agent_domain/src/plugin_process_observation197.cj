@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Trusted normalized DATA boundary. Native supplies neither the effect nor a
 // capability. The old exact request/facts/target grammar stays authoritative.

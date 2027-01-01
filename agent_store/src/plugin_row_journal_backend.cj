@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A trusted assembly mapping, never an IPC request, table selector or read
 // grant. The original document service proves its real Source and capability

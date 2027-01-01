@@ -5,8 +5,8 @@ import agent_runtime.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These are real bank/typed data controls only. Private None-root fixtures
 // cannot execute through actual Pipeline Source gates and fabricate no Known,

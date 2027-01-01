@@ -2,8 +2,8 @@ package mcp_client_plugin
 
 import mcp4cj.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Business configuration only. The URL and opaque references are requests;
 // matching operator grants and actual credentials belong solely to the host.

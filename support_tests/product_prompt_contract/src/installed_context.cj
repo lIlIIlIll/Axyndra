@@ -7,8 +7,8 @@ import agent_store.*
 import std.collection.*
 import std.fs.*
 import std.env.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func promptDistributionRoot(): String {
     getVariable("AXYNDRA_CODING_DISTRIBUTION").getOrThrow()
@@ -45,13 +45,23 @@ func promptStoredContext(product: ProductRuntime, run: RunId): InvocationContext
             [SqlParameter.Text(run.value)])[0].required(0)))
     } finally { database.close() }
 }
+func retirePromptRequest(request: AgentRunRequest): Unit {
+    match (request.planRequestCustody204) {
+        case Some(owner) => owner.returnApplicationFrame204()
+        case None => ()
+    }
+}
 func promptSelectedContext(product: ProductRuntime, prompt: String): InvocationContextProjection {
     let request = product.request(prompt)
     expect(request.initializeContext && request.contextSnapshot.contributions().isEmpty(),
         "normal installed selection defers all host reads to the real Run")
-    match (product.client.start(request, { _ => () })) {
-        case Result.Ok(_) => ()
-        case Result.Err(error) => throw IllegalStateException("installed provider context preparation: " + error.code + "; reason hash=" + modelPolicySha256Text(error.message))
+    try {
+        match (product.client.start(request, { _ => () })) {
+            case Result.Ok(_) => ()
+            case Result.Err(error) => throw IllegalStateException("installed provider context preparation: " + error.code + "; reason hash=" + modelPolicySha256Text(error.message))
+        }
+    } finally {
+        retirePromptRequest(request)
     }
     promptStoredContext(product, request.runId)
 }
@@ -70,7 +80,11 @@ func promptReference(product: ProductRuntime, snapshot: InvocationContextProject
         ValueField("reference", textValue(reference))])
     product.fixtureProbe.getOrThrow().enqueueToolCallReply("prompt-reference", "read_context_resource", arguments)
     let request = product.request("Load the declared reference", sessionId: Some(SessionId(thread)), contextSnapshot: Some(snapshot))
-    expect(!request.initializeContext && product.client.start(request, { _ => () }).isOk(), "reference follows the same canonical Tool path")
+    try {
+        expect(!request.initializeContext && product.client.start(request, { _ => () }).isOk(), "reference follows the same canonical Tool path")
+    } finally {
+        retirePromptRequest(request)
+    }
     let database = SqliteDatabase(product.stateRoot + "/state.db")
     try {
         for (item in SqliteThreadCommitSink(database).loadThread(ThreadId(thread)).items) {
@@ -179,16 +193,21 @@ func promptCreateGoal(product: ProductRuntime, session: SessionId, objective: St
 // exercises a contributed tool must first install its actual package. This
 // creates no fixture-only executor, alias or Source.
 func promptInstallComponent(product: ProductRuntime, packageVariable: String): String {
-    let record = match (product.importLocalPlugin(getVariable(packageVariable).getOrThrow())) {
-        case PluginRegistryResult.Ok(value) => value
-        case PluginRegistryResult.Err(_) => throw IllegalStateException("contract component import failed for " + packageVariable) }
-    let namespace = promptRegistryText(record.descriptor.copyText(PluginDescriptorText.Namespace))
-    record.close()
-    let enabled = match (product.setPluginEnabled(namespace, true)) {
-        case PluginRegistryResult.Ok(value) => value
-        case PluginRegistryResult.Err(_) => throw IllegalStateException("contract component enable failed for " + packageVariable) }
-    enabled.close()
-    namespace
+    let namespaceBox = Array<String>(1, repeat: "")
+    promptWithRegistryCopies({ =>
+        let record = match (product.importLocalPlugin(getVariable(packageVariable).getOrThrow())) {
+            case PluginRegistryResult.Ok(value) => value
+            case PluginRegistryResult.Err(_) => throw IllegalStateException("contract component import failed for " + packageVariable) }
+        let namespace = try {
+            promptRegistryText(record.descriptor.copyText(PluginDescriptorText.Namespace))
+        } finally { record.close() }
+        namespaceBox[0] = namespace
+        let enabled = match (product.setPluginEnabled(namespace, true)) {
+            case PluginRegistryResult.Ok(value) => value
+            case PluginRegistryResult.Err(_) => throw IllegalStateException("contract component enable failed for " + packageVariable) }
+        enabled.close()
+    })
+    namespaceBox[0]
 }
 
 func promptAppendPluginDocuments(product: ProductRuntime, entry: AgentValue): Unit {
@@ -243,9 +262,13 @@ func promptSeedMemory(product: ProductRuntime, session: SessionId, namespace: St
     let call = "prompt-seed-memory"
     product.fixtureProbe.getOrThrow().enqueueToolCallReply(call, "plugin." + namespace + ".retain", arguments)
     let request = product.request("Seed the contract memory", sessionId: Some(session))
-    match (product.client.start(request, { _ => () })) {
-        case Result.Ok(_) => ()
-        case Result.Err(error) => throw IllegalStateException("canonical memory seeding failed: " + error.code + ": " + error.message)
+    try {
+        match (product.client.start(request, { _ => () })) {
+            case Result.Ok(_) => ()
+            case Result.Err(error) => throw IllegalStateException("canonical memory seeding failed: " + error.code + ": " + error.message)
+        }
+    } finally {
+        retirePromptRequest(request)
     }
     let database = SqliteDatabase(product.stateRoot + "/state.db")
     try {

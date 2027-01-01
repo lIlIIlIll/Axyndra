@@ -4,8 +4,8 @@ import agent_domain.*
 import process4cj.*
 import std.collection.*
 import std.env.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func srEmit(value: JsonNode): Unit { let text=stringifyUnifiedJson(value);srRequire(text.size<=SR_FRAME_BYTES);let output=getStdOut();output.write((text+"\n").toArray());output.flush() }
 func srEnvelope(frame: JsonNode, kind: String): ArrayList<JsonObjectEntry> {

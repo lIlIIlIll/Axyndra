@@ -5,8 +5,8 @@ import process4cj.*
 import std.collection.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func lspRequire<T>(value: LspResult<T>): T { match (value) { case LspResult.Ok(result) => result; case LspResult.Err(error) => throw error } }
 class SessionReply {

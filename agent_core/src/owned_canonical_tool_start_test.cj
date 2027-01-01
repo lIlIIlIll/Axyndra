@@ -5,8 +5,8 @@ import logical_json_payload.LogicalJsonCopiedDisplayAllocation as ImportedLogica
 import agent_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
-import yjson.JsonNode
+import json_support.*
+import oros.json.JsonNode
 
 // These actual-bank/alias controls use a clearly data-only repository, not
 // SQLite, Source, approval, effect or physical-ACK evidence.

@@ -4,8 +4,8 @@ import agent_domain.*
 import model_fixture_runtime as fixture_runtime
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func recoverableFixtureRequest11318(text: String): ModelRequest {
     ModelRequest("fixture-model", [ModelMessage(ModelRole.User,

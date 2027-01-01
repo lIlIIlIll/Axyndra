@@ -3,8 +3,8 @@ package web_search_plugin
 import std.collection.*
 import std.env.*
 import std.io.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let WEB_FRAME_BYTES: Int64 = 262144
 let WEB_INPUT_BYTES: Int64 = 16384

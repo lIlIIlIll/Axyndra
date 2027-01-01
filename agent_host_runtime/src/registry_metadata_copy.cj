@@ -9,8 +9,8 @@ import process4cj as process
 import std.collection.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private let hostRegistryMountDescriptors159 = HostRegistryMountDescriptors159()
 private let hostRegistryCatalogIdentityDebt159 = HostRegistryCatalogIdentityDebt159()

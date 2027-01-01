@@ -6,8 +6,8 @@ import agent_extension_runtime.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public class ProductPluginSourceRequest {
     public let kind: PluginSourceKind

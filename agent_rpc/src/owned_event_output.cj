@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_embed.*
 import agent_product.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.sync.*
 

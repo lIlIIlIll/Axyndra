@@ -6,8 +6,8 @@ import agent_store.*
 import std.fs.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class CancellationSettlementFixture {
     let root: String
@@ -37,12 +37,12 @@ class CancellationSettlementFixture {
     func outcome(output: AgentValue, isError: Bool,
         outcome: OperationOutcome): SemanticCommitDecision {
         let snapshot = runtime.threadSnapshot()
-        let receipt = VNextOperationReceipt("receipt-cancel", operation, outcome, output,
+        let receipt = OperationReceipt("receipt-cancel", operation, outcome, output,
             objectValue([ValueField("known_completion", boolValue(true)), ValueField("stage", textValue("prepared"))]), 30)
         coordinator.commitOperationResult(ResultEnvelope(thread, turn, run, active.epoch, snapshot.nextResultSequence,
             ThreadItemDraft(ItemId("cancel-result"), ThreadItemContent.ToolResult(CanonicalToolCallId(source.block.callId),
                 operation, receipt.receiptId, output, isError), ItemProvenance("operation", runId: Some(run), operationId: Some(operation)),
-                createdAtMillis: 30)), receipt, "cancelling")
+                createdAtMillis: 30)), receipt)
     }
     func close(): Unit { database.close(); remove(root, recursive: true) }
 }
@@ -84,7 +84,7 @@ func cancellationUnpreparedSettlementContracts(): Unit {
                     let resolved = f.runtime.resolveOperation(ItemId("cancel-result"), f.operation, CanonicalToolCallId(f.source.block.callId),
                         original, OperationAttemptStage.Prepared, Result<ToolInvocationResult>.Err(AgentError(AgentErrorKind.Cancelled,
                             "operation.cancelled_before_execution", "already prepared call cancelled")), "receipt-cancel", 30).value().getOrThrow()
-                    expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()),
+                    expect(isStoreResolutionCommitted(resolved),
                         "the old prepared cancellation path still settles canonically")
                 } else {
                     if (mode == "epoch") {

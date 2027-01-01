@@ -7,8 +7,8 @@ import std.fs.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These tests use the actual canonical ContextRead fixture and actual artifact
 // metadata. They cover the resource/input seam; no full public native pipeline

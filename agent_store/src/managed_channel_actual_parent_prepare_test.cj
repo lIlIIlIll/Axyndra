@@ -6,8 +6,8 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func managedActualPrepareCommitted68(value:SemanticCommitDecision):Bool{
     match(value){case SemanticCommitDecision.Committed(_,_)=>true;case _=>false}
@@ -95,14 +95,13 @@ class ManagedActualParentPrepareFixture{
     }
     func prepare():Result<Unit>{store.prepareManagedChannelOwnedParent(root,parent,run,thread,epoch,plan,Some(approval),{=>Result<Unit>.Ok(())})}
     func empty():Unit{
-        for(table in ["operations","operation_effect_records","operation_state_registers","derived_operation_admissions","operation_receipts","audit_events"]){
+        for(table in ["operations","operation_effect_records","derived_operation_admissions","operation_receipts","audit_events"]){
             @Expect(database.scalarInt("SELECT COUNT(*) FROM "+table),0)}
         @Expect(database.scalarInt("SELECT COUNT(*) FROM items WHERE kind='tool_call'"),1)
         @Expect(database.scalarInt("SELECT COUNT(*) FROM items WHERE kind='tool_result'"),0)
     }
     func waiting():Unit{
         @Expect(database.scalarInt("SELECT COUNT(*) FROM operations WHERE id='managed-actual-parent' AND state='waiting_approval'"),1)
-        @Expect(database.scalarInt("SELECT COUNT(*) FROM operation_state_registers WHERE operation_id='managed-actual-parent' AND state='waiting_approval'"),1)
         @Expect(database.scalarInt("SELECT COUNT(*) FROM operation_effect_records WHERE operation_id='managed-actual-parent'"),1)
         @Expect(database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='managed_channel_parent_prepared_v1'"),1)
         @Expect(database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='managed_channel_parent_approval_expected_v1'"),1)

@@ -2,7 +2,7 @@ package agent_product
 
 import agent_core.*
 import agent_domain.*
-import yjson_support.*
+import json_support.*
 
 // The caller reserves this on its existing Catalog bank before project
 // discovery, instruction reads, rendering, or prompt hashing. Content is added

@@ -4,8 +4,8 @@ import agent_domain.*
 import persistence_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ProductMemoryCorrectionFragments {
     private let query: (AgentValue) -> Result<AgentValue>

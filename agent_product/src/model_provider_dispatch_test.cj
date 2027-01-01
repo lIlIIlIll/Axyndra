@@ -17,8 +17,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Test-only OS adapter. The production endpoint uses the shared ProcessChannel
 // port; these tests launch only a fixed offline Python fixture. This is not
@@ -241,18 +241,21 @@ class ModelProviderDispatchTests {
         try {
             let db = fixture.database
             fixture.factory.beforeOpen = { dispatch =>
-                let row = db.query("SELECT payload,digest,active_attempt_id FROM run_continuations WHERE run_id='provider-run'")[0]
-                let payload = row.required(0); let digest = row.required(1); let active = row.required(2)
+                let row = db.query(
+                    "SELECT f.payload,c.digest,c.active_attempt_id,c.revision FROM run_continuations c " +
+                        "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='provider-run'"
+                )[0]
+                let payload = row.required(0); let digest = row.required(1); let active = row.required(2); let rev = row.required(3)
                 let workspace = db.query("SELECT workspace_id FROM threads WHERE id='provider-thread'")[0].required(0)
                 let attempt = sqliteText(dispatch.attemptId.value)
                 let started = db.query("SELECT dispatch_started_at_millis FROM model_attempts WHERE id=" + attempt)[0].required(0)
                 let snapshot = db.query("SELECT transcript_snapshot FROM model_attempts WHERE id=" + attempt)[0].required(0)
                 @Expect(dispatch.check().isOk()); @Expect(dispatch.check().isOk())
                 let changes = [
-                    ("UPDATE run_continuations SET payload=" + sqliteText(payload + "x") + " WHERE run_id='provider-run'",
-                        "UPDATE run_continuations SET payload=" + sqliteText(payload) + " WHERE run_id='provider-run'"),
-                    ("UPDATE run_continuations SET payload=" + sqliteText(payload + String.fromUtf8([UInt8(0)]) + "x") + " WHERE run_id='provider-run'",
-                        "UPDATE run_continuations SET payload=" + sqliteText(payload) + " WHERE run_id='provider-run'"),
+                    ("UPDATE run_continuation_facts SET payload=" + sqliteText(payload + "x") + " WHERE run_id='provider-run' AND revision=" + rev,
+                        "UPDATE run_continuation_facts SET payload=" + sqliteText(payload) + " WHERE run_id='provider-run' AND revision=" + rev),
+                    ("UPDATE run_continuation_facts SET payload=" + sqliteText(payload + String.fromUtf8([UInt8(0)]) + "x") + " WHERE run_id='provider-run' AND revision=" + rev,
+                        "UPDATE run_continuation_facts SET payload=" + sqliteText(payload) + " WHERE run_id='provider-run' AND revision=" + rev),
                     ("UPDATE model_attempts SET transcript_snapshot=transcript_snapshot || CAST(X'0078' AS TEXT) WHERE id=" + attempt,
                         "UPDATE model_attempts SET transcript_snapshot=" + sqliteText(snapshot) + " WHERE id=" + attempt),
                     ("UPDATE run_continuations SET digest='bad' WHERE run_id='provider-run'",
@@ -291,28 +294,54 @@ class ModelProviderDispatchTests {
         try {
             let db = fixture.database
             fixture.factory.beforeOpen = { dispatch =>
-                let row = db.query("SELECT payload,digest FROM run_continuations WHERE run_id='provider-run'")[0]
-                let original = row.required(0); let originalDigest = row.required(1)
+                let row = db.query(
+                    "SELECT f.payload,c.digest,c.revision,c.phase,c.active_attempt_id,f.request_snapshot_digest,s.payload FROM run_continuations c " +
+                        "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+                        "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+                        "WHERE c.run_id='provider-run'"
+                )[0]
+                let original = row.required(0); let originalDigest = row.required(1); let rev = row.required(2)
+                let originalPhase = row.required(3); let originalAttempt = row.required(4)
+                let origReqDigest = row[5]; let origReqPayload = row[6]
+                let decodedOrig = decodeRunContinuationFact(original, requestPayload: origReqPayload, expectedRequestDigest: origReqDigest)
+                let cp = decodedOrig.modelCheckpoint().getOrThrow()
                 @Expect(dispatch.check().isOk())
                 try {
-                    for ((phase, accepted) in [("model_settling", true), ("accepted", false), ("model_effect_pending", true)]) {
-                        let fields = ArrayList<ValueField>()
-                        for (field in decodeStoredValue(original).fields where field.name != "digest") {
-                            fields.add(if (field.name == "phase") { ValueField("phase", textValue(phase)) } else { field })
+                    let variants: Array<(String, RunExecutionPhase, Bool)> = [
+                        ("model_settling", RunExecutionPhase.ModelSettling(cp), true),
+                        ("accepted", RunExecutionPhase.Accepted(AcceptedPhaseData()), false),
+                        ("model_effect_pending", RunExecutionPhase.ModelEffectPending(cp), true)
+                    ]
+                    for ((phaseName, phaseVal, accepted) in variants) {
+                        let next = sealRunContinuation(RunContinuation(
+                            decodedOrig.runId, decodedOrig.laneId, decodedOrig.turnId, decodedOrig.stepOrdinal,
+                            phaseVal, decodedOrig.compositionSnapshotId, decodedOrig.modelLaneSnapshotId,
+                            request: decodedOrig.request, contextManifestId: decodedOrig.contextManifestId,
+                            toolBatch: decodedOrig.toolBatch, toolLoopState: decodedOrig.toolLoopState,
+                            workDebt: decodedOrig.workDebt, recoveryPolicyVersion: decodedOrig.recoveryPolicyVersion
+                        ))
+                        let (payload, reqPayload, reqDigest) = encodeRunContinuationFact(next)
+                        @Expect(decodeRunContinuationFact(payload, requestPayload: reqPayload, expectedRequestDigest: reqDigest).digest, next.digest)
+                        let attemptParam: SqlParameter = match (next.activeAttemptId()) {
+                            case Some(id) => SqlParameter.Text(id.value)
+                            case None => SqlParameter.Null
                         }
-                        let digest = modelPolicySha256Text(encodeStoredValue(objectValue(fields.toArray())))
-                        fields.add(ValueField("digest", textValue(digest)))
-                        let payload = encodeStoredValue(objectValue(fields.toArray()))
-                        // Valid Store seal does not by itself prove an active model effect.
-                        @Expect(decodeDurableRunContinuation(payload).digest, digest)
-                        db.execute("UPDATE run_continuations SET payload=" + sqliteText(payload) + ",digest=" +
-                            sqliteText(digest) + " WHERE run_id='provider-run'")
+                        db.transaction { tx =>
+                            tx.execute("UPDATE run_continuation_facts SET phase=?,payload=?,digest=? WHERE run_id='provider-run' AND revision=" + rev,
+                                [SqlParameter.Text(phaseName), SqlParameter.Text(payload), SqlParameter.Text(next.digest)])
+                            tx.execute("UPDATE run_continuations SET phase=?,digest=?,active_attempt_id=? WHERE run_id='provider-run' AND revision=" + rev,
+                                [SqlParameter.Text(phaseName), SqlParameter.Text(next.digest), attemptParam])
+                        }
                         @Expect(dispatch.check().isOk(), accepted)
                         @Expect(dispatch.check().isOk(), accepted)
                     }
                 } finally {
-                    db.execute("UPDATE run_continuations SET payload=" + sqliteText(original) + ",digest=" +
-                        sqliteText(originalDigest) + " WHERE run_id='provider-run'")
+                    db.transaction { tx =>
+                        tx.execute("UPDATE run_continuation_facts SET phase=?,payload=?,digest=? WHERE run_id='provider-run' AND revision=" + rev,
+                            [SqlParameter.Text(originalPhase), SqlParameter.Text(original), SqlParameter.Text(originalDigest)])
+                        tx.execute("UPDATE run_continuations SET phase=?,digest=?,active_attempt_id=? WHERE run_id='provider-run' AND revision=" + rev,
+                            [SqlParameter.Text(originalPhase), SqlParameter.Text(originalDigest), SqlParameter.Text(originalAttempt)])
+                    }
                 }
                 @Expect(dispatch.check().isOk())
             }

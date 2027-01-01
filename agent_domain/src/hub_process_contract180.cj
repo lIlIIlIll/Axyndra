@@ -2,8 +2,8 @@ package agent_domain
 
 import std.convert.*
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Structural DATA contract only; the installed Native owns all business
 // grammar/defaults. Neither this validator nor a frozen target grants effects.

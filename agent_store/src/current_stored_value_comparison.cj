@@ -1,8 +1,8 @@
 package agent_store
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Compare the current mutable value with every byte of the existing frozen
 // Store encoding. No JSON tree, encoded copy, hash, prefix, or authority is

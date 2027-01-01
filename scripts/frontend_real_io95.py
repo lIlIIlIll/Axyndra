@@ -73,6 +73,24 @@ def failure_values(value):
             yield from failure_values(child)
 
 
+def resolve_agent_app_unittest_binary(repo, env):
+    # cjpm >= 1.3.0-alpha.16 closes inherited FDs > 2 when spawning the unittest
+    # executable, breaking real inherited-pipe FD passing (AXYNDRA_FRONTEND_DATA_FD95).
+    # Resolve the already-built agent_app unittest binary directly via pinned_cangjie.
+    target_dir = Path(subprocess.check_output(
+        [str(repo / "scripts/pinned_cangjie"), "--print-cjpm-target"],
+        cwd=repo, env=env, text=True).strip())
+    candidates = [
+        path for path in (
+            target_dir / "release" / "unittest_bin" / "agent_app",
+            target_dir / "debug" / "unittest_bin" / "agent_app",
+        )
+        if path.is_file() and os.access(path, os.X_OK)
+    ]
+    require(bool(candidates), "compiled agent_app unittest binary missing under " + str(target_dir))
+    return max(candidates, key=lambda path: path.stat().st_mtime_ns)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=Path, required=True)
@@ -86,13 +104,14 @@ def main():
     require(not (root / "physical-pipe-proof95.json").exists(), "fresh physical pipe evidence")
     env = os.environ.copy()
     env["AXYNDRA_FRONTEND_IO_CHILD95"] = str(root)
+    unit_bin = resolve_agent_app_unittest_binary(repo, env)
     data_read, data_write = os.pipe()
     actual_capacity = fcntl.fcntl(data_write, fcntl.F_SETPIPE_SZ, 4096)
     require(actual_capacity == fcntl.fcntl(data_write, fcntl.F_GETPIPE_SZ) == 4096,
             "actual kernel pipe capacity measured, not a mocked blocked-output flag")
     env["AXYNDRA_FRONTEND_DATA_FD95"] = str(data_write)
-    command = [str(repo / "scripts/pinned_cangjie"), "cjpm", "test", "-m", "agent_app", "--skip-build",
-               "--filter", args.case, "--parallel", "1", "--timeout-each=60s", "--no-color", "--no-progress"]
+    command = [str(repo / "scripts/pinned_cangjie"), str(unit_bin),
+               "--filter=" + args.case, "--no-color", "--no-progress"]
     started = time.monotonic()
     proc = subprocess.Popen(command, cwd=repo, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, pass_fds=(data_write,), start_new_session=True)

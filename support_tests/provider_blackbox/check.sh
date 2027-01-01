@@ -122,7 +122,7 @@ export AXYNDRA_HOME="$home"
 
 responses="$(
   cd "$work"
-  "$binary" --print "responses blackbox"
+  "$binary" --approval-mode trusted --print "responses blackbox"
 )" || { printf '%s\n' "$responses" >&2; exit 1; }
 printf '%s\n' 'tool fixture' > "$work/tool.txt"
 tool_loop="$(
@@ -132,7 +132,7 @@ tool_loop="$(
 )" || { printf '%s\n' "$tool_loop" >&2; exit 1; }
 messages="$(
   cd "$work"
-  "$binary" --model mock-messages/blackbox-model \
+  "$binary" --approval-mode trusted --model mock-messages/blackbox-model \
     --print "messages blackbox"
 )" || { printf '%s\n' "$messages" >&2; exit 1; }
 cancel="$(
@@ -173,7 +173,7 @@ concurrency="$(
   cd "$work"
   "$repo_root/scripts/pinned_cangjie" "$driver" concurrency
 )" || { printf '%s\n' "$concurrency" >&2; exit 1; }
-if "$binary" --print "provider-error" \
+if "$binary" --approval-mode trusted --print "provider-error" \
   > "$work/provider-error.log" 2>&1; then
   echo "provider error smoke unexpectedly succeeded" >&2
   exit 1
@@ -191,7 +191,7 @@ for case in \
   prompt="${case%%:*}"
   expected="${case#*:}"
   log="$work/$prompt.log"
-  if "$binary" --print "$prompt" > "$log" 2>&1; then
+  if "$binary" --approval-mode trusted --print "$prompt" > "$log" 2>&1; then
     echo "$prompt unexpectedly succeeded" >&2
     exit 1
   fi
@@ -205,7 +205,7 @@ for case in \
     exit 1
   fi
 done
-if "$binary" --print "context-overflow" \
+if "$binary" --approval-mode trusted --print "context-overflow" \
   > "$work/context-overflow.log" 2>&1; then
   echo "context overflow smoke unexpectedly succeeded" >&2
   exit 1
@@ -223,7 +223,7 @@ with closing(sqlite3.connect(Path(sys.argv[1]).resolve(strict=True).as_uri() + "
     print(db.execute("SELECT max(rowid) FROM runs").fetchone()[0])
 PY
 )
-if "$binary" --print "network-interruption" \
+if "$binary" --approval-mode trusted --print "network-interruption" \
   > "$work/network.log" 2>&1; then
   echo "network interruption smoke unexpectedly succeeded" >&2
   exit 1

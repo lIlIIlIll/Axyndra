@@ -14,9 +14,9 @@ import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import tool_runtime.*
-import yjson.JsonNode
-import yjson.*
-import yjson_support.*
+import oros.json.JsonNode
+import oros.json.*
+import json_support.*
 
 // One exact original Native reservation pays the fixture BEFORE its classes,
 // callback captures, byte/DOM copies, SQLite queries and actual Future cells.

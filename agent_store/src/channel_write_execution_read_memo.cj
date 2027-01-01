@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One shared bounded transcript for ordinary UserDirect channel writes and
 // explicit payload-v2 root reads. A private role separates the two validators.

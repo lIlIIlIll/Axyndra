@@ -8,8 +8,8 @@ import std.io.*
 import std.sync.*
 import std.time.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let FRAME_LIMIT: Int64 = 262144
 let INPUT_LIMIT: Int64 = 16384

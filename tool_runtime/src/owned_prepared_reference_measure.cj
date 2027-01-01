@@ -2,8 +2,8 @@ package tool_runtime
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Complete typed DATA occurrence walk, never Source/policy/receipt proof.
 // No serialized Prepared/plan/approval String or DOM is constructed first.

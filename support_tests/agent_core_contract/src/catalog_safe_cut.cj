@@ -10,8 +10,8 @@ import tool_runtime.*
 import std.collection.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class CutContextTool <: ToolExecutor {
     let contexts = ArrayList<ToolInvocationContext>()
@@ -194,14 +194,23 @@ class DurableCutModel <: ModelPort {
     init(model: CutDirectoryModel, database: SqliteDatabase) { this.model = model; this.database = database }
     public func execute(request: ModelRequest, events: ModelEventSink): Result<ModelReply> {
         calls += 1
-        let active = database.query("SELECT active_attempt_id,payload FROM run_continuations WHERE run_id='cut-run'")[0]
+        let active = database.query(
+            "SELECT c.active_attempt_id,f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+                "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='cut-run'"
+        )[0]
         if (calls == 1) { firstAttempt = active.required(0) }
         if (calls == 2) {
             let repository = SqliteRunRepository(database)
             lateClearPreserved = repository.clearModelExecutionContinuation(RunId("cut-run"), ModelAttemptId(firstAttempt)).isOk() &&
-                database.query("SELECT payload FROM run_continuations WHERE run_id='cut-run'")[0].required(0) == active.required(1)
+                database.query(
+                    "SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+                        "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='cut-run'"
+                )[0].required(0) == active.required(1)
             uncommittedClearDenied = repository.clearModelExecutionContinuation(RunId("cut-run"), ModelAttemptId(active.required(0))).isError() &&
-                database.query("SELECT payload FROM run_continuations WHERE run_id='cut-run'")[0].required(0) == active.required(1)
+                database.query(
+                    "SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+                        "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='cut-run'"
+                )[0].required(0) == active.required(1)
         }
         model.execute(request, events)
     }

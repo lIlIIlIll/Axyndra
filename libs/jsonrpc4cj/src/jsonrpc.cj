@@ -1,7 +1,7 @@
 package jsonrpc4cj
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 import std.sync.*

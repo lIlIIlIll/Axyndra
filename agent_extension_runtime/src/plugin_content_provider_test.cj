@@ -3,8 +3,8 @@ package agent_extension_runtime
 import agent_sdk.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 @Test
 class PluginContentProviderContractTests {

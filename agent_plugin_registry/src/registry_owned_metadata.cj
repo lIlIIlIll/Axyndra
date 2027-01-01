@@ -5,8 +5,8 @@ import agent_extension_runtime.*
 import agent_sdk.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These names identify fields, not restored execution authority. Text leaves
 // are compared in their actual private backing or copied to a paid byte owner.

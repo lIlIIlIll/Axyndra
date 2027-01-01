@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_tui.TuiTurnResult
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Logical View-action DATA only. Physical broker limits and the original
 // owner bank remain authoritative; no Tool or execution request is created.

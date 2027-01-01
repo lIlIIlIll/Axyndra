@@ -1,8 +1,8 @@
 package tool_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Frozen transport limits contain no references into the plan. The actual
 // host contribution supplies its own name when it constructs the wire profile.

@@ -8,8 +8,8 @@ import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func liveProducerTestOutput(pool:LogicalJsonOwnerBudget,node:AgentValue):MemoryLiveOutput{
     let turn=nativeMemoryReplayTurn([],1000,[],{_=>Result<ToolResult>.Ok(ToolResult("producer-test",node))},allocate:{bytes=>pool.acquire(bytes)})

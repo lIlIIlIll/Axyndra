@@ -9,8 +9,8 @@ import persistence_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Trusted fixture assembly only. The actual SQLite Root/approval/ledger,
 // canonical facts and normal semantic result commits remain production code.
@@ -21,7 +21,7 @@ class ToolReadSequenceCoreProbe <: ToolExecutor{
     var reads:Int64=0
     var parents:Int64=0
     var advances:Int64=0
-    var ledger:?ExecutionBudget=None
+    var ledger:?ResourceLedger=None
     var finalPlan:?NormalizedOperationPlan=None
     init(root:String,mode:String,database:SqliteDatabase){this.root=root;this.mode=mode;this.database=database}
     func readRequest(context:ToolInvocationContext,call:ToolCall):Result<?ToolPreparationRead>{

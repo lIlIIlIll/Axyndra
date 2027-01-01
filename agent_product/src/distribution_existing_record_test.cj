@@ -8,8 +8,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One actual Native package exercises operator precedence without depending on
 // the larger Coding distribution or an external model provider.

@@ -5,8 +5,8 @@ import agent_extension_runtime.reserveNativeControlMetadata
 import agent_extension_runtime.nativeControlMetadataUsage113
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func projectionIntProbe151d(value: AgentValue): String {
     try { "ok:" + value.asInt64().toString() }

@@ -9,8 +9,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func capacityTestProfile(): AgentValue {
     objectValue([ValueField("max_frame_bytes", integerValue(4194304)), ValueField("max_input_bytes", integerValue(1048576)),

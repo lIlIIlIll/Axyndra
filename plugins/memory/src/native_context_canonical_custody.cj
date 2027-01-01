@@ -1,8 +1,8 @@
 package memory_plugin
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The caller retains the original typed record Strings under its actual
 // input/history ancestor. Only new DOM cells and canonical copies belong here.

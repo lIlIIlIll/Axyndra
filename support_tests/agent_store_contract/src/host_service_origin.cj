@@ -4,8 +4,8 @@ import std.fs.*
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hostOriginValue(request!: String = "host-request-1"): HostServiceOrigin {
     HostServiceOrigin("service.tools", "axyndra:contract",
@@ -184,7 +184,7 @@ func hostServiceOriginGrantAndReceiptContract(): Unit {
         expect(fixture.store.prepareDerivedOperation(OperationId("host-origin-grandchild"), child,
             fixture.run, OperationRootSource.Direct(source), "javascript-service:" + fixture.call.callId + ":grandchild",
             childPlan).isError(), "a service child cannot become a second-level parent or borrow its root's source")
-        settleFixtureDerived(fixture.store, child, childPlan, fixture.run, fixture.operation, VNextOperationReceipt(
+        settleFixtureDerived(fixture.store, child, childPlan, fixture.run, fixture.operation, OperationReceipt(
             "receipt-" + child.value, child, OperationOutcome.Completed, objectValue([]), objectValue([]), 16))
             .value().getOrThrow()
         let execution = Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(
@@ -193,7 +193,7 @@ func hostServiceOriginGrantAndReceiptContract(): Unit {
             CanonicalToolCallId(fixture.call.callId), fixture.plan, OperationAttemptStage.Executing,
             execution, "host-origin-receipt", 17,
             expectedRunId: Some(fixture.run), expectedEpoch: Some(fixture.admission.run.epoch)).value().getOrThrow()
-        expect(result.semanticCommit.isSome() && isStoreCommitted(result.semanticCommit.getOrThrow()),
+        expect(isStoreResolutionCommitted(result),
             "host service settles through the same canonical ToolResult plus Receipt transaction")
         let _ = fixture.runtime.resolveOperation(ItemId("host-origin-duplicate"), fixture.operation,
             CanonicalToolCallId(fixture.call.callId), fixture.plan, OperationAttemptStage.Executing,

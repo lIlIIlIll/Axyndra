@@ -3,7 +3,7 @@ package agent_plugin_registry
 import agent_domain.*
 import agent_extension_runtime.*
 import std.sync.*
-import yjson.*
+import oros.json.*
 
 class PluginRegistryPrivateRowHolder78 {
     let payment: PluginRegistryPrivateDocumentPayment78

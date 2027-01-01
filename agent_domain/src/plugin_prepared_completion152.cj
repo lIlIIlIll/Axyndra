@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Data only. This separate schema contains no effect intent, child, Source,
 // execution admission or Receipt. The actual Host must bind it to the current

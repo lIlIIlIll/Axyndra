@@ -2,8 +2,8 @@ package agent_host_runtime
 
 import agent_domain.*
 import agent_extension_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Explicitly opted-in generic effect classification runs after the normal
 // canonicalizer froze every intent. Old configurations retain their original

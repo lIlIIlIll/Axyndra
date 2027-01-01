@@ -12,8 +12,8 @@ import std.time.*
 import std.collection.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The actual caller holds Prepared values. This comparison cannot manufacture
 // their roots from operation IDs, a lease ID, or a plugin-provided binding.
@@ -52,7 +52,7 @@ func hostManagedChannelContext(context:ToolInvocationContext,parent:PreparedTool
     for(capability in child.operationPlan.requiredCapabilities){
         if(!childContext.capabilities.allows(capability.kind,resource:capability.resource)){
             return hostLifecycleLeaseError("managed_channel.capability_denied")}}
-    if(context.cancellation.isCancelled() || (context.budget.deadlineMillis>0 && agentUtcMillis()>=context.budget.deadlineMillis)){
+    if(context.cancellation.isCancelled() || (ledgerDeadlineMillis(context.budget)>0 && agentUtcMillis()>=ledgerDeadlineMillis(context.budget))){
         return hostLifecycleIoCancelled()}
     Result.Ok(())
 }
@@ -242,7 +242,7 @@ class HostManagedProcessGrant <: HostLifecycleProcessLaunchGrant{
             if((!auxiliary && (cwd!=authoredCwd || executable.resolved!=hostLifecycleText(operation,"executable"))) ||
                 !hostManagedChannelPathVisible(request,hostLifecycleText(plan,"workspace_root"),cwd,true) || !hostManagedChannelPathVisible(request,hostLifecycleText(plan,"workspace_root"),executable.resolved,false)){
                 return hostLifecycleLeaseError("managed_channel.resolved_path_changed")}
-            let resources=request.processLimits;let budgetCeiling=context.budget.processLimits
+            let resources=request.processLimits;let budgetCeiling=context.budget.budget().processLimits
             if(!hostLifecycleResourceFits(resources.maxOutputBytes,budgetCeiling.maxOutputBytes) ||
                 !hostLifecycleResourceFits(resources.addressSpaceBytes,budgetCeiling.addressSpaceBytes) ||
                 !hostLifecycleResourceFits(resources.fileSizeBytes,budgetCeiling.fileSizeBytes) ||

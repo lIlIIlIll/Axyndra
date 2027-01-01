@@ -6,8 +6,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public interface MemoryRetrievalPolicy {
     func retrieve(query: String, records: Array<MemoryV3Record>, options: MemoryV3SearchOptions,

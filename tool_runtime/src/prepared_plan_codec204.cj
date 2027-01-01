@@ -2,8 +2,8 @@ package tool_runtime
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Complete original Store DATA field/order/default/framed codec. Only local
 // names are suffixed; this producer must be prepaid before its first DOM/UTF8

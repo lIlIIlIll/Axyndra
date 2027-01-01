@@ -2,8 +2,8 @@ package dap_plugin
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Business projection only. Paths are supplied by the current, completed
 // Host context-read result. These values neither authorize filesystem access

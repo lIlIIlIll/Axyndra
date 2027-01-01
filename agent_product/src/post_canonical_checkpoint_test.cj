@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_store.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These controls enter the actual Core through ApplicationSession.submit.
 // The fixture provider proposes ToolCalls; the kernel creates their real

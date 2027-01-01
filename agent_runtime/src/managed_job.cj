@@ -2,7 +2,7 @@ package agent_runtime
 
 import agent_domain.*
 import std.sync.*
-import yjson_support.*
+import json_support.*
 
 type ManagedJobOwnerCheck = () -> Result<Unit>
 

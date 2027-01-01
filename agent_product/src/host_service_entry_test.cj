@@ -7,8 +7,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hostServiceEntryTestOrigin(): HostServiceOrigin {
     HostServiceOrigin("fixture.service", "axyndra:service-fixture",
@@ -107,7 +107,7 @@ class ProductHostServiceEntryTests {
     func approvedServiceUsesSystemNoteCanonicalSourceAndSingleReceipt(): Unit {
         let fixture = HostServiceEntryFixture("approved")
         try {
-            let budget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1))
             let output = hostServiceEntryCompleted(fixture.product.vnext.executeHostServiceTool(
                 SessionId("maintenance-approved"), hostServiceEntryTestOrigin(), fixture.ceiling(),
                 fixture.call("service-approved"), approvalDecision: Some(ApprovalDecision.Approve), budget: budget))
@@ -177,7 +177,7 @@ class ProductHostServiceEntryTests {
     func spentServiceBudgetSettlesKnownFailureBeforeExecutorHandoff(): Unit {
         let fixture = HostServiceEntryFixture("budget")
         try {
-            let budget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1))
             budget.reserve(BudgetCharge(toolCalls: 1)).value().getOrThrow()
             let result = fixture.product.vnext.executeHostServiceTool(SessionId("maintenance-spent"),
                 hostServiceEntryTestOrigin(), fixture.ceiling(), fixture.call("spent"),

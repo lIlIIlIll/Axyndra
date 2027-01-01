@@ -3,8 +3,8 @@ package compaction_plugin
 import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // All fields and ordinals below are immutable policy DATA. None is a Source,
 // Receipt, execution permission, canonical boundary or durable checkpoint.

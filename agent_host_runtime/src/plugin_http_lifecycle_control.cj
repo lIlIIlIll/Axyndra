@@ -6,8 +6,8 @@ import agent_store.*
 import tool_runtime.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 type HostHttpServiceStartup = (ToolInvocationContext, PreparedToolInvocation) -> Result<AgentValue>
 
@@ -62,7 +62,7 @@ class HostHttpLifecycleControl <: ToolExecutor {
     }
     func launch(control: HostServiceToolControl, targetContext: ToolInvocationContext, maintenance: SessionId,
         resource: HostManagedHttpResource, action: HostHttpServiceStartup, approval: ApprovalDecision,
-        budget: ExecutionBudget): Result<ToolInvocationResult> {
+        budget: ResourceLedger): Result<ToolInvocationResult> {
         if (maintenance.value == resource.grant.targetThread.value || targetContext.cancellation.isCancelled()) {
             return hostLifecycleLeaseError("plugin.http_service_maintenance_required")
         }

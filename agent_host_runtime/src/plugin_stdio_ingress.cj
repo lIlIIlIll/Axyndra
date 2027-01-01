@@ -7,8 +7,8 @@ import process4cj as ingress_process
 import std.collection.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let hostStdioIngressOwnerLock = Mutex()
 var hostStdioIngressOwned = false
@@ -371,8 +371,8 @@ class HostStdioIngressOwner {
                 objectValue([ValueField("status", textValue("error")), ValueField("code", textValue("external.cancelled"))])
             } else {
                 let executed = control.executeExternalTool(connection, selected.id, selected.call,
-                    budget: ExecutionBudget(maxToolCalls: 32, maxConcurrentTools: 1,
-                        deadlineMillis: min(bindingDeadline(), agentUtcMillis() + 120000)), receivedFrame: Some(selected.frame),
+                    budget: hostLedger(maxToolCalls: Some(32), maxConcurrentTools: 1,
+                        deadlineMillis: Some(min(bindingDeadline(), agentUtcMillis() + 120000))), receivedFrame: Some(selected.frame),
                     dataReturn180: Some(selected.originalCanonicalReturn180()))
                 invocationResult = Some(executed)
                 hostIngressToolOutcome(executed)

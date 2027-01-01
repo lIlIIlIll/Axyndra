@@ -2,7 +2,7 @@ package agent_product
 
 import agent_host_runtime.*
 import agent_domain.*
-import yjson_support.*
+import json_support.*
 
 type ProductPluginDocumentConfiguration = HostPluginDocumentConfiguration
 

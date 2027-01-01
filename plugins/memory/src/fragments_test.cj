@@ -6,8 +6,8 @@ import std.convert.*
 import std.io.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func memoryFragmentTestPart(text: String, offset: Int64, width: Int64): String {
     let bytes = unsafe { text.rawData() }; var end = min(text.size, offset + width)

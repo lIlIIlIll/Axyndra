@@ -26,13 +26,27 @@ class CoreModelInput159 <: ModelInputDataBudget159 {
     var next159: ?CoreModelInput159 = None<CoreModelInput159>
     var debtNext159: ?CoreModelInput159 = None<CoreModelInput159>
     private var originalTaskWitness180: ?OwnedTaskReturnWitness113 = None<OwnedTaskReturnWitness113>
+    private var ownedWrapper180: ?Future<Unit> = None<Future<Unit>>
     private var originalFailure180: ?Exception = None<Exception>
     func bindOriginalTaskWitness180(value: ?OwnedTaskReturnWitness113): Unit {
         lock.lock(); try { originalTaskWitness180 = value } finally { lock.unlock() }
     }
+    func bindOwnedWrapper180(value: Future<Unit>): Unit {
+        lock.lock(); try { ownedWrapper180 = Some(value) } finally { lock.unlock() }
+    }
     private func originalTaskWitnessReturnedFrame180(): Bool {
-        let actual = try { lock.lock(); originalTaskWitness180 } finally { lock.unlock() }
-        match (actual) { case Some(value) => value.allOwnedProducersReturned113(); case None => false }
+        let (actual, wrapper) = try { lock.lock(); (originalTaskWitness180, ownedWrapper180) } finally { lock.unlock() }
+        match (actual) {
+            case Some(value) => if (value.allOwnedProducersReturned113()) { return true }
+            case None => ()
+        }
+        if (!workerFinished.load()) { return false }
+        match (wrapper) {
+            case Some(task) =>
+                try { let _ = task.get(); true }
+                catch (_: Exception) { false }
+            case None => false
+        }
     }
 
 
@@ -150,6 +164,7 @@ class CoreModelInput159 <: ModelInputDataBudget159 {
             match (toolsBorrow159) { case Some(value) => value.returnModelToolsFrame159(); case None => () }
             toolsBorrow159 = None<ModelInputToolsBorrow159>
             originalTaskWitness180 = None<OwnedTaskReturnWitness113>
+            ownedWrapper180 = None<Future<Unit>>
             let value = payment
             payment = None<LogicalJsonOwnerReservation>
             value

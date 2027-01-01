@@ -1,6 +1,6 @@
 [public]
 generic = [
-  "libs/yjson_support",
+  "libs/json_support",
   "libs/jsonrpc4cj",
   "libs/process4cj",
   "libs/mcp4cj",
@@ -52,7 +52,7 @@ packages = [
 ]
 
 [runtime_requirements]
-yjson_support = ["yjson tag 0.1.0"]
+json_support = ["vendored oros", "vendored oros_json_algorithms"]
 jsonrpc4cj = []
 process4cj = ["linux-x86_64", "glibc"]
 mcp4cj = ["Cangjie stdx", "process executable for stdio transport"]
@@ -63,12 +63,12 @@ agent_sdk = []
 axyndra_agent_testkit = []
 
 [stability]
-yjson_support = "pre-1.0 Axyndra JSON integration helpers"
+json_support = "pre-1.0 Axyndra JSON integration helpers"
 jsonrpc4cj = "pre-1.0 public generic"
 process4cj = "pre-1.0 public generic; Linux x86_64 implementation"
 mcp4cj = "pre-1.0 public generic"
 sandbox4cj = "stable public generic; Linux implementation"
 lsp4cj = "stable public generic"
 dap4cj = "stable public generic"
-agent_sdk = "Native source-authoring API 3; existing Native wire SDK 2.1"
-axyndra_agent_testkit = "stable public test seams with documented experimental helpers"
+agent_sdk = "Native source-authoring API 4 (package 5.0.0); existing Native wire SDK 2.1"
+axyndra_agent_testkit = "stable public test seams with documented experimental helpers (package 4.0.0)"

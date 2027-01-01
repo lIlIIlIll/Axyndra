@@ -4,8 +4,8 @@ import agent_domain.*
 import logical_json_payload.LogicalJsonCopiedDisplayAllocation as ImportedLogicalJsonCopiedDisplayAllocation
 import agent_runtime.*
 import agent_tui.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // All scalar/name copies are actual UTF8 copies, including an untruncated
 // preview. No accepted field can keep a large source String backing alive.

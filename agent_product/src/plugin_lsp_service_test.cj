@@ -13,8 +13,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An installed native package and public Product lifecycle entry, never a fake
 // LSP client, internal manager, model decision, channel or Operation authority.
@@ -84,7 +84,7 @@ class LspProductFixture {
     func name(action: String): String { "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".service.stdio." + action }
     func start(thread: String, decision!: ApprovalDecision = ApprovalDecision.Approve): Result<ToolInvocationResult> {
         product.startPluginService(SessionId(thread), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), "stdio", "session", approvalDecision: decision,
-            budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
     }
     func input(text: String, version!: Int64 = 1): AgentValue {
         objectValue([ValueField("documents", listValue([objectValue([ValueField("uri", textValue(uri)), ValueField("version", integerValue(version)),
@@ -93,7 +93,7 @@ class LspProductFixture {
     }
     func call(thread: String, id: String, action: String, input: AgentValue, maxCalls!: Int64 = 2): Result<ToolInvocationResult> {
         product.vnext.executeCanonicalTool(SessionId(thread), productCapabilities(), ToolCall(id, name(action), input),
-            budget: ExecutionBudget(maxToolCalls: maxCalls, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(maxCalls), maxConcurrentTools: 1)))
     }
     func observed(): Array<AgentValue> {
         let bytes = File.readFrom(transcript)
@@ -290,7 +290,7 @@ class PluginLspServiceTests {
             @Expect(fixture.product.pluginServiceStatuses().size, 0)
             let missingPackage = fixture.product.startPluginService(SessionId("lsp-service-missing"),
                 "axyndra:lsp-not-installed", "stdio", "session", approvalDecision: ApprovalDecision.Approve,
-                budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
             @Expect(missingPackage.isError())
             @Expect(missingPackage.error().getOrThrow().code, "plugin.not_found")
             @Expect(fixture.database.scalarInt("SELECT COUNT(*) FROM runs WHERE thread_id='lsp-service-missing'"), 0)

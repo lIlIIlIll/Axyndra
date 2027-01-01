@@ -4,8 +4,8 @@ import std.collection.*
 import std.io.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let BACKEND_SCHEMA = "axyndra.shell-backend/v1"
 // Two UTF-8 edges and an omission count must fit the original 4096-byte result preview.

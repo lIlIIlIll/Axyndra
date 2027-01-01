@@ -1,8 +1,8 @@
 package agent_product
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_store.*
@@ -11,7 +11,7 @@ import std.convert.*
 import std.overflow.*
 import std.deriving.*
 import std.fs.*
-import std.io.*
+import oros.io.MemoryStream
 import std.sync.*
 import std.time.*
 
@@ -258,20 +258,11 @@ public interface MemoryRetrievalPolicy {
         embedding: ?MemoryEmbeddingPort): Result<MemoryV3SearchResult>
 }
 
-// Measure with the same JSON writer so the destination needs exactly one
-// allocation, even for a large escaped scalar. No second String or SQL literal.
-private class MemoryEventByteCount <: OutputStream {
-    var size: Int64 = 0
-    public func write(bytes: Array<Byte>): Unit { size += bytes.size }
-    public func flush(): Unit {}
-}
-
+// Transfer the writer's bytes directly without a second String or SQL literal.
 private func memoryEventBytes(event: AgentValue): Array<Byte> {
-    let count = MemoryEventByteCount()
-    event.writeJson(count)
-    let buffer = ByteBuffer(count.size)
+    let buffer = MemoryStream()
     event.writeJson(buffer)
-    buffer.bytes()
+    buffer.takeBytes()
 }
 
 // Every mutation appends a complete record state to events.jsonl. Replay keeps

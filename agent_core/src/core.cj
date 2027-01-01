@@ -1,8 +1,8 @@
 package agent_core
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_domain.CancellationRegistration as InternalCallCancellationRegistration
@@ -57,19 +57,22 @@ class CoreToolOutputSink <: ToolOutputSink {
     }
 
     public func emit(chunk: ToolOutputChunk): Result<Unit> {
-        // Serialize sequence allocation and durable append for parallel tool waves.
+        let handler: ?((ToolOutputChunk) -> Result<Unit>)
         lock.lock()
         try {
-            match (emitter) {
-                case Some(handler) => handler(chunk)
-                case None => Result.Err(AgentError(
-                    AgentErrorKind.Internal,
-                    "tool.output_sink_unbound",
-                    "Core ToolOutput sink was used before event binding"
-                ))
-            }
+            handler = emitter
         } finally {
             lock.unlock()
+        }
+        // Release CoreToolOutputSink.lock before invoking handler (which serializes
+        // via CoreRunControl.eventLock) to avoid nested lock inversion.
+        match (handler) {
+            case Some(fn) => fn(chunk)
+            case None => Result.Err(AgentError(
+                AgentErrorKind.Internal,
+                "tool.output_sink_unbound",
+                "Core ToolOutput sink was used before event binding"
+            ))
         }
     }
 }
@@ -219,7 +222,7 @@ public class AgentRunRequest {
                         supportedLevels: canonicalNonOffThinkingLevels()
                     )
                 },
-                budget.maxOutputTokens
+                budget.maxRequestOutputTokens
             )
         }
         this.resolverVersion = resolverVersion
@@ -261,11 +264,11 @@ public class AgentRunRequest {
         this.planRequestCustody204 = planRequestCustody204
         this.contextWindow = if (contextWindow > 0) {
             contextWindow
-        } else if (budget.maxInputTokens > Int64.Max - budget.maxOutputTokens -
+        } else if (budget.maxRequestInputTokens > Int64.Max - budget.maxRequestOutputTokens -
             providerSafetyMargin) {
             Int64.Max
         } else {
-            budget.maxInputTokens + budget.maxOutputTokens + providerSafetyMargin
+            budget.maxRequestInputTokens + budget.maxRequestOutputTokens + providerSafetyMargin
         }
         this.toolContext = ToolContextDescriptor(toolContext)
     }
@@ -294,6 +297,7 @@ func requestWithContextSnapshot(request: AgentRunRequest, snapshot: InvocationCo
 public enum AgentRunOutcome {
     Completed(RunSnapshot)
     | AwaitingApproval(RunSnapshot, ApprovalRequest)
+    | Suspended(RunSnapshot, SuspensionReason)
 }
 
 public interface AgentRunner {
@@ -367,6 +371,21 @@ public interface AgentRunner {
         ))
     }
 
+    func resumeSuspended(
+        request: AgentRunRequest,
+        sink: AgentEventSink,
+        expandedBudget: ?ResourceBudget
+    ): Result<AgentRunOutcome> {
+        let _ = request
+        let _ = sink
+        let _ = expandedBudget
+        Result.Err(AgentError(
+            AgentErrorKind.RecoveryRequired,
+            "run.suspend_resume_unavailable",
+            "agent runner does not support resuming a suspended run"
+        ))
+    }
+
     func decide(
         request: AgentRunRequest,
         approval: ApprovalRequest,
@@ -375,162 +394,156 @@ public interface AgentRunner {
     ): Result<AgentRunOutcome>
 }
 
-class BudgetCounter {
-    var modelRequests: Int64
-    var workModelRequests: Int64
-    var drainModelRequests: Int64
-    var inputTokens: Int64
-    var outputTokens: Int64
-    var reasoningTokens: Int64
-    var cacheReadTokens: Int64
-    var cacheWriteTokens: Int64
-    var costMicros: ?Int64
-    var lastInputTokens: Int64
-    var lastOutputTokens: Int64
-    var lastRequestDurationMillis: Int64
-    var toolCalls: Int64
-    var turns: Int64
-    let startedAt: MonoTime
-    let wallStartedAtMillis: Int64
+func modelUsageFromLedger(control: CoreRunControl): ModelUsage {
+    let usage = control.ledger.snapshot()
+    ModelUsage(
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        reasoningTokens: usage.reasoningTokens,
+        cacheReadTokens: usage.cacheReadTokens,
+        cacheWriteTokens: usage.cacheWriteTokens,
+        costMicros: usage.costMicros
+    )
+}
 
-    init(
-        modelRequests!: Int64 = 0,
-        workModelRequests!: Int64 = 0,
-        drainModelRequests!: Int64 = 0,
-        inputTokens!: Int64 = 0,
-        outputTokens!: Int64 = 0,
-        reasoningTokens!: Int64 = 0,
-        cacheReadTokens!: Int64 = 0,
-        cacheWriteTokens!: Int64 = 0,
-        costMicros!: ?Int64 = None,
-        lastInputTokens!: Int64 = 0,
-        lastOutputTokens!: Int64 = 0,
-        lastRequestDurationMillis!: Int64 = 0,
-        toolCalls!: Int64 = 0,
-        turns!: Int64 = 0,
-        restoredWallStart!: ?Int64 = None
-    ) {
-        this.modelRequests = modelRequests
-        this.workModelRequests = workModelRequests
-        this.drainModelRequests = drainModelRequests
-        this.inputTokens = inputTokens
-        this.outputTokens = outputTokens
-        this.reasoningTokens = reasoningTokens
-        this.cacheReadTokens = cacheReadTokens
-        this.cacheWriteTokens = cacheWriteTokens
-        this.costMicros = costMicros
-        this.lastInputTokens = lastInputTokens
-        this.lastOutputTokens = lastOutputTokens
-        this.lastRequestDurationMillis = lastRequestDurationMillis
-        this.toolCalls = toolCalls
-        this.turns = turns
-        match (restoredWallStart) {
-            case None => this.wallStartedAtMillis = agentUtcMillis(); this.startedAt = MonoTime.now()
-            case Some(start) =>
-                let now = agentUtcMillis()
-                if (start < 0 || now < start) { throw IllegalArgumentException("context boundary wall clock moved before its original start") }
-                this.wallStartedAtMillis = start
-                this.startedAt = MonoTime.now() - Duration.millisecond * (now - start)
-        }
-    }
+func snapshotFromControl(
+    request: AgentRunRequest,
+    context: ToolInvocationContext,
+    control: CoreRunControl,
+    status: RunState,
+    summary!: String = "",
+    error!: ?AgentError = None,
+    structuredOutput!: ?AgentValue = None,
+    suspensionReason!: ?SuspensionReason = None,
+    kind!: RunKind = RunKind.Agent
+): RunSnapshot {
+    let usage = control.ledger.snapshot()
+    let recent = control.ledger.recentStats()
+    RunSnapshot(
+        request.runId,
+        request.sessionId,
+        status,
+        sequence: context.currentSequence(),
+        summary: summary,
+        modelRequests: usage.modelRequests,
+        internalModelCalls: usage.internalModelCalls,
+        usage: ModelUsage(
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            reasoningTokens: usage.reasoningTokens,
+            cacheReadTokens: usage.cacheReadTokens,
+            cacheWriteTokens: usage.cacheWriteTokens,
+            costMicros: usage.costMicros
+        ),
+        hasUnknownCost: usage.hasUnknownCost,
+        lastInputTokens: recent.lastInputTokens,
+        lastOutputTokens: recent.lastOutputTokens,
+        lastRequestDurationMillis: recent.lastRequestDurationMillis,
+        toolCalls: usage.toolCalls,
+        turns: usage.workTurns,
+        error: error,
+        structuredOutput: structuredOutput,
+        suspensionReason: suspensionReason,
+        kind: kind
+    )
+}
 
-    func recordModelRequest(mode: BudgetMode): Unit {
-        modelRequests += 1
-        if (mode == BudgetMode.Draining) {
-            drainModelRequests += 1
-        } else {
-            workModelRequests += 1
-        }
-    }
-
-    func accountObservedUsage(usage: ModelUsage): Unit {
-        inputTokens = saturatedModelUsageAdd(inputTokens, usage.inputTokens)
-        outputTokens = saturatedModelUsageAdd(outputTokens, usage.outputTokens)
-        reasoningTokens = saturatedModelUsageAdd(reasoningTokens, usage.reasoningTokens)
-        cacheReadTokens = saturatedModelUsageAdd(cacheReadTokens, usage.cacheReadTokens)
-        cacheWriteTokens = saturatedModelUsageAdd(cacheWriteTokens, usage.cacheWriteTokens)
-        costMicros = match ((costMicros, usage.costMicros)) {
-            case (Some(total), Some(value)) => Some(saturatedModelUsageAdd(total, value))
-            case (cost, None) => cost
-            case (None, Some(value)) => Some(value)
-        }
-        lastInputTokens = usage.inputTokens
-        lastOutputTokens = usage.outputTokens
-    }
-
-    // Every provider attempt, including one that fails after consuming
-    // tokens, uses the same per-request ceilings. The observed facts remain
-    // in the counter even when the attempt is rejected.
-    func accountAttemptUsage(
-        usage: ModelUsage,
-        budget: ResourceBudget
-    ): Result<Unit> {
-        accountObservedUsage(usage)
-        if (usage.inputTokens > budget.maxInputTokens) {
-            return budgetError("input_tokens")
-        }
-        if (usage.outputTokens > budget.maxOutputTokens) {
-            return budgetError("output_tokens")
-        }
-        Result.Ok(())
-    }
-
-
-    // Token budgets are per-request ceilings: maxInputTokens / maxOutputTokens
-    // bound a single model request (the API's reported usage for that turn).
-    // The counters keep accumulating for usage reporting, but a long multi-turn
-    // session must never be killed just because history accumulated — that is
-    // what context compaction (maxContextMessages) is for.
-    func accountReply(
-        reply: ModelReply,
-        budget: ResourceBudget,
-        pricing: ?ModelPricing,
-        durationMillis: Int64
-    ): Result<Unit> {
-        let requestCost: ?Int64 = match (pricing) {
-            case Some(value) => priceModelUsage(reply.usage, value)
-            case None => reply.usage.costMicros
-        }
-        accountObservedUsage(ModelUsage(
-            inputTokens: reply.inputTokens,
-            outputTokens: reply.outputTokens,
-            reasoningTokens: reply.reasoningTokens,
-            cacheReadTokens: reply.cacheReadTokens,
-            cacheWriteTokens: reply.cacheWriteTokens,
-            costMicros: requestCost
+func checkPerRequestTokenCeilings(usage: ModelUsage, budget: ResourceBudget): Result<Unit> {
+    if (usage.inputTokens > budget.maxRequestInputTokens) {
+        return Result.Err(AgentError(
+            AgentErrorKind.BudgetExceeded,
+            "run.budget_exceeded",
+            "agent resource budget exceeded",
+            fields: [ErrorField("resource", "input_tokens")]
         ))
-        lastRequestDurationMillis = max(0, durationMillis)
-        if (reply.inputTokens > budget.maxInputTokens) {
-            return budgetError("input_tokens")
-        }
-        if (reply.outputTokens > budget.maxOutputTokens) {
-            return budgetError("output_tokens")
-        }
-        Result.Ok(())
     }
-
-    func usage(): ModelUsage {
-        ModelUsage(
-            inputTokens: inputTokens,
-            outputTokens: outputTokens,
-            reasoningTokens: reasoningTokens,
-            cacheReadTokens: cacheReadTokens,
-            cacheWriteTokens: cacheWriteTokens,
-            costMicros: costMicros
-        )
+    if (usage.outputTokens > budget.maxRequestOutputTokens) {
+        return Result.Err(AgentError(
+            AgentErrorKind.BudgetExceeded,
+            "run.budget_exceeded",
+            "agent resource budget exceeded",
+            fields: [ErrorField("resource", "output_tokens")]
+        ))
     }
+    Result.Ok(())
+}
 
+func isRunLevelBudgetExceeded(error: AgentError): Bool {
+    if (error.kind != AgentErrorKind.BudgetExceeded) { return false }
+    error.code == "budget.turns_exceeded" ||
+        error.code == "budget.model_requests_exceeded" ||
+        error.code == "budget.tool_calls_exceeded" ||
+        error.code == "budget.input_tokens_exceeded" ||
+        error.code == "budget.total_input_tokens_exceeded" ||
+        error.code == "budget.output_tokens_exceeded" ||
+        error.code == "budget.total_output_tokens_exceeded" ||
+        error.code == "budget.total_tokens_exceeded" ||
+        error.code == "budget.cost_exceeded" ||
+        error.code == "budget.deadline_exceeded" ||
+        error.code == "budget.wall_time_exceeded"
+}
 
-    private func budgetError(resource: String): Result<Unit> {
-        Result.Err(
-            AgentError(
-                AgentErrorKind.BudgetExceeded,
-                "run.budget_exceeded",
-                "agent resource budget exceeded",
-                fields: [ErrorField("resource", resource)]
-            )
-        )
+func budgetViolationFromError(control: CoreRunControl, error: AgentError): BudgetViolation {
+    match (control.ledger.exhaustedViolation()) {
+        case Some(violation) => violation
+        case None =>
+            let dimension = match (error.code) {
+                case "budget.turns_exceeded" => BudgetDimension.WorkTurns
+                case "budget.model_requests_exceeded" => BudgetDimension.ModelRequests
+                case "budget.tool_calls_exceeded" => BudgetDimension.ToolCalls
+                case "budget.input_tokens_exceeded" | "budget.total_input_tokens_exceeded" => BudgetDimension.InputTokens
+                case "budget.output_tokens_exceeded" | "budget.total_output_tokens_exceeded" => BudgetDimension.OutputTokens
+                case "budget.total_tokens_exceeded" => BudgetDimension.TotalTokens
+                case "budget.cost_exceeded" => BudgetDimension.Cost
+                case _ => BudgetDimension.Deadline
+            }
+            BudgetViolation(dimension, 0, 0, error.code)
     }
+}
+
+func recordMainModelUsageSample(
+    control: CoreRunControl,
+    request: AgentRunRequest,
+    usage: ModelUsage,
+    attemptId!: String = "",
+    originBinding!: ?RunBinding = None
+): Result<Unit> {
+    let active = control.runtime.activeBinding()
+    let binding = match (active) {
+        case Some(value) =>
+            if (value.runId.value == control.runId.value &&
+                (control.boundEpoch.isNone() || value.epoch == control.boundEpoch.getOrThrow())) {
+                value
+            } else {
+                match (originBinding) {
+                    case Some(orig) => orig
+                    case None =>
+                        return Result.Err(AgentError(
+                            AgentErrorKind.Conflict,
+                            "run.usage_epoch_stale",
+                            "model usage sample belongs to a replaced Run or epoch"
+                        ))
+                }
+            }
+        case None =>
+            match (originBinding) {
+                case Some(orig) => orig
+                case None => return Result.Ok(())
+            }
+    }
+    let requestOrdinal = max(1, control.ledger.snapshot().modelRequests)
+    control.runtime.recordModelUsage(RunModelUsageSample(
+        binding.threadId,
+        binding.turnId,
+        binding.runId,
+        binding.epoch,
+        requestOrdinal,
+        ModelLaneRole.Main,
+        0,
+        usage,
+        agentUtcMillis(),
+        attemptId: attemptId
+    ))
 }
 
 func saturatedModelUsageAdd(left: Int64, right: Int64): Int64 {
@@ -923,8 +936,8 @@ public class AgentCore <: AgentRunner {
             let result = match (continuation) {
             case Some(value) => runtime.startContinuationTurn(value.admission, value.preparation.requestSnapshot(),
                 value.preparation.lane, request.contextSnapshot, coreBudgetSnapshot(request.budget),
-                createdAtMillis: agentUtcMillis(), deadlineMillis: request.budget.deadlineMillis,
-                parentCancellation: Some(control.source.token))
+                createdAtMillis: agentUtcMillis(), deadlineMillis: request.budget.deadlineMillis.getOrDefault({ => 0 }),
+                parentCancellation: Some(control.source.token), budget: request.budget, ledger: Some(control.ledger))
             case None => startTurnWithPrivateLane159(runtime, request, semanticTurnId, user, control)
             }
             if (result.isOk()) { match (restriction) {
@@ -939,6 +952,7 @@ public class AgentCore <: AgentRunner {
                 finishControl(request.runId)
                 return Result.Err(error)
         }
+        control.bindEpoch(active.epoch)
         // The legacy preparer receives the actual Context and remains open.
         // The narrow port receives no Context/ModelLane. Its private producer
         // can be tracked here; an open sequence below still keeps it Held.
@@ -960,8 +974,12 @@ public class AgentCore <: AgentRunner {
             match (contextFrame) { case Some(frame) =>
                 // Scoped hook return ends only that callback's loan. Other
                 // Pipeline interfaces can still retain this private Context;
-                // typed failures keep their original conservative payment.
-                if (result.isOk()) { frame.returnedPrivateHelper159() } else { frame.holdUnknown159() }
+                // non-cancelled failures keep their conservative payment.
+                let cleanReturn = match (result) {
+                    case Result.Ok(_) => true
+                    case Result.Err(error) => error.kind == AgentErrorKind.Cancelled
+                }
+                if (cleanReturn) { frame.returnedPrivateHelper159() } else { frame.holdUnknown159() }
                 case None => () }
             control.collectReturnedModelInputs159()
             result
@@ -991,8 +1009,12 @@ public class AgentCore <: AgentRunner {
             match (contextFrame) { case Some(frame) =>
                 // Scoped hook return ends only that callback's loan. Other
                 // Pipeline interfaces can still retain this private Context;
-                // typed failures keep their original conservative payment.
-                if (result.isOk()) { frame.returnedPrivateHelper159() } else { frame.holdUnknown159() }
+                // non-cancelled failures keep their conservative payment.
+                let cleanReturn = match (result) {
+                    case Result.Ok(_) => true
+                    case Result.Err(error) => error.kind == AgentErrorKind.Cancelled
+                }
+                if (cleanReturn) { frame.returnedPrivateHelper159() } else { frame.holdUnknown159() }
                 case None => () }
             control.collectReturnedModelInputs159()
             result
@@ -1023,12 +1045,14 @@ public class AgentCore <: AgentRunner {
             case Result.Err(error) =>
                 let settled = runtime.finish(RunState.Failed, 1000,
                     reason: "initial run snapshot persistence failed")
-                match (settled) {
-                    case Result.Ok(value) => value.run.returnOwnedLaneView159()
-                    case Result.Err(_) => ()
+                let finalErr = match (settled) {
+                    case Result.Ok(value) =>
+                        value.run.returnOwnedLaneView159()
+                        error
+                    case Result.Err(settleError) => settleError
                 }
                 finishControl(request.runId)
-                return Result.Err(error)
+                return Result.Err(finalErr)
         }
         let toolOutputSink = CoreToolOutputSink()
         let context = ToolInvocationContext(
@@ -1094,7 +1118,7 @@ public class AgentCore <: AgentRunner {
             }
             match (runs.bindAcceptedContextRequest(request.runId, request.sessionId, active.epoch,
                 if (continuation.isSome()) { ThreadItemContent.SystemNote("Host continuation") } else { coreUserContent(user) },
-                initialContextRequestValue(request, active.epoch), agentUtcMillis())) {
+                runRequestSnapshotFrom(request), request.executionLaneId, agentUtcMillis())) {
                 case Result.Err(error) => return fail(request, context, control, error, sink)
                 case Result.Ok(_) => () }
             match (queueContextReadUpdate(request.runId, active.epoch,
@@ -1103,7 +1127,7 @@ public class AgentCore <: AgentRunner {
                 case Result.Err(error) => return fail(request, context, control, error, sink)
                 case Result.Ok(_) => () }
         }
-        continueRun(request, context, control, BudgetCounter(), sink)
+        continueRun(request, context, control, sink)
     }
 
     private func startTurnWithPrivateLane159(runtime: AgentThreadRuntime, request: AgentRunRequest,
@@ -1121,8 +1145,9 @@ public class AgentCore <: AgentRunner {
         runtime.startTurn(semanticTurnId, request.runId,
             match (request.queuedInitiator113) { case Some(value) => ItemId(value.entryId.value); case None => ItemId("user-" + request.runId.value) },
             coreUserContent(user), lane, request.contextSnapshot, executionLaneId: request.executionLaneId,
-            createdAtMillis: agentUtcMillis(), deadlineMillis: request.budget.deadlineMillis,
-            parentCancellation: Some(control.source.token), runBudgetSnapshot: coreBudgetSnapshot(request.budget),
+            createdAtMillis: agentUtcMillis(), deadlineMillis: request.budget.deadlineMillis.getOrDefault({ => 0 }),
+            parentCancellation: Some(control.source.token), budget: request.budget, ledger: Some(control.ledger),
+            runBudgetSnapshot: coreBudgetSnapshot(request.budget),
             queuedInitiator113: request.queuedInitiator113, queuedInputPayment113: request.queuedInputPayment113)
     }
 
@@ -1140,49 +1165,68 @@ public class AgentCore <: AgentRunner {
             case Result.Ok(Some(value)) => value
             case Result.Ok(None) => return Result.Err(coreContextBoundaryError("no current context boundary"))
             case Result.Err(error) => return Result.Err(error) }
-        let data = boundary.data()
-        let restored = try { coreContextBoundaryRequestFromValue(contextBoundaryField(data, "request"), interactions: request.interactions, ownedEvents: request.ownedEvents, callerCancellation180: request.callerCancellation180) }
-            catch (error: Exception) { return Result.Err(coreContextBoundaryError(error.message)) }
+        let state = boundary.state
+        let restored = try {
+            requestFromSnapshot(
+                boundary.continuation.runId,
+                SessionId(state.threadId.value),
+                boundary.continuation.laneId,
+                boundary.request,
+                interactions: request.interactions,
+                toolContext: request.toolContext,
+                ownedEvents: request.ownedEvents,
+                callerCancellation180: request.callerCancellation180,
+                planRequestCustody204: request.planRequestCustody204
+            )
+        } catch (error: Exception) {
+            return Result.Err(coreContextBoundaryError(error.message))
+        }
         let durable = requestWithContextSnapshot(restored, restored.contextSnapshot, custody204: request.planRequestCustody204)
+        let deadlineExpired = match (durable.budget.deadlineMillis) {
+            case Some(limit) => limit > 0 && agentUtcMillis() >= limit
+            case None => false
+        }
         if (durable.runId.value != request.runId.value || durable.sessionId.value != request.sessionId.value ||
             durable.resolverVersion != MODEL_POLICY_RESOLUTION_VERSION ||
             durable.modelCapabilitiesSnapshot.snapshotSchemaVersion != MODEL_CAPABILITY_SNAPSHOT_VERSION ||
-            controls.find(durable.runId).isSome() ||
-            (durable.budget.deadlineMillis > 0 && agentUtcMillis() >= durable.budget.deadlineMillis)) {
+            controls.find(durable.runId).isSome() || deadlineExpired) {
             return Result.Err(coreContextBoundaryError("boundary is cancelled, expired, already owned, or incompatible")) }
         let snapshot = match (runs.find(durable.runId)) { case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
-        let usage = contextBoundaryUsage(contextBoundaryField(data, "usage"))
-        let counter = try { coreContextBoundaryCounter(contextBoundaryField(data, "counter"), restoredWallStart: Some(contextBoundaryInteger(data, "wall_start_millis"))) }
-            catch (error: Exception) { return Result.Err(coreContextBoundaryError(error.message)) }
-        if (durable.budget.maxWallMillis > 0 &&
-            (MonoTime.now() - counter.startedAt).toMilliseconds() >= durable.budget.maxWallMillis) {
-            return Result.Err(coreContextBoundaryError("original wall-time budget expired during restart")) }
-        let state = try { coreContextBoundaryToolState(contextBoundaryField(data, "tool_loop_state")) }
-            catch (error: Exception) { return Result.Err(coreContextBoundaryError(error.message)) }
-        if (usage.turns != counter.turns || usage.modelRequests != counter.workModelRequests ||
-            usage.drainModelRequests != counter.drainModelRequests || usage.inputTokens != counter.inputTokens ||
-            usage.outputTokens != counter.outputTokens || usage.toolCalls != counter.toolCalls || usage.activeTools != 0) {
-            return Result.Err(coreContextBoundaryError("full boundary counter and ledger disagree")) }
-        let control = match (controlForResume(durable, snapshot, modelRecovery: true, initialUsage: Some(usage))) {
+        if (state.wallStartMillis < 0 || agentUtcMillis() < state.wallStartMillis) {
+            return Result.Err(coreContextBoundaryError("context boundary wall clock moved before its original start"))
+        }
+        if (let Some(maxWall) <- durable.budget.maxWallMillis) {
+            if (maxWall >= 0 && (agentUtcMillis() - state.wallStartMillis) >= maxWall) {
+                return Result.Err(coreContextBoundaryError("original wall-time budget expired during restart"))
+            }
+        }
+        if (state.usage.activeTools != 0) {
+            return Result.Err(coreContextBoundaryError("context boundary cannot retain active tools"))
+        }
+        let toolState = coreContextBoundaryToolState(boundary.continuation.toolLoopState)
+        let control = match (controlForResume(durable, snapshot, modelRecovery: true, initialUsage: Some(state.usage))) {
             case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
-        try { control.restoreContextBoundaryControl(contextBoundaryField(data, "control")) }
-            catch (error: Exception) { finishControl(durable.runId); return Result.Err(coreContextBoundaryError(error.message)) }
+        let effectiveDurable = requestWithEffectiveBudget(durable, control.ledger.budget())
+        try {
+            control.restoreContextBoundaryState(state)
+            control.restoreWallStart(state.wallStartMillis)
+        } catch (error: Exception) { finishControl(effectiveDurable.runId); return Result.Err(coreContextBoundaryError(error.message)) }
         let owner = control.runtime.activeRunOwned159().getOrThrow()
         let result = withPrivateCoreContextFrame159(control, { contextFrame =>
-            resumeContextBoundaryFrame240(durable, boundary, data, snapshot, counter, state,
+            resumeContextBoundaryFrame240(effectiveDurable, boundary, state, snapshot, toolState,
                 control, owner.snapshot159(), sink, contextFrame)
         })
         owner.returnActiveRunFrame159()
         result
     }
     private func resumeContextBoundaryFrame240(durable: AgentRunRequest,
-        boundary: RunContextBoundary, data: AgentValue, snapshot: RunSnapshot,
-        counter: BudgetCounter, state: CoreToolLoopState, control: CoreRunControl,
+        boundary: RunContextBoundary, state: ContextBoundaryState, snapshot: RunSnapshot,
+        toolState: CoreToolLoopState, control: CoreRunControl,
         active: ActiveRunSnapshot, sink: AgentEventSink, contextFrame: ?CoreContextFrame159): Result<AgentRunOutcome> {
-        if (active.epoch != contextBoundaryInteger(data, "epoch") || active.executionLaneId.value != boundary.continuation.laneId.value ||
-            contextReadProjectionDigest(active.contextSnapshot) != contextBoundaryText(data, "context_digest") ||
-            contextReadProjectionDigest(durable.contextSnapshot) != contextBoundaryText(data, "context_digest") ||
-            !active.lane.snapshotDigestEquals159(contextBoundaryText(data, "lane_digest"))) {
+        if (active.epoch != state.epoch || active.executionLaneId.value != boundary.continuation.laneId.value ||
+            contextReadProjectionDigest(active.contextSnapshot) != state.contextDigest ||
+            contextReadProjectionDigest(durable.contextSnapshot) != state.contextDigest ||
+            !active.lane.snapshotDigestEquals159(state.laneDigest)) {
             finishControl(durable.runId); return Result.Err(coreContextBoundaryError("actual recovered Thread enclosure changed")) }
         if (!coreCatalogMatchesLane159(catalog, active.lane, durable.capabilities, ThreadId(durable.sessionId.value))) {
             finishControl(durable.runId); return Result.Err(coreContextBoundaryError("current catalog changed since the frozen context cut")) }
@@ -1200,8 +1244,8 @@ public class AgentCore <: AgentRunner {
         match (contextFrame) { case Some(frame) => frame.capture159(context); case None => () }
         bindToolOutputSink(context, control, sink, output)
         bindBudgetChargeHandler(context, control, sink)
-        continueRun(durable, context, control, counter, sink, toolLoopState: Some(state),
-            resumedPaidTurn: contextBoundaryText(data, "point") == "turn_reserved")
+        continueRun(durable, context, control, sink, toolLoopState: Some(toolState),
+            resumedPaidTurn: state.point == ContextBoundaryPoint.TurnReserved)
     }
 
     public func resume(
@@ -1216,23 +1260,24 @@ public class AgentCore <: AgentRunner {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
-        if (continuation.kind != RunContinuationKind.RunningModel) {
-            return Result.Err(AgentError(
-                AgentErrorKind.RecoveryRequired,
-                "run.model_continuation_kind_invalid",
-                "durable continuation is not a running model execution"
-            ))
-        }
-        let checkpoint = match (continuation.runningModel) {
+        let checkpoint = match (continuation.modelCheckpoint()) {
             case Some(value) => value
             case None => return Result.Err(AgentError(
                 AgentErrorKind.RecoveryRequired,
-                "run.model_checkpoint_missing",
-                "running model continuation has no checkpoint"
+                "run.model_continuation_kind_invalid",
+                "durable continuation does not have a model execution checkpoint"
             ))
         }
-        if (continuation.resolverVersion != MODEL_POLICY_RESOLUTION_VERSION ||
-            match (continuation.modelCapabilitiesSnapshot) {
+        let reqSnap = match (continuation.request) {
+            case Some(value) => value
+            case None => return Result.Err(AgentError(
+                AgentErrorKind.RecoveryRequired,
+                "run.request_snapshot_missing",
+                "durable model continuation has no frozen request snapshot"
+            ))
+        }
+        if (reqSnap.resolverVersion != MODEL_POLICY_RESOLUTION_VERSION ||
+            match (reqSnap.modelCapabilitiesSnapshot) {
                 case Some(value) => value.snapshotSchemaVersion != MODEL_CAPABILITY_SNAPSHOT_VERSION
                 case None => true
             }) {
@@ -1251,8 +1296,10 @@ public class AgentCore <: AgentRunner {
             ))
         }
         let durableRequest = try { requestFromContinuation(
-            continuation, interactions: request.interactions,
-            toolContext: request.toolContext, planRequestCustody204: request.planRequestCustody204
+            continuation, request.sessionId, interactions: request.interactions,
+            toolContext: request.toolContext, ownedEvents: request.ownedEvents,
+            callerCancellation180: request.callerCancellation180,
+            planRequestCustody204: request.planRequestCustody204
         ) } catch (_: Exception) {
             return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
                 "context.snapshot_unsupported_or_invalid",
@@ -1269,9 +1316,6 @@ public class AgentCore <: AgentRunner {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
-        // The exact pre-HTTP policy/dispatch events are committed independently
-        // of the product Run snapshot. Resume from the durable event head so a
-        // restarted process cannot reuse an already committed sequence number.
         let resumeSequence = match (runs.events(
             durableRequest.runId, snapshot.sequence
         )) {
@@ -1279,34 +1323,18 @@ public class AgentCore <: AgentRunner {
             case Result.Err(error) => return Result.Err(error)
         }
         let control = match (controlForResume(
-            durableRequest, snapshot, modelRecovery: true,
-            initialUsage: Some(ExecutionUsage(
-                turns: checkpoint.turns,
-                modelRequests: checkpoint.workModelRequests,
-                drainModelRequests: checkpoint.drainModelRequests,
-                toolCalls: checkpoint.toolCalls,
-                inputTokens: checkpoint.inputTokens,
-                outputTokens: checkpoint.outputTokens,
-                costMicros: match (checkpoint.costMicros) {
-                    case Some(value) => value
-                    case None => 0
-                }
-            ))
+            durableRequest, snapshot, modelRecovery: true
         )) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
-        // Restore the request's actual budget class before any replay charge.
-        // A checkpoint can be taken on the last ordinary work turn, so turns
-        // alone cannot infer whether the next request is work or drain.
-        if (checkpoint.requestBudgetClass == BudgetChargeClass.Drain) {
-            control.restoreDraining()
-        }
+        let effectiveResumeRequest = requestWithEffectiveBudget(durableRequest, control.ledger.budget())
         let runToolSet = match (coreActiveRunToolLane159(control.runtime)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
         withPrivateCoreContextFrame159(control, { contextFrame =>
+        let durableRequest = effectiveResumeRequest
         let toolOutputSink = CoreToolOutputSink()
         let context = ToolInvocationContext(
             durableRequest.runId, durableRequest.sessionId,
@@ -1326,37 +1354,13 @@ public class AgentCore <: AgentRunner {
         match (contextFrame) { case Some(frame) => frame.capture159(context); case None => () }
         bindToolOutputSink(context, control, sink, toolOutputSink)
         bindBudgetChargeHandler(context, control, sink)
-        let counter = BudgetCounter(
-            modelRequests: checkpoint.modelRequests,
-            workModelRequests: checkpoint.workModelRequests,
-            drainModelRequests: checkpoint.drainModelRequests,
-            inputTokens: checkpoint.inputTokens,
-            outputTokens: checkpoint.outputTokens,
-            reasoningTokens: checkpoint.reasoningTokens,
-            cacheReadTokens: checkpoint.cacheReadTokens,
-            cacheWriteTokens: checkpoint.cacheWriteTokens,
-            costMicros: checkpoint.costMicros,
-            lastInputTokens: checkpoint.lastInputTokens,
-            lastOutputTokens: checkpoint.lastOutputTokens,
-            lastRequestDurationMillis: checkpoint.lastRequestDurationMillis,
-            toolCalls: checkpoint.toolCalls,
-            turns: checkpoint.turns
-        )
-        let resumedToolState = CoreToolLoopState()
-        resumedToolState.consecutiveCapabilityDenials =
-            checkpoint.consecutiveCapabilityDenials
-        resumedToolState.lastCapabilityDeniedTool =
-            checkpoint.lastCapabilityDeniedTool
+        let resumedToolState = coreContextBoundaryToolState(continuation.toolLoopState)
         let storedAttempt = match (runs.modelAttempt(checkpoint.activeAttemptId)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return fail(
-                durableRequest, context, control, error, sink, counter: Some(counter)
+                durableRequest, context, control, error, sink
             )
         }
-        // An empty snapshot means the Attempt crashed before it froze a
-        // transcript. There is nothing to restore, so recovery rebuilds the
-        // request from the frozen checkpoint instead of refusing the Attempt;
-        // a present snapshot must still validate.
         if (storedAttempt.transcriptSnapshot != "" &&
             !model.validateTranscriptSnapshot(storedAttempt.transcriptSnapshot)) {
             return fail(
@@ -1365,7 +1369,7 @@ public class AgentCore <: AgentRunner {
                     AgentErrorKind.RecoveryRequired,
                     "model.attempt_replay_binding_invalid",
                     "durable model Attempt transcript snapshot cannot be restored"
-                ), sink, counter: Some(counter)
+                ), sink
             )
         }
         if (storedAttempt.semanticRequestDigest != checkpoint.semanticRequestDigest ||
@@ -1377,7 +1381,7 @@ public class AgentCore <: AgentRunner {
                     AgentErrorKind.RecoveryRequired,
                     "model.attempt_replay_binding_invalid",
                     "durable model Attempt does not match its frozen checkpoint"
-                ), sink, counter: Some(counter)
+                ), sink
             )
         }
         match (modelDecisionRuntime.uncommittedDecision(durableRequest.runId)) {
@@ -1391,7 +1395,7 @@ public class AgentCore <: AgentRunner {
                             AgentErrorKind.RecoveryRequired,
                             "model.decision_attempt_binding_invalid",
                             "durable Model Decision does not match the active checkpoint"
-                        ), sink, counter: Some(counter)
+                        ), sink
                     )
                 }
                 match (storedAttempt.replayBarrier) {
@@ -1402,8 +1406,7 @@ public class AgentCore <: AgentRunner {
                     )) {
                         case Result.Ok(_) => ()
                         case Result.Err(error) => return fail(
-                            durableRequest, context, control, error, sink,
-                            counter: Some(counter)
+                            durableRequest, context, control, error, sink
                         )
                     }
                     case ModelAttemptReplayBarrier.ProviderTerminal |
@@ -1414,35 +1417,48 @@ public class AgentCore <: AgentRunner {
                             AgentErrorKind.RecoveryRequired,
                             "model.decision_replay_barrier_invalid",
                             "durable Model Decision has an incompatible replay barrier"
-                        ), sink, counter: Some(counter)
+                        ), sink
+                    )
+                }
+                let alreadyAccounted = match (runs.hasRecordedModelUsage(
+                    durableRequest.runId, checkpoint.activeAttemptId.value
+                )) {
+                    case Result.Ok(value) => value
+                    case Result.Err(error) => return fail(
+                        durableRequest, context, control, error, sink
+                    )
+                }
+                if (alreadyAccounted) {
+                    return continueRun(
+                        durableRequest, context, control, sink,
+                        toolLoopState: Some(resumedToolState)
                     )
                 }
                 match (reserveBudget(
                     control, context, BudgetCharge(modelRequests: 1), sink
                 )) {
-                    case Result.Ok(_) =>
-                        counter.recordModelRequest(control.budgetMode())
+                    case Result.Ok(_) => ()
                     case Result.Err(error) => return fail(
-                        durableRequest, context, control, error, sink,
-                        counter: Some(counter)
+                        durableRequest, context, control, error, sink
                     )
                 }
                 match (accountRecoveredReply(
-                    durableRequest, recovered.reply, checkpoint, counter,
+                    durableRequest, recovered.reply, checkpoint,
                     context, control, sink
                 )) {
                     case Result.Ok(_) => return continueRun(
-                        durableRequest, context, control, counter, sink,
+                        durableRequest, context, control, sink,
                         toolLoopState: Some(resumedToolState)
                     )
-                    case Result.Err(error) => return fail(
-                        durableRequest, context, control, error, sink,
-                        counter: Some(counter)
-                    )
+                    case Result.Err(error) =>
+                        if (isRunLevelBudgetExceeded(error)) {
+                            return suspendRun(durableRequest, context, control, budgetViolationFromError(control, error), sink)
+                        }
+                        return fail(durableRequest, context, control, error, sink)
                 }
             case Result.Ok(None) => ()
             case Result.Err(error) => return fail(
-                durableRequest, context, control, error, sink, counter: Some(counter)
+                durableRequest, context, control, error, sink
             )
         }
         if (storedAttempt.replayBarrier != ModelAttemptReplayBarrier.NoBarrier) {
@@ -1452,7 +1468,7 @@ public class AgentCore <: AgentRunner {
                     AgentErrorKind.RecoveryRequired,
                     "model.attempt_replay_binding_invalid",
                     "durable model Attempt is not safe to resume"
-                ), sink, counter: Some(counter)
+                ), sink
             )
         }
         var attemptId = storedAttempt.id
@@ -1463,7 +1479,7 @@ public class AgentCore <: AgentRunner {
         )) {
             case Result.Ok(value) => value
             case Result.Err(error) => return fail(
-                durableRequest, context, control, error, sink, counter: Some(counter)
+                durableRequest, context, control, error, sink
             )
         }
         if (storedAttempt.transcriptSnapshot != "") {
@@ -1478,15 +1494,18 @@ public class AgentCore <: AgentRunner {
                         AgentErrorKind.RecoveryRequired,
                         "model.attempt_replay_binding_invalid",
                         "current model adapter does not reproduce the frozen transcript snapshot"
-                    ), sink, counter: Some(counter)
+                    ), sink
                 )
             }
         }
         if (storedAttempt.dispatchState == ModelAttemptDispatchState.DispatchClaimed) {
+            let deadlineReached = match (durableRequest.budget.deadlineMillis) {
+                case Some(limit) => limit > 0 && agentUtcMillis() >= limit
+                case None => false
+            }
             if (!durableRequest.autoRetry || !control.recoveryPolicy180.enabled() ||
                 control.recoveryPolicy180.maxRecoveryRetries == 0 || storedAttempt.attemptNo != 1 ||
-                (durableRequest.budget.deadlineMillis > 0 &&
-                    agentUtcMillis() >= durableRequest.budget.deadlineMillis)) {
+                deadlineReached) {
                 return Result.Err(AgentError(
                     AgentErrorKind.RecoveryRequired,
                     "model.restart_retry_not_allowed",
@@ -1502,7 +1521,7 @@ public class AgentCore <: AgentRunner {
             executionPolicyReason = attemptPolicyReasonName(policy.reason)
             match (persistModelAttemptBeforeRequest(
                 durableRequest, checkpoint.semanticRequestId, attemptId, attemptNo,
-                Some(storedAttempt.id), policy, modelRequest, counter,
+                Some(storedAttempt.id), policy, modelRequest,
                 context, control, sink, resumedToolState,
                 restartParent: Some(storedAttempt)
             )) {
@@ -1510,10 +1529,7 @@ public class AgentCore <: AgentRunner {
                 case Result.Err(error) => return if (
                     error.kind == AgentErrorKind.RecoveryRequired
                 ) { Result.Err(error) } else {
-                    fail(
-                        durableRequest, context, control, error, sink,
-                        counter: Some(counter)
-                    )
+                    fail(durableRequest, context, control, error, sink)
                 }
             }
         } else if (storedAttempt.dispatchState != ModelAttemptDispatchState.Prepared) {
@@ -1523,7 +1539,7 @@ public class AgentCore <: AgentRunner {
                     AgentErrorKind.RecoveryRequired,
                     "model.attempt_dispatch_state_unknown",
                     "unrecognized model Attempt dispatch state cannot be replayed"
-                ), sink, counter: Some(counter)
+                ), sink
             )
         }
         match (reserveBudget(
@@ -1531,41 +1547,43 @@ public class AgentCore <: AgentRunner {
             requestId: Some(RequestId(modelRequest.requestId))
         )) {
             case Result.Ok(_) => ()
-            case Result.Err(error) => return fail(
-                durableRequest, context, control, error, sink, counter: Some(counter)
-            )
+            case Result.Err(error) =>
+                if (isRunLevelBudgetExceeded(error)) {
+                    return suspendRun(durableRequest, context, control, budgetViolationFromError(control, error), sink)
+                }
+                return fail(durableRequest, context, control, error, sink)
         }
         match (reserveBudget(
             control, context, BudgetCharge(modelRequests: 1), sink,
             requestId: Some(RequestId(modelRequest.requestId))
         )) {
-            case Result.Ok(_) =>
-                counter.recordModelRequest(control.budgetMode())
-            case Result.Err(error) => return fail(
-                durableRequest, context, control, error, sink, counter: Some(counter)
-            )
+            case Result.Ok(_) => ()
+            case Result.Err(error) =>
+                if (isRunLevelBudgetExceeded(error)) {
+                    return suspendRun(durableRequest, context, control, budgetViolationFromError(control, error), sink)
+                }
+                return fail(durableRequest, context, control, error, sink)
         }
         match (claimModelAttemptBeforeRequest(
             attemptId, checkpoint.semanticRequestId, context, control, sink
         )) {
             case Result.Ok(_) => ()
-            case Result.Err(error) => return if (
-                error.kind == AgentErrorKind.RecoveryRequired
-            ) { Result.Err(error) } else {
-                fail(
-                    durableRequest, context, control, error, sink,
-                    counter: Some(counter)
-                )
-            }
+            case Result.Err(error) =>
+                let _ = control.ledger.releaseReservation(BudgetCharge(modelRequests: 1))
+                return if (
+                    error.kind == AgentErrorKind.RecoveryRequired
+                ) { Result.Err(error) } else {
+                    fail(durableRequest, context, control, error, sink)
+                }
         }
         let dispatched = match (dispatchClaimedModelAttempt(
-            durableRequest, counter, modelRequest, attemptNo,
+            durableRequest, modelRequest, attemptNo,
             checkpoint.semanticRequestId, attemptId, executionPolicyReason,
             context, control, sink
         )) {
             case Result.Ok(value) => value
             case Result.Err(error) => return fail(
-                durableRequest, context, control, error, sink, counter: Some(counter)
+                durableRequest, context, control, error, sink
             )
         }
         let execution = dispatched.execution
@@ -1577,36 +1595,38 @@ public class AgentCore <: AgentRunner {
         )) {
             case Result.Ok(_) => ()
             case Result.Err(error) => return fail(
-                durableRequest, context, control, error, sink,
-                counter: Some(counter)
+                durableRequest, context, control, error, sink
             )
         }
         let durable = recordDurableDecisionLifecycle(
             durableResultForAttempt(
                 durableRequest, checkpoint.semanticRequestId, attemptId, result,
-                RequestId(modelRequest.requestId), counter, context, control, sink
+                RequestId(modelRequest.requestId), context, control, sink
             ),
             context, control, checkpoint.semanticRequestId, attemptId, sink
         )
         match (durable) {
             case Result.Ok(value) =>
                 match (accountRecoveredReply(
-                    durableRequest, value.reply, checkpoint, counter,
+                    durableRequest, value.reply, checkpoint,
                     context, control, sink,
                     durationMillis: max(0, (MonoTime.now() - started).toMilliseconds()),
-                    usageRequestId: modelRequest.requestId
+                    usageRequestId: modelRequest.requestId,
+                    attemptId: attemptId.value
                 )) {
                     case Result.Ok(_) => continueRun(
-                        durableRequest, context, control, counter, sink,
+                        durableRequest, context, control, sink,
                         toolLoopState: Some(resumedToolState)
                     )
-                    case Result.Err(error) => fail(
-                        durableRequest, context, control, error, sink,
-                        counter: Some(counter)
-                    )
+                    case Result.Err(error) =>
+                        if (isRunLevelBudgetExceeded(error)) {
+                            suspendRun(durableRequest, context, control, budgetViolationFromError(control, error), sink)
+                        } else {
+                            fail(durableRequest, context, control, error, sink)
+                        }
                 }
             case Result.Err(error) => fail(
-                durableRequest, context, control, error, sink, counter: Some(counter)
+                durableRequest, context, control, error, sink
             )
         }
         })
@@ -1616,48 +1636,370 @@ public class AgentCore <: AgentRunner {
         resume(request, {_ => ()})
     }
 
+    public func resumeSuspended(
+        request: AgentRunRequest,
+        sink: AgentEventSink,
+        expandedBudget: ?ResourceBudget
+    ): Result<AgentRunOutcome> {
+        withPlanRequestFrame204(request, { => resumeSuspendedFrame204(request, sink, expandedBudget) })
+    }
+
+    private func resumeSuspendedFrame204(
+        request: AgentRunRequest,
+        sink: AgentEventSink,
+        expandedBudget: ?ResourceBudget
+    ): Result<AgentRunOutcome> {
+        let snapshot = match (runs.find(request.runId)) {
+            case Result.Ok(value) => value
+            case Result.Err(error) => return Result.Err(error)
+        }
+        if (snapshot.sessionId.value != request.sessionId.value) {
+            return Result.Err(AgentError(
+                AgentErrorKind.Conflict,
+                "run.session_mismatch",
+                "suspended run belongs to a different session"
+            ))
+        }
+        let continuation = match (runs.continuation(request.runId)) {
+            case Result.Ok(value) => value
+            case Result.Err(error) => return Result.Err(error)
+        }
+        match (interpretRunContinuation(continuation)) {
+            case Result.Ok(ContinuationAction.ResumeSuspended(_)) => ()
+            case _ => return Result.Err(AgentError(
+                AgentErrorKind.RecoveryRequired,
+                "run.suspended_continuation_invalid",
+                "durable continuation phase is not Suspended"
+            ))
+        }
+        // Canonical run_continuations phase is Suspended; reject only if
+        // app_snapshot already reflects a terminal state (never strand a Run
+        // whose process crashed between canonical suspend and app_snapshot save).
+        if (isTerminalRunState(snapshot.status)) {
+            return Result.Err(AgentError(
+                AgentErrorKind.Conflict,
+                "run.not_suspended",
+                "terminal run cannot be resumed from Suspended"
+            ))
+        }
+        let restoredReq = try {
+            requestFromContinuation(
+                continuation, request.sessionId,
+                interactions: request.interactions,
+                toolContext: request.toolContext,
+                ownedEvents: request.ownedEvents,
+                callerCancellation180: request.callerCancellation180,
+                planRequestCustody204: request.planRequestCustody204
+            )
+        } catch (_: Exception) {
+            return Result.Err(AgentError(
+                AgentErrorKind.RecoveryRequired,
+                "context.snapshot_unsupported_or_invalid",
+                "suspended continuation contains an invalid request snapshot"
+            ))
+        }
+        let runtime = match (threadRuntimes.recover(
+            ThreadId(restoredReq.sessionId.value), coreWorkspaceId(restoredReq)
+        )) {
+            case Result.Ok(value) => value
+            case Result.Err(error) => return Result.Err(error)
+        }
+        let persistedBudget = match (runtime.suspendedRunSpec()) {
+            case Some(spec) => spec.budget
+            case None => restoredReq.budget
+        }
+        let effectiveBudget = expandedBudget ?? persistedBudget
+        let durableRequest = AgentRunRequest(
+            restoredReq.runId, restoredReq.sessionId, restoredReq.model, restoredReq.prompt,
+            system: restoredReq.system, thinking: restoredReq.thinking,
+            userRequestedThinking: restoredReq.requestedPolicy.userRequestedThinking,
+            thinkingSource: restoredReq.requestedPolicy.thinkingSource,
+            modelCapabilitiesSnapshot: Some(restoredReq.modelCapabilitiesSnapshot),
+            resolverVersion: restoredReq.resolverVersion,
+            capabilities: restoredReq.capabilities, budget: effectiveBudget,
+            interactions: restoredReq.interactions,
+            approvalModeOverride: restoredReq.approvalModeOverride,
+            autoRetry: restoredReq.autoRetry,
+            callerCancellation180: restoredReq.callerCancellation180,
+            serviceTier: restoredReq.serviceTier, pricing: restoredReq.pricing,
+            imageInputs: restoredReq.imageInputs,
+            structuredOutput: restoredReq.structuredOutput,
+            cachePolicy: restoredReq.cachePolicy, cacheKey: restoredReq.cacheKey,
+            parallelToolCalls: restoredReq.parallelToolCalls,
+            toolContext: restoredReq.toolContext,
+            contextSnapshot: restoredReq.contextSnapshot,
+            contextWindow: restoredReq.contextWindow,
+            providerSafetyMargin: restoredReq.providerSafetyMargin,
+            executionLaneId: restoredReq.executionLaneId,
+            ownedEvents: restoredReq.ownedEvents,
+            planContextFacts: restoredReq.planContextFacts,
+            planRequestCustody204: restoredReq.planRequestCustody204
+        )
+        let durableSuspendedUsage: ?ExecutionUsage = match (runtime.suspendedRunSpec()) {
+            case Some(spec) => Some(spec.restoredUsage)
+            case None => None
+        }
+        let restoredUsage = match (durableSuspendedUsage) {
+            case Some(durable) =>
+                let durableHasModel = durable.modelRequests > 0 || durable.internalModelCalls > 0 ||
+                    durable.inputTokens > 0 || durable.outputTokens > 0 || durable.hasUnknownCost ||
+                    durable.knownCostMicros > 0 || !durable.settledChild.isEmpty()
+                if (durableHasModel) {
+                    let unknown = durable.hasUnknownCost || snapshot.hasUnknownCost
+                    let knownCost = max(durable.knownCostMicros, snapshot.costMicros ?? 0)
+                    ExecutionUsage(
+                        workTurns: max(durable.workTurns, snapshot.turns),
+                        modelRequests: durable.modelRequests,
+                        internalModelCalls: durable.internalModelCalls,
+                        toolCalls: max(durable.toolCalls, snapshot.toolCalls),
+                        inputTokens: durable.inputTokens,
+                        outputTokens: durable.outputTokens,
+                        reasoningTokens: durable.reasoningTokens,
+                        cacheReadTokens: durable.cacheReadTokens,
+                        cacheWriteTokens: durable.cacheWriteTokens,
+                        costMicros: if (unknown) { None } else { durable.costMicros },
+                        hasUnknownCost: unknown,
+                        knownCostMicros: knownCost,
+                        settledChild: durable.settledChild
+                    )
+                } else {
+                    ExecutionUsage(
+                        workTurns: max(durable.workTurns, snapshot.turns),
+                        modelRequests: snapshot.modelRequests,
+                        internalModelCalls: snapshot.internalModelCalls,
+                        toolCalls: max(durable.toolCalls, snapshot.toolCalls),
+                        inputTokens: snapshot.inputTokens,
+                        outputTokens: snapshot.outputTokens,
+                        reasoningTokens: snapshot.reasoningTokens,
+                        cacheReadTokens: snapshot.cacheReadTokens,
+                        cacheWriteTokens: snapshot.cacheWriteTokens,
+                        costMicros: if (snapshot.hasUnknownCost) { None } else { snapshot.costMicros },
+                        hasUnknownCost: snapshot.hasUnknownCost,
+                        knownCostMicros: snapshot.costMicros ?? 0,
+                        settledChild: durable.settledChild
+                    )
+                }
+            case None => ExecutionUsage(
+                workTurns: snapshot.turns,
+                modelRequests: snapshot.modelRequests,
+                internalModelCalls: snapshot.internalModelCalls,
+                toolCalls: snapshot.toolCalls,
+                inputTokens: snapshot.inputTokens,
+                outputTokens: snapshot.outputTokens,
+                reasoningTokens: snapshot.reasoningTokens,
+                cacheReadTokens: snapshot.cacheReadTokens,
+                cacheWriteTokens: snapshot.cacheWriteTokens,
+                costMicros: if (snapshot.hasUnknownCost) { None } else { snapshot.costMicros },
+                hasUnknownCost: snapshot.hasUnknownCost,
+                knownCostMicros: snapshot.costMicros ?? 0
+            )
+        }
+        let restoredStats = match (runtime.suspendedRunSpec()) {
+            case Some(spec) => match (spec.restoredStats) {
+                case Some(stats) => stats
+                case None => RecentModelStats(
+                    lastInputTokens: snapshot.lastInputTokens,
+                    lastOutputTokens: snapshot.lastOutputTokens,
+                    lastRequestDurationMillis: snapshot.lastRequestDurationMillis
+                )
+            }
+            case None => RecentModelStats(
+                lastInputTokens: snapshot.lastInputTokens,
+                lastOutputTokens: snapshot.lastOutputTokens,
+                lastRequestDurationMillis: snapshot.lastRequestDurationMillis
+            )
+        }
+        if (controls.find(durableRequest.runId).isSome()) {
+            return Result.Err(AgentError(
+                AgentErrorKind.Conflict,
+                "run.already_active",
+                "run already has an active in-process control"
+            ))
+        }
+        let meta = coreOwnedControlMetadata(runtime)
+        let turnId = meta.thread.activeTurnId.getOrDefault({ => continuation.turnId })
+        var freshFallbackLane: ?ModelLane = None
+        let lane = match (runtime.suspendedRunSpec()) {
+            case Some(spec) => spec.lane
+            case None =>
+                let built = coreModelLane(durableRequest, catalog)
+                freshFallbackLane = Some(built)
+                built
+        }
+        let carriedUsageEntries = match (runtime.suspendedRunSpec()) {
+            case Some(spec) => spec.recordedUsageEntries
+            case None => Array<RecordedModelUsageEntry>()
+        }
+        let recoveredSpec = RecoveredRunSpec(
+            turnId, durableRequest.runId, meta.activeEpoch, RunState.Suspended,
+            runtime.lastTransitionSequence(), lane, durableRequest.contextSnapshot,
+            budget: effectiveBudget,
+            restoredUsage: restoredUsage,
+            restoredStats: Some(restoredStats),
+            deadlineMillis: effectiveBudget.deadlineMillis.getOrDefault({ => 0 }),
+            executionLaneId: durableRequest.executionLaneId,
+            startedAtMillis: runtime.activeStartedAtMillis(),
+            recordedUsageEntries: carriedUsageEntries
+        )
+        let activeSnap = try {
+            match (runtime.resumeSuspended(
+                recoveredSpec,
+                expandedBudget: expandedBudget,
+                expandedBudgetSnapshot: coreBudgetSnapshot(effectiveBudget)
+            )) {
+                case Result.Ok(active) => active
+                case Result.Err(error) => return Result.Err(error)
+            }
+        } finally {
+            if (let Some(fallbackLane) <- freshFallbackLane) {
+                fallbackLane.returnOwnedLaneFrame159()
+            }
+        }
+        let settlePreControlError = { error: AgentError =>
+            match (runtime.finish(
+                RunState.RecoveryRequired, 1000,
+                reason: error.code,
+                expectedRunId: Some(durableRequest.runId),
+                expectedEpoch: Some(activeSnap.epoch)
+            )) {
+                case Result.Ok(settlement) => settlement.run.returnOwnedLaneView159()
+                case Result.Err(_) => ()
+            }
+        }
+        try {
+            let control = CoreRunControl(
+                durableRequest.runId, effectiveBudget, runtime,
+                initial: RunState.Running,
+                turns: restoredUsage.workTurns, modelRequests: restoredUsage.modelRequests,
+                callerCancellation180: durableRequest.callerCancellation180,
+                recoveryPolicy180: modelAttemptRecoveryForSettings180(durableRequest.toolContext.executionSettings180, modelAttemptRecovery),
+                requestCustody204: durableRequest.planRequestCustody204,
+                initialBudget: Some(restoredReq.budget)
+            )
+            let _ = control.ledger.restore(restoredUsage, stats: restoredStats)
+            let _ = control.ledger.expandBudget(effectiveBudget)
+            let resumedWallStart = runtime.activeStartedAtMillis()
+            if (resumedWallStart > 0) { control.restoreWallStart(resumedWallStart) }
+            match (control.bindRuntimeCancellation(activeSnap.epoch)) {
+                case Result.Err(error) =>
+                    control.rejectBeforeRuntimeInvocation204()
+                    control.close()
+                    settlePreControlError(error)
+                    return Result.Err(error)
+                case Result.Ok(_) => ()
+            }
+            match (controls.add(control)) {
+                case Result.Err(error) =>
+                    control.rejectBeforeRuntimeInvocation204()
+                    control.close()
+                    settlePreControlError(error)
+                    return Result.Err(error)
+                case Result.Ok(_) => ()
+            }
+            control.bindCancellation(model, tools)
+            let settlePostResumeError = { error: AgentError =>
+                let _ = control.finish(RunState.RecoveryRequired, reason: error.code)
+                finishControl(durableRequest.runId)
+            }
+            let resumeSequence = match (runs.events(durableRequest.runId, snapshot.sequence)) {
+                case Result.Ok(page) => max(snapshot.sequence, page.nextSequence - 1)
+                case Result.Err(error) => settlePostResumeError(error); return Result.Err(error)
+            }
+            let resumedSnapshot = RunSnapshot(
+                durableRequest.runId, durableRequest.sessionId, RunState.Running,
+                sequence: resumeSequence, summary: "resumed from suspended",
+                modelRequests: restoredUsage.modelRequests,
+                internalModelCalls: restoredUsage.internalModelCalls,
+                usage: restoredUsage.toModelUsage(),
+                hasUnknownCost: restoredUsage.hasUnknownCost,
+                lastInputTokens: restoredStats.lastInputTokens,
+                lastOutputTokens: restoredStats.lastOutputTokens,
+                lastRequestDurationMillis: restoredStats.lastRequestDurationMillis,
+                toolCalls: restoredUsage.toolCalls, turns: restoredUsage.workTurns
+            )
+            match (runs.save(resumedSnapshot)) {
+                case Result.Err(error) => settlePostResumeError(error); return Result.Err(error)
+                case Result.Ok(_) => ()
+            }
+            let runToolSet = match (coreActiveRunToolLane159(control.runtime)) {
+                case Result.Ok(value) => value
+                case Result.Err(error) => settlePostResumeError(error); return Result.Err(error)
+            }
+            let toolState = coreContextBoundaryToolState(continuation.toolLoopState)
+            withPrivateCoreContextFrame159(control, { contextFrame =>
+                let toolOutputSink = CoreToolOutputSink()
+                let context = ToolInvocationContext(
+                    durableRequest.runId, durableRequest.sessionId,
+                    durableRequest.capabilities, sequence: resumeSequence,
+                    epoch: activeSnap.epoch,
+                    toolContext: durableRequest.toolContext,
+                    cancellation: control.source.token,
+                    approvalModeOverride: durableRequest.approvalModeOverride,
+                    outputSink: toolOutputSink,
+                    budget: control.ledger,
+                    budgetModeFn: Some({ => control.budgetMode() }),
+                    contextProjection: durableRequest.contextSnapshot,
+                    toolSetSnapshot: runToolSet.legacyToolSetSnapshot159(),
+                    ownedToolSetSnapshot159: runToolSet.forkOwnedToolSetSnapshot159()
+                )
+                runToolSet.returnOwnedLaneFrame159()
+                match (contextFrame) { case Some(frame) => frame.capture159(context); case None => () }
+                bindToolOutputSink(context, control, sink, toolOutputSink)
+                bindBudgetChargeHandler(context, control, sink)
+                continueRun(durableRequest, context, control, sink, toolLoopState: Some(toolState))
+            })
+        } finally {
+            activeSnap.returnOwnedLaneView159()
+        }
+    }
+
     private func accountRecoveredReply(
         request: AgentRunRequest,
         reply: ModelReply,
-        checkpoint: RunningModelCheckpoint,
-        counter: BudgetCounter,
+        checkpoint: ModelCheckpoint,
         context: ToolInvocationContext,
         control: CoreRunControl,
         sink: AgentEventSink,
         durationMillis!: Int64 = -1,
-        usageRequestId!: String = ""
+        usageRequestId!: String = "",
+        attemptId!: String = ""
     ): Result<Unit> {
         let duration = if (durationMillis >= 0) {
             durationMillis
         } else {
             max(0, agentUtcMillis() - checkpoint.requestStartedAtMillis)
         }
+        let effectiveAttemptId = if (attemptId == "") {
+            checkpoint.activeAttemptId.value
+        } else { attemptId }
         let observedUsage = accountedModelAttemptUsage(reply, request.pricing)
-        match (counter.accountReply(reply, request.budget, request.pricing, duration)) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) =>
-                let _ = control.ledger.recordObservedUsage(observedUsage)
-                return Result.Err(error)
-        }
-        let cost = match (observedUsage.costMicros) {
-            case Some(value) => value
-            case None => 0
-        }
         let stableRequestId = RequestId(if (usageRequestId == "") {
             checkpoint.stableRequestId
         } else { usageRequestId })
-        match (reserveBudget(
-            control,
-            context,
-            BudgetCharge(
-                inputTokens: reply.inputTokens,
-                outputTokens: reply.outputTokens,
-                costMicros: cost
-            ),
-            sink,
-            requestId: Some(stableRequestId),
-            observedUsage: Some(observedUsage)
+        let usageSnapshot = match (control.ledger.recordObservedUsage(
+            observedUsage, requestKey: effectiveAttemptId, durationMillis: duration
         )) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(value) => value
+        }
+        match (recordMainModelUsageSample(
+            control, request, observedUsage, attemptId: effectiveAttemptId
+        )) {
+            case Result.Ok(_) => ()
+            case Result.Err(error) => return Result.Err(error)
+        }
+        match (checkPerRequestTokenCeilings(observedUsage, request.budget)) {
+            case Result.Ok(_) => ()
+            case Result.Err(error) => return Result.Err(error)
+        }
+        let _ = emitTyped(
+            context,
+            control,
+            AgentEventPayload.BudgetUpdated(usageSnapshot),
+            sink,
+            requestId: Some(stableRequestId)
+        )
+        match (control.ledger.checkCumulativeLimits()) {
             case Result.Ok(_) => ()
             case Result.Err(error) => return Result.Err(error)
         }
@@ -1730,11 +2072,15 @@ public class AgentCore <: AgentRunner {
             case Result.Ok(_) => ()
             case Result.Err(error) => return Result.Err(error)
         }
-        let durableApproval = continuation.approval
+        let durableApproval = continuation.approvalCheckpoint().getOrThrow().request
         let durableRequest = try { requestFromContinuation(
             continuation,
+            request.sessionId,
             interactions: request.interactions,
-            toolContext: request.toolContext, planRequestCustody204: request.planRequestCustody204
+            toolContext: request.toolContext,
+            ownedEvents: request.ownedEvents,
+            callerCancellation180: request.callerCancellation180,
+            planRequestCustody204: request.planRequestCustody204
         ) } catch (_: Exception) {
             return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
                 "context.snapshot_unsupported_or_invalid",
@@ -1867,6 +2213,7 @@ public class AgentCore <: AgentRunner {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
+        let effectiveDecideRequest = requestWithEffectiveBudget(durableRequest, control.ledger.budget())
         let resumedProjection = match (control.pendingOwnedExecutionFor(durableApproval.operationId)) {
             case Some(pending) =>
                 if (pending.publication.projectionDigest != contextReadProjectionDigest(contextProjection) ||
@@ -1882,6 +2229,7 @@ public class AgentCore <: AgentRunner {
         }
         let frozenDecisionSequence159 = sequence
         withPrivateCoreContextFrame159(control, { contextFrame =>
+        let durableRequest = effectiveDecideRequest
         let toolOutputSink = CoreToolOutputSink()
         let context = ToolInvocationContext(
             durableRequest.runId,
@@ -2081,26 +2429,6 @@ public class AgentCore <: AgentRunner {
         }
         updateCoreToolLoopState(resumedToolState, durableApproval.toolName, outcome)
         } finally { releaseToolInvocationPayload(Result.Ok(outcome)) }
-        // RunSnapshot carries only the total, so the split is restored from the
-        // ledger's own drain count: work = total - drain keeps the invariant
-        // without inventing a class for requests the snapshot cannot attribute.
-        let resumedCounter = BudgetCounter(
-            modelRequests: decisionSnapshot.modelRequests,
-            workModelRequests: decisionSnapshot.modelRequests -
-                min(decisionSnapshot.modelRequests, control.ledger.snapshot().drainModelRequests),
-            drainModelRequests: min(decisionSnapshot.modelRequests, control.ledger.snapshot().drainModelRequests),
-            inputTokens: decisionSnapshot.inputTokens,
-            outputTokens: decisionSnapshot.outputTokens,
-            reasoningTokens: decisionSnapshot.reasoningTokens,
-            cacheReadTokens: decisionSnapshot.cacheReadTokens,
-            cacheWriteTokens: decisionSnapshot.cacheWriteTokens,
-            costMicros: decisionSnapshot.costMicros,
-            lastInputTokens: decisionSnapshot.lastInputTokens,
-            lastOutputTokens: decisionSnapshot.lastOutputTokens,
-            lastRequestDurationMillis: decisionSnapshot.lastRequestDurationMillis,
-            toolCalls: decisionSnapshot.toolCalls,
-            turns: decisionSnapshot.turns
-        )
         let pending = match (pendingCommittedToolCalls(control)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return fail(
@@ -2108,8 +2436,7 @@ public class AgentCore <: AgentRunner {
                 context,
                 control,
                 error,
-                sink,
-                counter: Some(resumedCounter)
+                sink
             )
         }
         if (!pending.isEmpty()) {
@@ -2117,7 +2444,6 @@ public class AgentCore <: AgentRunner {
                 durableRequest,
                 context,
                 control,
-                resumedCounter,
                 pending,
                 sink,
                 resumedToolState
@@ -2127,8 +2453,7 @@ public class AgentCore <: AgentRunner {
                     context,
                     control,
                     error,
-                    sink,
-                    counter: Some(resumedCounter)
+                    sink
                 )
                 case Result.Ok(Some(nextApproval)) => return Result.Ok(nextApproval)
                 case Result.Ok(None) => ()
@@ -2154,15 +2479,13 @@ public class AgentCore <: AgentRunner {
                         )
                     ]
                 ),
-                sink,
-                counter: Some(resumedCounter)
+                sink
             )
         }
         continueRun(
             durableRequest,
             context,
             control,
-            resumedCounter,
             sink,
             toolLoopState: Some(resumedToolState)
         )
@@ -2181,14 +2504,13 @@ public class AgentCore <: AgentRunner {
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        counter: BudgetCounter,
         sink: AgentEventSink,
         toolLoopState: CoreToolLoopState
     ): Result<?AgentRunOutcome> {
         let recoveredDecision = match (modelDecisionRuntime.uncommittedDecision(request.runId)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return optionalOutcome(fail(
-                request, context, control, error, sink, counter: Some(counter)
+                request, context, control, error, sink
             ))
         }
         match (recoveredDecision) {
@@ -2198,7 +2520,7 @@ public class AgentCore <: AgentRunner {
                 )) {
                     case Result.Ok(value) => value
                     case Result.Err(error) => return optionalOutcome(fail(
-                        request, context, control, error, sink, counter: Some(counter)
+                        request, context, control, error, sink
                     ))
                 }
                 let _ = emitAttemptLifecycle(
@@ -2211,21 +2533,25 @@ public class AgentCore <: AgentRunner {
                 )) {
                     case Result.Ok(_) => ()
                     case Result.Err(error) => return optionalOutcome(fail(
-                        request, context, control, error, sink, counter: Some(counter)
+                        request, context, control, error, sink
                     ))
                 }
                 if (recoveredCalls.isEmpty()) {
                     return optionalOutcome(completeRecoveredDecision(
-                        request, context, control, counter, decision, sink
+                        request, context, control, decision, sink
                     ))
                 }
                 match (runToolCalls(
-                    request, context, control, counter, recoveredCalls, sink,
+                    request, context, control, recoveredCalls, sink,
                     toolLoopState
                 )) {
-                    case Result.Err(error) => return optionalOutcome(fail(
-                        request, context, control, error, sink, counter: Some(counter)
-                    ))
+                    case Result.Err(error) =>
+                        if (isRunLevelBudgetExceeded(error)) {
+                            return optionalOutcome(suspendRun(
+                                request, context, control, budgetViolationFromError(control, error), sink
+                            ))
+                        }
+                        return optionalOutcome(fail(request, context, control, error, sink))
                     case Result.Ok(Some(outcome)) => return Result.Ok(Some(outcome))
                     case Result.Ok(None) => ()
                 }
@@ -2234,17 +2560,21 @@ public class AgentCore <: AgentRunner {
         let canonicalPending = match (pendingCommittedToolCalls(control)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return optionalOutcome(fail(
-                request, context, control, error, sink, counter: Some(counter)
+                request, context, control, error, sink
             ))
         }
         if (!canonicalPending.isEmpty()) {
             match (runToolCalls(
-                request, context, control, counter, canonicalPending, sink,
+                request, context, control, canonicalPending, sink,
                 toolLoopState
             )) {
-                case Result.Err(error) => return optionalOutcome(fail(
-                    request, context, control, error, sink, counter: Some(counter)
-                ))
+                case Result.Err(error) =>
+                    if (isRunLevelBudgetExceeded(error)) {
+                        return optionalOutcome(suspendRun(
+                            request, context, control, budgetViolationFromError(control, error), sink
+                        ))
+                    }
+                    return optionalOutcome(fail(request, context, control, error, sink))
                 case Result.Ok(Some(outcome)) => return Result.Ok(Some(outcome))
                 case Result.Ok(None) => ()
             }
@@ -2265,11 +2595,9 @@ public class AgentCore <: AgentRunner {
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        counter: BudgetCounter,
         reply: ModelReply,
         turnId: TurnId,
-        sink: AgentEventSink,
-        drained!: Bool = false
+        sink: AgentEventSink
     ): Result<?AgentRunOutcome> {
         if (control.source.token.isCancelled() || isRunCancelled(request.runId)) {
             return optionalOutcome(cancelledRun(request, context, control, sink))
@@ -2301,25 +2629,14 @@ public class AgentCore <: AgentRunner {
         match (coreRequirePlanComplete(tools, catalog, request)) {
             case Result.Ok(_) => ()
             case Result.Err(error) =>
-                return optionalOutcome(fail(request, context, control, error, sink, counter: Some(counter)))
+                return optionalOutcome(fail(request, context, control, error, sink))
         }
-        let completed = RunSnapshot(
-            request.runId,
-            request.sessionId,
+        let completed = snapshotFromControl(
+            request,
+            context,
+            control,
             RunState.Completed,
-            sequence: context.currentSequence(),
-            summary: if (drained) {
-                "budget drained: " + reply.stopReason
-            } else {
-                reply.stopReason
-            },
-            modelRequests: counter.modelRequests,
-            usage: counter.usage(),
-            lastInputTokens: counter.lastInputTokens,
-            lastOutputTokens: counter.lastOutputTokens,
-            lastRequestDurationMillis: counter.lastRequestDurationMillis,
-            toolCalls: counter.toolCalls,
-            turns: counter.turns,
+            summary: reply.stopReason,
             structuredOutput: reply.structuredOutput
         )
         let transition = match (control.finish(
@@ -2332,19 +2649,18 @@ public class AgentCore <: AgentRunner {
                 context,
                 control,
                 error,
-                sink,
-                counter: Some(counter)
+                sink
             ))
         }
         if (transition.to != RunState.Completed) {
             return optionalOutcome(fail(request, context, control,
                 AgentError(AgentErrorKind.RecoveryRequired, "run.owned_work_unsettled",
                     "owned work prevented successful Run settlement"),
-                sink, counter: Some(counter)))
+                sink))
         }
         match (coreFinishPlan(tools, catalog, request)) {
             case Result.Ok(_) => ()
-            case Result.Err(error) => return optionalOutcome(fail(request, context, control, error, sink, counter: Some(counter)))
+            case Result.Err(error) => return optionalOutcome(fail(request, context, control, error, sink))
         }
         match (runs.save(completed)) {
             case Result.Ok(_) => ()
@@ -2385,8 +2701,7 @@ public class AgentCore <: AgentRunner {
     private func buildBoundedModelRequest(
         request: AgentRunRequest,
         history: Array<ModelMessage>,
-        control: CoreRunControl,
-        drainFinalization!: Bool = false
+        control: CoreRunControl
     ): Result<PreparedModelRequest> {
         match (validateContextSnapshotUse(request.contextSnapshot)) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
@@ -2397,12 +2712,8 @@ public class AgentCore <: AgentRunner {
             case Result.Err(error) => return Result.Err(error)
         }
         let consumer = match (planOwner) { case Some(value) => Some(value.beginConsumer204()); case None => None<PlanExecutionReadConsumer204> }
-        let built = try { buildBoundedPlanRequestFrame204(request, history, control, drainFinalization, planOwner, consumer) }
+        let built = try { buildBoundedPlanRequestFrame204(request, history, control, planOwner, consumer) }
         catch (_: ModelToolCopyInvoiceRefused204) {
-            // The exact prepay helper and its private source/copy selection
-            // frames have returned without constructing a definition carrier.
-            // Only their DATA loans may return here; no task/provider/effect
-            // ACK or exception message is inferred from this typed refusal.
             match (consumer) { case Some(value) => value.returnConsumerFrame204(); case None => () }
             match (planOwner) { case Some(value) => value.closeAfterCaller204(); case None => () }
             return Result.Err(AgentError(AgentErrorKind.BudgetExceeded, "model.request_data_failed",
@@ -2412,26 +2723,18 @@ public class AgentCore <: AgentRunner {
             match (planOwner) { case Some(value) => value.holdUnknownConsumer204(); case None => () }
             throw error
         }
-        // No borrowed state alias survives the complete construction helper.
         match (consumer) { case Some(value) => value.returnConsumerFrame204(); case None => () }
         match (planOwner) { case Some(value) => value.closeAfterCaller204(); case None => () }
         built
     }
 
     private func buildBoundedPlanRequestFrame204(request: AgentRunRequest, history: Array<ModelMessage>,
-        control: CoreRunControl, drainFinalization: Bool, planOwner: ?PlanExecutionReadOwner204,
+        control: CoreRunControl, planOwner: ?PlanExecutionReadOwner204,
         consumer: ?PlanExecutionReadConsumer204): Result<PreparedModelRequest> {
         let planState = match (consumer) { case Some(value) => Some(value.value204()); case None => None<AgentValue> }
-        // The drain finalization is a control-plane request: no tool surface,
-        // NoTools choice, and a bounded wrap-up instruction. It must never be
-        // able to start shell, edit, git, network, or any other side effect.
-        var tools159 = if (drainFinalization) {
-            (None<OwnedModelTools159>, Array<ModelToolDefinition>())
-        } else {
-            match (coreModelToolsForRequest159(control.runtime, ThreadId(request.sessionId.value), planState, request.toolContext.planReviewControl, tools)) {
-                case Result.Err(error) => return Result.Err(error)
-                case Result.Ok(value) => value
-            }
+        var tools159 = match (coreModelToolsForRequest159(control.runtime, ThreadId(request.sessionId.value), planState, request.toolContext.planReviewControl, tools)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(value) => value
         }
         let ownedTools159 = tools159[0]
         var requestTools = tools159[1]
@@ -2444,7 +2747,7 @@ public class AgentCore <: AgentRunner {
             case None => None<CorePlanRequestData204>
         }
         let built = buildBoundedModelRequestFrame159(request, history, control,
-            requestTools, ownedTools159, drainFinalization, planState, planData)
+            requestTools, ownedTools159, planState, planData)
         match (built) {
             case Result.Err(_) =>
                 requestTools = Array<ModelToolDefinition>()
@@ -2459,22 +2762,11 @@ public class AgentCore <: AgentRunner {
     private func buildBoundedModelRequestFrame159(request: AgentRunRequest,
         history: Array<ModelMessage>, control: CoreRunControl,
         requestTools: Array<ModelToolDefinition>, ownedTools159: ?OwnedModelTools159,
-        drainFinalization: Bool, planState: ?AgentValue, planData: ?CorePlanRequestData204): Result<PreparedModelRequest> {
-        let baseSystem = systemWithContextSnapshot(
+        planState: ?AgentValue, planData: ?CorePlanRequestData204): Result<PreparedModelRequest> {
+        let effectiveSystem = systemWithContextSnapshot(
             request.system,
             request.contextSnapshot
         ) + corePlanInstructions(planState)
-        let effectiveSystem = if (drainFinalization) {
-            baseSystem +
-                "\n\n[BUDGET DRAINING] The work-turn budget is exhausted. Do " +
-                "not investigate new problems and do not call tools. Summarize " +
-                "the work already completed, the key verifications already " +
-                "performed, what remains unfinished, the current blockers, and " +
-                "the exact next step for a future resume. Never claim " +
-                "unfinished work as complete."
-        } else {
-            baseSystem
-        }
         let laneInputLimit = coreActiveModelInputLimit159(control.runtime)
         let contextWindow = buildRequestContext(
             history,
@@ -2487,11 +2779,11 @@ public class AgentCore <: AgentRunner {
             return Result.Err(AgentError(
                 AgentErrorKind.BudgetExceeded,
                 "run.context_budget_exceeded",
-                "model request context exceeds maxInputTokens",
+                "model request context exceeds maxRequestInputTokens",
                 fields: [
                     ErrorField("estimated_input_tokens", contextWindow.estimatedTokens.toString()),
-                    ErrorField("max_input_tokens", min(request.budget.maxInputTokens, laneInputLimit).toString()),
-                    ErrorField("configured_max_input_tokens", request.budget.maxInputTokens.toString())
+                    ErrorField("max_input_tokens", min(request.budget.maxRequestInputTokens, laneInputLimit).toString()),
+                    ErrorField("configured_max_input_tokens", request.budget.maxRequestInputTokens.toString())
                 ]
             ))
         }
@@ -2504,17 +2796,10 @@ public class AgentCore <: AgentRunner {
             inputToolsLifetime159: match (ownedTools159) {
                 case Some(value) => Some(value); case None => None<ModelInputToolsLifetime159>
             },
-            toolChoice: if (drainFinalization) {
-                ModelToolChoice.NoTools
-            } else {
-                ModelToolChoice.Auto
-            },
+            toolChoice: ModelToolChoice.Auto,
             thinking: request.thinking,
-            maxOutputTokens: request.budget.maxOutputTokens,
+            maxOutputTokens: request.budget.maxRequestOutputTokens,
             streaming: true,
-            // The host opts in only after capability negotiation. Core
-            // preserves that decision and executes received calls in
-            // conflict-aware waves.
             parallelToolCalls: request.parallelToolCalls,
             requestId: requestId.value,
             serviceTier: request.serviceTier,
@@ -2528,61 +2813,60 @@ public class AgentCore <: AgentRunner {
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        counter: BudgetCounter,
         reply: ModelReply,
         startedAt: MonoTime,
         turnId: TurnId,
         requestId: RequestId,
-        sink: AgentEventSink
+        sink: AgentEventSink,
+        usageKey!: String = ""
     ): Result<?AgentRunOutcome> {
         let requestDurationMillis = max(
             0,
             (MonoTime.now() - startedAt).toMilliseconds()
         )
         let observedUsage = accountedModelAttemptUsage(reply, request.pricing)
-        match (counter.accountReply(
-            reply,
-            request.budget,
-            request.pricing,
-            requestDurationMillis
+        let effectiveKey = if (usageKey != "") { usageKey } else { requestId.value }
+        let usageSnapshot = match (control.ledger.recordObservedUsage(
+            observedUsage, requestKey: effectiveKey, durationMillis: requestDurationMillis
         )) {
+            case Result.Err(error) => return optionalOutcome(fail(request, context, control, error, sink))
+            case Result.Ok(value) => value
+        }
+        match (recordMainModelUsageSample(
+            control, request, observedUsage, attemptId: effectiveKey
+        )) {
+            case Result.Ok(_) => ()
+            case Result.Err(error) => return optionalOutcome(fail(request, context, control, error, sink))
+        }
+        match (checkPerRequestTokenCeilings(observedUsage, request.budget)) {
             case Result.Ok(_) => ()
             case Result.Err(error) =>
-                let _ = control.ledger.recordObservedUsage(observedUsage)
-                return optionalOutcome(fail(
-                    request,
-                    context,
-                    error,
-                    sink,
-                    counter: Some(counter)
-                ))
+                return optionalOutcome(fail(request, context, control, error, sink))
         }
-        let replyCost = match (observedUsage.costMicros) {
-            case Some(value) => value
-            case None => 0
-        }
-        match (reserveBudget(
-            control,
+        let _ = emitTyped(
             context,
-            BudgetCharge(
-                inputTokens: reply.inputTokens,
-                outputTokens: reply.outputTokens,
-                costMicros: replyCost
-            ),
+            control,
+            AgentEventPayload.BudgetUpdated(usageSnapshot),
             sink,
             turnId: Some(turnId),
-            requestId: Some(requestId),
-            observedUsage: Some(observedUsage)
-        )) {
+            requestId: Some(requestId)
+        )
+        if (let Some(signal) <- control.ledger.budgetPressure()) {
+            if (control.markPressureAnnounced()) {
+                let _ = emitTyped(
+                    context, control, AgentEventPayload.BudgetSignal(signal), sink,
+                    turnId: Some(turnId), requestId: Some(requestId)
+                )
+            }
+        }
+        match (control.ledger.checkCumulativeLimits()) {
             case Result.Ok(_) => ()
-            case Result.Err(error) => return optionalOutcome(fail(
-                request,
-                context,
-                control,
-                error,
-                sink,
-                counter: Some(counter)
-            ))
+            case Result.Err(error) =>
+                if (isRunLevelBudgetExceeded(error)) {
+                    let violation = budgetViolationFromError(control, error)
+                    return optionalOutcome(suspendRun(request, context, control, violation, sink))
+                }
+                return optionalOutcome(fail(request, context, control, error, sink))
         }
         let _ = emitTyped(
             context,
@@ -2635,7 +2919,6 @@ public class AgentCore <: AgentRunner {
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        counter: BudgetCounter,
         committedToolCalls: Array<CommittedToolCallRef>,
         sink: AgentEventSink,
         toolLoopState: CoreToolLoopState
@@ -2645,19 +2928,23 @@ public class AgentCore <: AgentRunner {
                 request,
                 context,
                 control,
-                counter,
                 committedToolCalls,
                 sink,
                 toolLoopState
             )) {
-                case Result.Err(error) => return optionalOutcome(fail(
-                    request,
-                    context,
-                    control,
-                    error,
-                    sink,
-                    counter: Some(counter)
-                ))
+                case Result.Err(error) =>
+                    if (isRunLevelBudgetExceeded(error)) {
+                        return optionalOutcome(suspendRun(
+                            request, context, control, budgetViolationFromError(control, error), sink
+                        ))
+                    }
+                    return optionalOutcome(fail(
+                        request,
+                        context,
+                        control,
+                        error,
+                        sink
+                    ))
                 case Result.Ok(Some(outcome)) => return Result.Ok(Some(outcome))
                 case Result.Ok(None) => ()
             }
@@ -2681,8 +2968,7 @@ public class AgentCore <: AgentRunner {
                         )
                     ]
                 ),
-                sink,
-                counter: Some(counter)
+                sink
             ))
         }
         Result.Ok(None)
@@ -2700,6 +2986,10 @@ public class AgentCore <: AgentRunner {
     private func recordPreparedActiveManifestFrame159(prepared: PreparedModelRequest,
         request: AgentRunRequest, active: OwnedActiveRunFrame159, stepId: StepId,
         stepOrdinal: Int64, projection: ModelContextProjection): Result<Unit> {
+        match (contextManifestRuntime) {
+            case _: InMemoryModelContextManifestRuntimePort => return Result.Ok(())
+            case _ => ()
+        }
         let loan = prepared.borrowTools159()
         match (contextManifestRuntime) {
             case actual: ReturningModelContextManifestRuntime159 =>
@@ -2748,14 +3038,13 @@ public class AgentCore <: AgentRunner {
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        counter: BudgetCounter,
         prepared: PreparedModelRequest,
         turnId: TurnId,
         sink: AgentEventSink,
         toolLoopState: CoreToolLoopState
     ): Result<CoreTurnExecution> {
         try {
-            executeCanonicalModelTurnFrame159(request, context, control, counter,
+            executeCanonicalModelTurnFrame159(request, context, control,
                 prepared, turnId, sink, toolLoopState)
         } catch (failure: IllegalStateException) {
             Result.Err(AgentError(AgentErrorKind.Internal, "run.result_observer_exception", failure.message))
@@ -2766,7 +3055,6 @@ public class AgentCore <: AgentRunner {
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        counter: BudgetCounter,
         prepared: PreparedModelRequest,
         turnId: TurnId,
         sink: AgentEventSink,
@@ -2788,13 +3076,11 @@ public class AgentCore <: AgentRunner {
                 context,
                 control,
                 error,
-                sink,
-                counter: Some(counter)
+                sink
             ))
         }
         let durableResult = match (executeModelWithTurnRetry(
             request,
-            counter,
             prepared.request,
             context,
             control,
@@ -2802,43 +3088,55 @@ public class AgentCore <: AgentRunner {
             toolLoopState
         )) {
             case Result.Ok(value) => value
-            // An unknown HTTP outcome ends the local attempt, not the remote
-            // uncertainty. Settle this Run through the normal recovery path;
-            // leave unresolved decision and Store failures with their owners.
-            case Result.Err(error) => return if (
-                error.kind == AgentErrorKind.RecoveryRequired && error.code != "http.exchange_outcome_unknown"
-            ) {
-                Result.Err(error)
-            } else {
-                turnExecution(fail(
-                    request,
-                    context,
-                    error,
-                    sink,
-                    counter: Some(counter)
-                ))
-            }
+            case Result.Err(error) =>
+                if (isRunLevelBudgetExceeded(error)) {
+                    let violation = budgetViolationFromError(control, error)
+                    return turnExecution(suspendRun(request, context, control, violation, sink))
+                }
+                return if (
+                    error.kind == AgentErrorKind.RecoveryRequired && error.code != "http.exchange_outcome_unknown"
+                ) {
+                    Result.Err(error)
+                } else {
+                    turnExecution(fail(
+                        request,
+                        context,
+                        error,
+                        sink
+                    ))
+                }
         }
         let reply = durableResult.reply
         if (control.source.token.isCancelled() || isRunCancelled(request.runId)) {
+            // Physical model reply already arrived; record its real usage before
+            // settling cancellation so completed tokens/cost are never dropped.
+            let cancelledUsage = accountedModelAttemptUsage(reply, request.pricing)
+            let _ = control.ledger.recordObservedUsage(
+                cancelledUsage,
+                requestKey: durableResult.decision.attemptId.value
+            )
+            let _ = recordMainModelUsageSample(
+                control, request, cancelledUsage,
+                attemptId: durableResult.decision.attemptId.value,
+                originBinding: control.runtime.activeBinding()
+            )
             return turnExecution(cancelledRun(
                 request,
                 context,
                 control,
-                sink,
-                counter: Some(counter)
+                sink
             ))
         }
         match (accountModelReply(
             request,
             context,
             control,
-            counter,
             reply,
             modelRequestStartedAt,
             turnId,
             requestId,
-            sink
+            sink,
+            usageKey: durableResult.decision.attemptId.value
         )) {
             case Result.Err(error) => return Result.Err(error)
             case Result.Ok(Some(outcome)) => return Result.Ok(
@@ -2859,8 +3157,7 @@ public class AgentCore <: AgentRunner {
                 context,
                 control,
                 error,
-                sink,
-                counter: Some(counter)
+                sink
             ))
         }
         let calledTool = !committedToolCalls.isEmpty()
@@ -2868,13 +3165,12 @@ public class AgentCore <: AgentRunner {
             request,
             context,
             control,
-            counter,
             committedToolCalls,
             sink,
             toolLoopState
         )) {
             case Result.Err(error) => return turnExecution(fail(
-                request, context, control, error, sink, counter: Some(counter)
+                request, context, control, error, sink
             ))
             case Result.Ok(Some(outcome)) => return Result.Ok(
                 CoreTurnExecution.Finished(outcome)
@@ -2916,18 +3212,16 @@ public class AgentCore <: AgentRunner {
     }
 
     private func prepareContextUpdate(request: AgentRunRequest, context: ToolInvocationContext,
-        control: CoreRunControl, counter: BudgetCounter, sink: AgentEventSink): Result<?AgentRunOutcome> {
+        control: CoreRunControl, sink: AgentEventSink): Result<?AgentRunOutcome> {
         if (!control.atModelLaneSafeCut()) { return Result.Ok(None) }
         let update = match (control.peekContextUpdate()) { case Some(value) => value; case None => return Result.Ok(None) }
-        // Keep the same host continuation owned through every read approval.
-        // No model request may interleave between metadata and selected body.
         while (update.state() == ContextReadUpdateState.Queued) {
             if (!update.claim()) { break }
             let readRequestId = match (control.nextContextReadRequestId()) {
                 case Result.Ok(value) => value
                 case Result.Err(error) => update.deny(error.code); control.releaseContextUpdate(update); return Result.Err(error)
             }
-            match (executePreparationRead(request, context, control, counter, update.owner(),
+            match (executePreparationRead(request, context, control, update.owner(),
                 readRequestId, None, sink)) {
                 case Result.Err(error) =>
                     update.deny(error.code); control.releaseContextUpdate(update); return Result.Err(error)
@@ -2947,21 +3241,35 @@ public class AgentCore <: AgentRunner {
         Result.Ok(None)
     }
 
+    private func retainDerivedContextFrame159(control: CoreRunControl,
+        derivedFrames: ArrayList<CoreContextFrame159>, value: ToolInvocationContext): Unit {
+        match (catalog.reserveRegistryData180(16384)) {
+            case Some(payment) =>
+                let frame = CoreContextFrame159(payment)
+                control.retainCoreContextFrame159(frame)
+                if ((toolHooks as ScopedCoreToolHookRuntime240).isNone()) { frame.holdUnknown159() }
+                frame.capture159(value)
+                derivedFrames.add(frame)
+            case None => ()
+        }
+    }
+
     private func refreshToolSetAtSafeCut(
         request: AgentRunRequest, context: ToolInvocationContext,
-        control: CoreRunControl, sink: AgentEventSink, counter: BudgetCounter, state: CoreToolLoopState
+        control: CoreRunControl, sink: AgentEventSink,
+        derivedFrames: ArrayList<CoreContextFrame159>
     ): Result<ToolInvocationContext> {
         if (context.cancellation.isCancelled() || !control.atModelLaneSafeCut()) {
             return Result.Ok(context)
         }
-        let boundary: () -> AgentValue = { => coreContextBoundaryCapture(requestWithContextSnapshot(request, context.contextProjection), counter, control, state) }
+        let boundary: () -> AgentValue = { => coreContextBoundaryCapture(
+            requestWithContextSnapshot(request, context.contextProjection), control, context.epoch, "pending-cut"
+        ) }
         let contextActive = match (control.runtime.applyContextSnapshotAtSafeCut(request.runId, context.epoch, coreBoundary: Some(boundary))) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
-        let preparedContext159 = applyContextCutView159(request, context, control, sink, contextActive)
-        // Only this private complete consumer returned. The resulting Context
-        // either is the input or owns its separate forked snapshot handle.
+        let preparedContext159 = applyContextCutView159(request, context, control, sink, contextActive, derivedFrames)
         contextActive.returnOwnedLaneView159()
         let contextView = match (preparedContext159) {
             case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
@@ -2970,15 +3278,14 @@ public class AgentCore <: AgentRunner {
             case None => return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
                 "run.model_lane_cut_conflict", "Run is not active"))
         }
-        let result = refreshCatalogCutView159(request, contextView, control, sink, counter, state, active.snapshot159())
+        let result = refreshCatalogCutView159(request, contextView, control, sink, active.snapshot159(), derivedFrames)
         active.returnActiveRunFrame159()
         result
     }
 
     private func applyContextCutView159(request: AgentRunRequest, context: ToolInvocationContext,
-        control: CoreRunControl, sink: AgentEventSink, contextActive: ActiveRunSnapshot): Result<ToolInvocationContext> {
-        // Runtime intentionally discards optional stale updates without an
-        // error. A required initial ticket must survive until this actual CAS.
+        control: CoreRunControl, sink: AgentEventSink, contextActive: ActiveRunSnapshot,
+        derivedFrames: ArrayList<CoreContextFrame159>): Result<ToolInvocationContext> {
         match (control.peekContextUpdate()) {
             case Some(update) => if (update.requiredBeforeModel) {
                 let state = update.state()
@@ -2994,24 +3301,26 @@ public class AgentCore <: AgentRunner {
         let contextView = if (contextReadProjectionDigest(context.contextProjection) ==
             contextReadProjectionDigest(contextActive.contextSnapshot)) { context }
             else { context.withContextSnapshot(contextActive.contextSnapshot) }
-        if (!refEq(contextView, context)) { bindBudgetChargeHandler(contextView, control, sink) }
+        if (!refEq(contextView, context)) {
+            try { retainDerivedContextFrame159(control, derivedFrames, contextView) }
+            catch (error: Exception) { contextView.returnOwnedToolSetFrame159(); throw error }
+            bindBudgetChargeHandler(contextView, control, sink)
+        }
         Result.Ok(contextView)
     }
 
     private func refreshCatalogCutView159(request: AgentRunRequest, contextView: ToolInvocationContext,
-        control: CoreRunControl, sink: AgentEventSink, counter: BudgetCounter, state: CoreToolLoopState,
-        active: ActiveRunSnapshot): Result<ToolInvocationContext> {
+        control: CoreRunControl, sink: AgentEventSink,
+        active: ActiveRunSnapshot, derivedFrames: ArrayList<CoreContextFrame159>): Result<ToolInvocationContext> {
         if (coreCatalogMatchesLane159(catalog, active.lane, request.capabilities, ThreadId(request.sessionId.value))) {
             return Result.Ok(contextView)
         }
         match (active.lane.forkOwnedToolSetSnapshot159()) {
             case Some(expected) =>
-                try { return refreshOwnedCatalogCutView159(request, contextView, control, sink, counter, state, active, expected) }
+                try { return refreshOwnedCatalogCutView159(request, contextView, control, sink, active, expected, derivedFrames) }
                 finally { expected.close159() }
             case None => ()
         }
-        // A changed catalog still takes the original durable CAS route below.
-        // Its raw cut DTO remains charged until that separate owner is migrated.
         let observed = match (catalog.changedToolSetSnapshot159(active.lane.toolSet, "catalog-observed",
             request.capabilities, threadId: Some(ThreadId(request.sessionId.value)))) {
             case Some(value) => value
@@ -3022,46 +3331,51 @@ public class AgentCore <: AgentRunner {
             observed.entries, hookHandlers: observed.hookHandlers, threadId: observed.threadId)
         let updated = match (control.runtime.replaceToolSetAtSafeCut(request.runId,
             contextView.epoch, active.lane, replacement, coreBoundary: Some(coreContextBoundaryCapture(
-                requestWithContextSnapshot(request, contextView.contextProjection), counter, control, state)))) {
+                requestWithContextSnapshot(request, contextView.contextProjection), control, contextView.epoch, "pending-cut")))) {
             case Result.Err(error) => return Result.Err(error)
             case Result.Ok(value) => value
         }
-        let result = bindUpdatedCatalogCutView159(contextView, control, sink, updated)
+        let result = bindUpdatedCatalogCutView159(contextView, control, sink, updated, derivedFrames)
         updated.returnOwnedLaneView159()
         result
     }
 
     private func refreshOwnedCatalogCutView159(request: AgentRunRequest, contextView: ToolInvocationContext,
-        control: CoreRunControl, sink: AgentEventSink, counter: BudgetCounter, state: CoreToolLoopState,
-        active: ActiveRunSnapshot, expected: SharedToolSetSnapshot159): Result<ToolInvocationContext> {
+        control: CoreRunControl, sink: AgentEventSink,
+        active: ActiveRunSnapshot, expected: SharedToolSetSnapshot159,
+        derivedFrames: ArrayList<CoreContextFrame159>): Result<ToolInvocationContext> {
         let replacement = match (catalog.changedSharedToolSetSnapshot159(expected, request.runId,
             request.capabilities, threadId: Some(ThreadId(request.sessionId.value)))) {
             case Some(value) => value
             case None => return Result.Ok(contextView)
         }
-        try { refreshOwnedCatalogCutFrame159(request, contextView, control, sink, counter, state, active, replacement) }
+        try { refreshOwnedCatalogCutFrame159(request, contextView, control, sink, active, replacement, derivedFrames) }
         finally { replacement.close159() }
     }
     private func refreshOwnedCatalogCutFrame159(request: AgentRunRequest, contextView: ToolInvocationContext,
-        control: CoreRunControl, sink: AgentEventSink, counter: BudgetCounter, state: CoreToolLoopState,
-        active: ActiveRunSnapshot, replacement: SharedToolSetSnapshot159): Result<ToolInvocationContext> {
+        control: CoreRunControl, sink: AgentEventSink,
+        active: ActiveRunSnapshot, replacement: SharedToolSetSnapshot159,
+        derivedFrames: ArrayList<CoreContextFrame159>): Result<ToolInvocationContext> {
         let updated = match (control.runtime.replaceOwnedToolSetAtSafeCut159(request.runId,
             contextView.epoch, active.lane, replacement, coreBoundary: Some(coreContextBoundaryCapture(
-                requestWithContextSnapshot(request, contextView.contextProjection), counter, control, state)))) {
+                requestWithContextSnapshot(request, contextView.contextProjection), control, contextView.epoch, "pending-cut")))) {
             case Result.Err(error) => return Result.Err(error)
             case Result.Ok(value) => value
         }
-        let result = bindUpdatedCatalogCutView159(contextView, control, sink, updated)
+        let result = bindUpdatedCatalogCutView159(contextView, control, sink, updated, derivedFrames)
         updated.returnOwnedLaneView159()
         result
     }
 
     private func bindUpdatedCatalogCutView159(contextView: ToolInvocationContext,
-        control: CoreRunControl, sink: AgentEventSink, updated: ActiveRunSnapshot): Result<ToolInvocationContext> {
+        control: CoreRunControl, sink: AgentEventSink, updated: ActiveRunSnapshot,
+        derivedFrames: ArrayList<CoreContextFrame159>): Result<ToolInvocationContext> {
         let view = match (updated.lane.forkOwnedToolSetSnapshot159()) {
             case Some(value) => contextView.withOwnedToolSetSnapshot159(value)
             case None => contextView.withToolSetSnapshot(updated.lane.legacyToolSetSnapshot159().getOrThrow())
         }
+        try { retainDerivedContextFrame159(control, derivedFrames, view) }
+        catch (error: Exception) { view.returnOwnedToolSetFrame159(); throw error }
         bindBudgetChargeHandler(view, control, sink)
         Result.Ok(view)
     }
@@ -3070,8 +3384,34 @@ public class AgentCore <: AgentRunner {
         initialRequest: AgentRunRequest,
         initialContext: ToolInvocationContext,
         control: CoreRunControl,
-        counter: BudgetCounter,
         sink: AgentEventSink,
+        toolLoopState!: ?CoreToolLoopState = None,
+        resumedPaidTurn!: Bool = false
+    ): Result<AgentRunOutcome> {
+        let derivedFrames = ArrayList<CoreContextFrame159>()
+        try {
+            let result = continueRunBody159(initialRequest, initialContext, control, sink, derivedFrames,
+                toolLoopState: toolLoopState, resumedPaidTurn: resumedPaidTurn)
+            for (frame in derivedFrames) {
+                let cleanReturn = match (result) {
+                    case Result.Ok(_) => true
+                    case Result.Err(error) => error.kind == AgentErrorKind.Cancelled
+                }
+                if (cleanReturn) { frame.returnedPrivateHelper159() } else { frame.holdUnknown159() }
+            }
+            result
+        } catch (error: Exception) {
+            for (frame in derivedFrames) { frame.holdUnknown159() }
+            throw error
+        }
+    }
+
+    private func continueRunBody159(
+        initialRequest: AgentRunRequest,
+        initialContext: ToolInvocationContext,
+        control: CoreRunControl,
+        sink: AgentEventSink,
+        derivedFrames: ArrayList<CoreContextFrame159>,
         toolLoopState!: ?CoreToolLoopState = None,
         resumedPaidTurn!: Bool = false
     ): Result<AgentRunOutcome> {
@@ -3084,7 +3424,6 @@ public class AgentCore <: AgentRunner {
             request,
             initialContext,
             control,
-            counter,
             sink,
             activeToolLoopState
         )) {
@@ -3094,84 +3433,89 @@ public class AgentCore <: AgentRunner {
         }
         var nextContext = initialContext
         var resumePaidTurn = resumedPaidTurn
-        let pressureAtTurns = budgetPressureAtTurns(request.budget.maxTurns)
-        while (counter.turns < request.budget.maxTurns || resumePaidTurn) {
-            if (!resumePaidTurn) { match (prepareContextUpdate(requestWithContextSnapshot(initialRequest, nextContext.contextProjection),
-                nextContext, control, counter, sink)) {
-                case Result.Err(error) => return fail(request, nextContext, control, error, sink, counter: Some(counter))
-                case Result.Ok(Some(value)) => return Result.Ok(value)
-                case Result.Ok(None) => ()
+        while (true) {
+            if (!resumePaidTurn) {
+                match (prepareContextUpdate(
+                    requestWithContextSnapshot(initialRequest, nextContext.contextProjection),
+                    nextContext, control, sink
+                )) {
+                    case Result.Err(error) => return fail(request, nextContext, control, error, sink)
+                    case Result.Ok(Some(value)) => return Result.Ok(value)
+                    case Result.Ok(None) => ()
+                }
             }
+            let context = if (resumePaidTurn) { nextContext } else {
+                match (refreshToolSetAtSafeCut(request, nextContext, control, sink, derivedFrames)) {
+                    case Result.Ok(value) => value
+                    case Result.Err(error) => return fail(request, nextContext, control, error, sink)
+                }
             }
-            // A previously charged turn uses its frozen current context. No new
-            // cut may replace turn_reserved with after_safe_cut before prepare.
-            let context = if (resumePaidTurn) { nextContext } else { match (refreshToolSetAtSafeCut(request, nextContext, control, sink, counter, activeToolLoopState)) {
-                case Result.Ok(value) => value
-                case Result.Err(error) => return fail(request, nextContext, control, error, sink,
-                    counter: Some(counter))
-            } }
             nextContext = context
             let currentRequest = requestWithContextSnapshot(initialRequest, context.contextProjection)
             if (control.source.token.isCancelled() || isRunCancelled(currentRequest.runId)) {
-                return cancelledRun(
-                    currentRequest,
-                    context,
-                    control,
-                    sink,
-                    counter: Some(counter)
-                )
+                return cancelledRun(currentRequest, context, control, sink)
+            }
+            // Explicit wall-time limit check before starting a new work turn.
+            if (let Some(maxWall) <- currentRequest.budget.maxWallMillis) {
+                if (maxWall >= 0 && control.wallElapsedMillis() >= maxWall) {
+                    let violation = BudgetViolation(
+                        BudgetDimension.Deadline, maxWall, control.wallElapsedMillis(),
+                        "budget.wall_time_exceeded"
+                    )
+                    return suspendRun(currentRequest, context, control, violation, sink)
+                }
             }
             let alreadyReserved = resumePaidTurn
             let turnId = if (alreadyReserved) { control.currentTurnId().getOrThrow() } else {
-                match (reserveContextBoundaryTurn(currentRequest, context, control, counter, activeToolLoopState, sink)) {
+                match (reserveContextBoundaryTurn(currentRequest, context, control, sink)) {
                     case Result.Ok(value) => value
-                    case Result.Err(error) => return fail(currentRequest, context, control, error, sink, counter: Some(counter)) }
+                    case Result.Err(error) =>
+                        if (isRunLevelBudgetExceeded(error)) {
+                            let violation = budgetViolationFromError(control, error)
+                            return suspendRun(currentRequest, context, control, violation, sink)
+                        }
+                        return fail(currentRequest, context, control, error, sink)
+                }
             }
             resumePaidTurn = false
-            // Only actual still-pending inputs are returned by the live interaction
-            // source. Already consumed canonical tickets are never reconstructed.
             match (injectSteering(currentRequest, context, sink)) {
                 case Result.Ok(_) => ()
-                case Result.Err(error) => return fail(currentRequest, context, error, sink, counter: Some(counter)) }
-            if (!alreadyReserved) { counter.turns += 1 }
-            let pressureAlreadyCommitted = if (alreadyReserved && counter.turns == pressureAtTurns) {
-                match (runs.contextBoundaryPressureItem(currentRequest.runId)) {
-                    case Result.Ok(value) => value
-                    case Result.Err(error) => return Result.Err(error) }
-            } else { false }
-            if (counter.turns == pressureAtTurns && control.enterPressure() && !pressureAlreadyCommitted) {
-                let _ = emitTyped(
-                    context,
-                    control,
-                    AgentEventPayload.BudgetSignal(BudgetSignalSnapshot(
-                        BudgetMode.Pressure,
-                        BudgetDimension.Turns,
-                        currentRequest.budget.maxTurns,
-                        counter.turns,
-                        currentRequest.budget.maxTurns - counter.turns
-                    )),
-                    sink
-                )
-                match (announceBudgetPressure(currentRequest, context, control, sink)) {
-                    case Result.Ok(_) => ()
-                    case Result.Err(error) => return fail(
-                        currentRequest, context, control, error, sink,
-                        counter: Some(counter)
-                    )
-                }
+                case Result.Err(error) => return fail(currentRequest, context, error, sink)
+            }
+            // Only emit budget pressure when an explicit Run budget is configured.
+            // Default unbounded runs never inject remaining-turn notices.
+            match (control.ledger.budgetPressure()) {
+                case Some(signal) =>
+                    let pressureAlreadyCommitted = if (alreadyReserved) {
+                        match (runs.contextBoundaryPressureItem(currentRequest.runId)) {
+                            case Result.Ok(value) => value
+                            case Result.Err(error) => return Result.Err(error)
+                        }
+                    } else { false }
+                    if (!pressureAlreadyCommitted && control.markPressureAnnounced()) {
+                        let _ = emitTyped(
+                            context,
+                            control,
+                            AgentEventPayload.BudgetSignal(signal),
+                            sink
+                        )
+                        match (announceBudgetPressure(currentRequest, context, control, sink)) {
+                            case Result.Ok(_) => ()
+                            case Result.Err(error) => return fail(
+                                currentRequest, context, control, error, sink
+                            )
+                        }
+                    }
+                case None => ()
             }
             let projection = match (control.runtime.projectContext()) {
                 case Result.Ok(value) => value
-                case Result.Err(error) => return fail(
-                    currentRequest,
-                    context,
-                    error,
-                    sink
-                )
+                case Result.Err(error) => return fail(currentRequest, context, error, sink)
             }
             let continuationInputs = match (continuationProjectionInputs(projection, runs)) {
                 case Result.Err(error) => return fail(currentRequest, context, control, error, sink)
-                case Result.Ok(value) => value }
+                case Result.Ok(value) => value
+            }
             let history = modelMessagesFromProjectionWithContinuation(projection, continuationInputs)
             let preparedModelRequest = match (buildBoundedModelRequest(
                 currentRequest,
@@ -3179,34 +3523,20 @@ public class AgentCore <: AgentRunner {
                 control
             )) {
                 case Result.Ok(value) => value
-                case Result.Err(error) => return fail(
-                    currentRequest,
-                    context,
-                    error,
-                    sink,
-                    counter: Some(counter)
-                )
+                case Result.Err(error) => return fail(currentRequest, context, error, sink)
             }
+            let stepOrdinal = max(0, control.ledger.snapshot().workTurns - 1)
             match (recordPreparedActiveManifest159(preparedModelRequest,
                 currentRequest, control, StepId(
-                    "step-" + currentRequest.runId.value + "-" +
-                        (counter.turns - 1).toString()
-                ), counter.turns - 1, projection)) {
+                    "step-" + currentRequest.runId.value + "-" + stepOrdinal.toString()
+                ), stepOrdinal, projection)) {
                 case Result.Ok(_) => ()
-                case Result.Err(error) => return fail(
-                    currentRequest,
-                    context,
-                    control,
-                    error,
-                    sink,
-                    counter: Some(counter)
-                )
+                case Result.Err(error) => return fail(currentRequest, context, control, error, sink)
             }
             let (reply, calledTool) = match (executeCanonicalModelTurn(
                 currentRequest,
                 context,
                 control,
-                counter,
                 preparedModelRequest,
                 turnId,
                 sink,
@@ -3223,7 +3553,6 @@ public class AgentCore <: AgentRunner {
                     currentRequest,
                     context,
                     control,
-                    counter,
                     reply,
                     turnId,
                     sink
@@ -3241,46 +3570,142 @@ public class AgentCore <: AgentRunner {
                 turnId: Some(turnId)
             )
         }
-        let context = nextContext
-        // The work-turn budget is exhausted at a settlement boundary. Do not
-        // start another work turn and never surface budget.turns_exceeded for
-        // this normal path: enter the bounded control-plane drain, checkpoint
-        // durably, and let the model deliver a no-tools partial/final report.
-        drainRun(requestWithContextSnapshot(initialRequest, context.contextProjection), context, control, counter, sink)
+        // Unreachable: every loop branch returns or continues.
+        Result.Err(AgentError(AgentErrorKind.Internal, "run.loop_exited", "agent loop exited unexpectedly"))
     }
 
-    // Derived pressure threshold: fire once when warningLeadTurns or fewer
-    // work turns remain. Derived, not configured, in v1.
-    private func budgetPressureAtTurns(maxTurns: Int64): Int64 {
-        let leadRaw = maxTurns / 8
-        let leadTurns = if (leadRaw < 1) {
-            1
-        } else if (leadRaw > 4) {
-            4
-        } else {
-            leadRaw
+    // Explicit budget exhaustion suspends the Run cleanly without issuing any
+    // extra model request (no Drain). Preserves Thread/Turn/Run identity,
+    // accumulated Usage, ThreadItems, Run Journal, and a Suspended continuation
+    // so the caller can explicitly resume on the same Run with expanded budget.
+    private func suspendRun(
+        request: AgentRunRequest,
+        context: ToolInvocationContext,
+        control: CoreRunControl,
+        violation: BudgetViolation,
+        sink: AgentEventSink
+    ): Result<AgentRunOutcome> {
+        let reason = SuspensionReason.BudgetExceeded(violation)
+        let suspendedTurnId = match (control.runtime.activeBinding()) {
+            case Some(binding) => binding.turnId
+            case None => SemanticTurnId("turn-" + request.runId.value)
         }
-        let threshold = maxTurns - leadTurns
-        if (threshold < 1) {
-            1
-        } else {
-            threshold
+        let suspendedStepOrdinal = max(0, control.ledger.snapshot().workTurns)
+        let requestSnapshot = runRequestSnapshotFrom(request, initialBudget: Some(control.frozenInitialBudget))
+        // Ensure a Run suspended before its first model attempt (e.g. maxWorkTurns=Some(0))
+        // still retains its frozen RunRequestSnapshot so resumeSuspended() can reconstruct it.
+        match (runs.continuation(request.runId)) {
+            case Result.Ok(existing) =>
+                if (existing.request.isNone()) {
+                    let enriched = RunContinuation(
+                        existing.runId, existing.laneId, existing.turnId, existing.stepOrdinal,
+                        existing.phase,
+                        existing.compositionSnapshotId, existing.modelLaneSnapshotId,
+                        request: Some(requestSnapshot),
+                        contextManifestId: existing.contextManifestId,
+                        toolBatch: existing.toolBatch,
+                        toolLoopState: existing.toolLoopState,
+                        workDebt: existing.workDebt,
+                        recoveryPolicyVersion: existing.recoveryPolicyVersion
+                    )
+                    let _ = runs.compareAndSwapContinuation(Some(existing), enriched)
+                }
+            case Result.Err(_) => ()
+        }
+        let _ = emitTyped(
+            context,
+            control,
+            AgentEventPayload.BudgetSignal(BudgetSignalSnapshot(
+                BudgetMode.Exhausted,
+                violation.dimension,
+                violation.limit,
+                violation.observed,
+                0
+            )),
+            sink
+        )
+        let transition = match (control.suspend(reason)) {
+            case Result.Ok(value) => value
+            case Result.Err(error) => return fail(request, context, control, error, sink)
+        }
+        let needsSuspendedContinuation = match (runs.continuation(request.runId)) {
+            case Result.Ok(existing) =>
+                match (existing.phase) {
+                    case RunExecutionPhase.Suspended(_) => existing.request.isNone()
+                    case _ => true
+                }
+            case Result.Err(_) => true
+        }
+        if (needsSuspendedContinuation) {
+            let suspendedContinuation = match (runs.continuation(request.runId)) {
+                case Result.Ok(existing) => RunContinuation(
+                    existing.runId, existing.laneId, existing.turnId, existing.stepOrdinal,
+                    RunExecutionPhase.Suspended(reason),
+                    existing.compositionSnapshotId, existing.modelLaneSnapshotId,
+                    request: if (existing.request.isSome()) { existing.request } else { Some(requestSnapshot) },
+                    contextManifestId: existing.contextManifestId,
+                    toolBatch: existing.toolBatch,
+                    toolLoopState: existing.toolLoopState,
+                    workDebt: existing.workDebt,
+                    recoveryPolicyVersion: existing.recoveryPolicyVersion
+                )
+                case Result.Err(_) => RunContinuation(
+                    request.runId, request.executionLaneId, suspendedTurnId, suspendedStepOrdinal,
+                    RunExecutionPhase.Suspended(reason),
+                    CompositionSnapshotId("composition-" + request.runId.value),
+                    ModelLaneSnapshotId("lane-" + request.runId.value),
+                    request: Some(requestSnapshot)
+                )
+            }
+            match (runs.saveContinuation(suspendedContinuation)) {
+                case Result.Ok(_) => ()
+                case Result.Err(error) =>
+                    finishControl(request.runId)
+                    return Result.Err(error)
+            }
+        }
+        let snapshot = snapshotFromControl(
+            request,
+            context,
+            control,
+            RunState.Suspended,
+            summary: "run suspended: " + violation.code,
+            suspensionReason: Some(reason)
+        )
+        // Release in-process controls ownership before exposing Suspended to
+        // durable snapshot or synchronous sink callbacks so event-driven
+        // resumeSuspended cannot collide on controls.add.
+        let removedControl = controls.remove(request.runId)
+        try {
+            match (runs.save(snapshot)) {
+                case Result.Ok(_) => ()
+                case Result.Err(error) => return Result.Err(error)
+            }
+            let _ = emitTransition(context, control, transition, sink)
+            Result.Ok(AgentRunOutcome.Suspended(snapshot, reason))
+        } finally {
+            match (removedControl) {
+                case Some(value) => value.close()
+                case None => control.close()
+            }
         }
     }
 
-    // One durable user-visible notice at the pressure crossing: it rides the
-    // thread projection into later model requests without per-turn prompt
-    // rewrites.
     private func announceBudgetPressure(
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
         sink: AgentEventSink
     ): Result<Unit> {
+        let pressureItemId = if (context.epoch > 1) {
+            ItemId("budget-pressure-" + request.runId.value + "-e" + context.epoch.toString())
+        } else {
+            ItemId("budget-pressure-" + request.runId.value)
+        }
         match (control.runtime.appendUserInput(
-            ItemId("budget-pressure-" + request.runId.value),
+            pressureItemId,
             ThreadItemContent.UserMessage(textMessageParts(
-                "[budget pressure] The work-turn budget is nearly exhausted. " +
+                "[budget pressure] The configured resource budget is nearly exhausted. " +
                     "Finish the current goal now, avoid starting optional " +
                     "exploration, and converge the current work into a " +
                     "deliverable state."
@@ -3293,301 +3718,19 @@ public class AgentCore <: AgentRunner {
         }
     }
 
-    private func saveDrainCheckpoint(
-        request: AgentRunRequest,
-        context: ToolInvocationContext,
-        counter: BudgetCounter
-    ): Result<Unit> {
-        runs.save(RunSnapshot(
-            request.runId,
-            request.sessionId,
-            RunState.Running,
-            sequence: context.currentSequence(),
-            summary: "work turn budget reached; draining",
-            modelRequests: counter.modelRequests,
-            usage: counter.usage(),
-            lastInputTokens: counter.lastInputTokens,
-            lastOutputTokens: counter.lastOutputTokens,
-            lastRequestDurationMillis: counter.lastRequestDurationMillis,
-            toolCalls: counter.toolCalls,
-            turns: counter.turns
-        ))
-    }
-
-    // Deadline- or crash-style drain ending: no further provider request is
-    // admitted, the durable checkpoint is the delivered partial result.
-    private func completeDrainedRun(
-        request: AgentRunRequest,
-        context: ToolInvocationContext,
-        control: CoreRunControl,
-        counter: BudgetCounter,
-        sink: AgentEventSink,
-        summary: String
-    ): Result<AgentRunOutcome> {
-        match (coreRequirePlanComplete(tools, catalog, request)) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return fail(request, context, control, error, sink, counter: Some(counter))
-        }
-        let completed = RunSnapshot(
-            request.runId,
-            request.sessionId,
-            RunState.Completed,
-            sequence: context.currentSequence(),
-            summary: summary,
-            modelRequests: counter.modelRequests,
-            usage: counter.usage(),
-            lastInputTokens: counter.lastInputTokens,
-            lastOutputTokens: counter.lastOutputTokens,
-            lastRequestDurationMillis: counter.lastRequestDurationMillis,
-            toolCalls: counter.toolCalls,
-            turns: counter.turns
-        )
-        let transition = match (control.finish(
-            RunState.Completed,
-            reason: summary
-        )) {
-            case Result.Ok(value) => value
-            case Result.Err(error) => return fail(
-                request, context, control, error, sink, counter: Some(counter)
-            )
-        }
-        if (transition.to != RunState.Completed) {
-            return fail(request, context, control,
-                AgentError(AgentErrorKind.RecoveryRequired, "run.owned_work_unsettled",
-                    "owned work prevented successful Run settlement"),
-                sink, counter: Some(counter))
-        }
-        match (coreFinishPlan(tools, catalog, request)) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return fail(request, context, control, error, sink, counter: Some(counter))
-        }
-        match (runs.save(completed)) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) =>
-                finishControl(request.runId)
-                return Result.Err(error)
-        }
-        let _ = emitTransition(context, control, transition, sink)
-        let _ = emitTyped(context, control, AgentEventPayload.RunCompleted, sink)
-        finishControl(request.runId)
-        Result.Ok(AgentRunOutcome.Completed(completed))
-    }
-
-    // Bounded control-plane drain after the work-turn budget is exhausted.
-    // Durable checkpoint first, then at most maxDrainTurns no-tools
-    // finalization requests; hard dimensions (deadline) are never extended.
-    private func drainRun(
-        request: AgentRunRequest,
-        context: ToolInvocationContext,
-        control: CoreRunControl,
-        counter: BudgetCounter,
-        sink: AgentEventSink
-    ): Result<AgentRunOutcome> {
-        if (control.beginDraining()) {
-            let _ = emitTyped(
-                context,
-                control,
-                AgentEventPayload.BudgetSignal(BudgetSignalSnapshot(
-                    BudgetMode.Draining,
-                    BudgetDimension.Turns,
-                    request.budget.maxTurns,
-                    counter.turns,
-                    0
-                )),
-                sink
-            )
-        }
-        match (saveDrainCheckpoint(request, context, counter)) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return fail(
-                request, context, control, error, sink, counter: Some(counter)
-            )
-        }
-        while (true) {
-            if (control.drainAttempts() >= request.budget.maxDrainTurns) {
-                return fail(
-                    request, context, control,
-                    AgentError(
-                        AgentErrorKind.BudgetExceeded,
-                        "budget.drain_exhausted",
-                        "drain turn budget exhausted before finalization completed"
-                    ),
-                    sink,
-                    counter: Some(counter)
-                )
-            }
-            let _ = control.incrementDrainAttempts()
-            let projection = match (control.runtime.projectContext()) {
-                case Result.Ok(value) => value
-                case Result.Err(error) => return fail(
-                    request, context, control, error, sink, counter: Some(counter)
-                )
-            }
-            let continuationInputs = match (continuationProjectionInputs(projection, runs)) {
-                case Result.Err(error) => return fail(request, context, control, error, sink)
-                case Result.Ok(value) => value }
-            let history = modelMessagesFromProjectionWithContinuation(projection, continuationInputs)
-            let preparedModelRequest = match (buildBoundedModelRequest(
-                request, history, control, drainFinalization: true
-            )) {
-                case Result.Ok(value) => value
-                case Result.Err(error) => return fail(
-                    request, context, control, error, sink, counter: Some(counter)
-                )
-            }
-            match (model.validatePolicySnapshot(request.model, Some(request.modelCapabilitiesSnapshot))) {
-                case Result.Err(error) => return fail(request, context, control, error, sink, counter: Some(counter))
-                case Result.Ok(_) => () }
-            let effectiveDrainRequest = match (resolvedModelRequestForAttempt(
-                request, preparedModelRequest.request
-            )) {
-                case Result.Ok(value) => value
-                case Result.Err(error) => return fail(
-                    request, context, control, error, sink, counter: Some(counter)
-                )
-            }
-            // Conservative projection-based admission before provider
-            // dispatch, not an absolute physical guarantee: worst case =
-            // request-window input estimate at the input rate (no cache
-            // discount) plus the per-request wire output hard limit at the
-            // output rate, priced through the same priceModelUsage rounding
-            // as accounting. If the projection does not fit the remaining
-            // cumulative budget, no request is sent and the durable
-            // checkpoint is the delivered partial result. Actual replies are
-            // still accounted ex-post; input estimate drift and unobservable
-            // provider consumption from failed transports are outside strict
-            // preflight scope.
-            let worstCaseUsage = ExecutionUsage(
-                inputTokens: preparedModelRequest.estimatedInputTokens,
-                outputTokens: effectiveDrainRequest.wireMaxOutputTokens,
-                costMicros: match (request.pricing) {
-                    case Some(pricing) =>
-                        match (priceModelUsage(ModelUsage(
-                            inputTokens: preparedModelRequest.estimatedInputTokens,
-                            outputTokens: effectiveDrainRequest.wireMaxOutputTokens
-                        ), pricing)) {
-                            case Some(value) => value
-                            case None => 0
-                        }
-                    case None => 0
-                }
-            )
-            let blocked = control.ledger.projectedAdmissionBlocked(worstCaseUsage)
-            if (blocked.isSome()) {
-                let enteredExhausted = control.markExhausted()
-                let usageNow = control.ledger.snapshot()
-                let dimension = blocked.getOrThrow()
-                let (limitValue, usedValue): (Int64, Int64) = match (dimension) {
-                    case BudgetDimension.Deadline =>
-                        (request.budget.deadlineMillis, request.budget.deadlineMillis)
-                    case BudgetDimension.InputTokens =>
-                        (request.budget.maxTotalInputTokens, usageNow.inputTokens)
-                    case BudgetDimension.OutputTokens =>
-                        (request.budget.maxTotalOutputTokens, usageNow.outputTokens)
-                    case _ =>
-                        (request.budget.maxCostMicros, usageNow.costMicros)
-                }
-                if (enteredExhausted) {
-                    let _ = emitTyped(
-                        context,
-                        control,
-                        AgentEventPayload.BudgetSignal(BudgetSignalSnapshot(
-                            BudgetMode.Exhausted,
-                            dimension,
-                            limitValue,
-                            usedValue,
-                            0
-                        )),
-                        sink
-                    )
-                }
-                return completeDrainedRun(
-                    request, context, control, counter, sink,
-                    "run drained at hard budget limit without finalization request"
-                )
-            }
-            let turnId = control.nextTurnId()
-            match (recordPreparedActiveManifest159(preparedModelRequest,
-                request, control, StepId(
-                    "step-" + request.runId.value + "-drain-" +
-                        control.drainAttempts().toString()
-                ), counter.turns, projection)) {
-                case Result.Ok(_) => ()
-                case Result.Err(error) => return fail(
-                    request, context, control, error, sink, counter: Some(counter)
-                )
-            }
-            let (reply, calledTool) = match (executeCanonicalModelTurn(
-                request, context, control, counter, preparedModelRequest,
-                turnId, sink, CoreToolLoopState()
-            )) {
-                case Result.Err(error) => return Result.Err(error)
-                case Result.Ok(CoreTurnExecution.Finished(outcome)) =>
-                    return Result.Ok(outcome)
-                case Result.Ok(CoreTurnExecution.ReadyToFinish(value, called)) =>
-                    (value, called)
-            }
-            if (calledTool) {
-                return fail(
-                    request, context, control,
-                    AgentError(
-                        AgentErrorKind.BudgetExceeded,
-                        "budget.drain_exhausted",
-                        "drain finalization returned tool calls; refusing new tool work"
-                    ),
-                    sink,
-                    counter: Some(counter)
-                )
-            }
-            match (finishTurnWithoutTools(
-                request, context, control, counter, reply, turnId, sink,
-                drained: true
-            )) {
-                case Result.Err(error) => return Result.Err(error)
-                case Result.Ok(Some(outcome)) => return Result.Ok(outcome)
-                case Result.Ok(None) => ()
-            }
-        }
-        // Unreachable: every loop branch returns. Kept as the typed terminal
-        // expression the compiler requires for a non-Unit function.
-        fail(
-            request, context, control,
-            AgentError(
-                AgentErrorKind.BudgetExceeded,
-                "budget.drain_exhausted",
-                "drain loop exited without a terminal outcome"
-            ),
-            sink,
-            counter: Some(counter)
-        )
-    }
-
     private func runToolCalls(
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        counter: BudgetCounter,
         calls: Array<CommittedToolCallRef>,
         sink: AgentEventSink,
         loopState: CoreToolLoopState
     ): Result<?AgentRunOutcome> {
-        // Graceful drain forbids new tool side effects: a provider that
-        // returns tool calls without an advertised tool surface, or a
-        // recovered decision that lands while the run is draining, is a drain
-        // violation and must not execute.
-        if (control.budgetMode() == BudgetMode.Draining && !calls.isEmpty()) {
-            return Result.Err(AgentError(
-                AgentErrorKind.BudgetExceeded,
-                "budget.drain_exhausted",
-                "tool work is not permitted while the run is draining"
-            ))
-        }
         if (!interruptsImmediately(request)) {
             return runToolBatch(
                 request,
                 context,
                 control,
-                counter,
                 calls,
                 sink,
                 loopState
@@ -3598,7 +3741,6 @@ public class AgentCore <: AgentRunner {
                 request,
                 context,
                 control,
-                counter,
                 [calls[index]],
                 sink,
                 loopState
@@ -3641,7 +3783,7 @@ public class AgentCore <: AgentRunner {
     // original call has not consumed its tool-call charge or become an
     // Operation yet. Each internal read has its own same-ledger charge/slot.
     private func prepareToolReadInputs(request: AgentRunRequest, context: ToolInvocationContext,
-        control: CoreRunControl, counter: BudgetCounter, calls: Array<CommittedToolCallRef>,
+        control: CoreRunControl, calls: Array<CommittedToolCallRef>,
         sink: AgentEventSink): Result<?AgentRunOutcome> {
         for (committed in calls) {
             let call = ToolCall(committed.block.callId, committed.block.name, committed.block.arguments)
@@ -3677,7 +3819,7 @@ public class AgentCore <: AgentRunner {
                 let ordinal=state.readOrdinal()
                 let requestId="context-read-"+modelPolicySha256Text(committed.canonicalItemId.value)+
                     if(ordinal==0){""}else{"-"+ordinal.toString()}
-                match (executePreparationRead(request, context, control, counter, state,requestId,
+                match (executePreparationRead(request, context, control, state,requestId,
                     Some(OperationRootSource.Committed(committed)), sink)) {
                     case Result.Err(error) => return Result.Err(error)
                     case Result.Ok(Some(value)) => return Result.Ok(Some(value))
@@ -3689,7 +3831,7 @@ public class AgentCore <: AgentRunner {
     }
 
     private func executePreparationRead(request: AgentRunRequest, context: ToolInvocationContext,
-        control: CoreRunControl, counter: BudgetCounter, state: CoreContextReadOwner,
+        control: CoreRunControl, state: CoreContextReadOwner,
         requestId: String, parent: ?OperationRootSource, sink: AgentEventSink): Result<?AgentRunOutcome> {
         let read = state.readPreparation()
         let readCall = ToolCall(requestId, HOST_CONTEXT_READ_TOOL, read.request())
@@ -3705,11 +3847,9 @@ public class AgentCore <: AgentRunner {
             case ToolPreparation.Denied(value) => state.deny(value.reason.code); return Result.Ok(None)
             case ToolPreparation.Completed(_) => state.deny("context.read_preparation_failed"); return Result.Ok(None)
         }
-        // Record ownership before telemetry: an event-store failure after
-        // a successful charge must still release the acquired slot.
         let reserved = match (control.reserve(BudgetCharge(toolCalls: 1, toolsStarted: 1))) {
             case Result.Err(error) => state.deny(error.code); return Result.Ok(None)
-            case Result.Ok(value) => counter.toolCalls += 1; value
+            case Result.Ok(value) => value
         }
         match (control.registerScheduledToolSlot(prepared.operationId, HOST_CONTEXT_READ_TOOL)) {
             case Result.Err(error) =>
@@ -3740,7 +3880,7 @@ public class AgentCore <: AgentRunner {
                     let pending = CorePendingContextRead(state, prepared, context.epoch)
                     match (control.retainPendingRead(pending)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
                     retained = true
-                    let paused = pauseContextRead(request, context, control, counter, approval, sink)
+                    let paused = pauseContextRead(request, context, control, approval, sink)
                     match (paused) {
                         case Result.Ok(_) => return paused
                         case Result.Err(error) =>
@@ -3828,16 +3968,13 @@ public class AgentCore <: AgentRunner {
     }
 
     private func pauseContextRead(request: AgentRunRequest, context: ToolInvocationContext,
-        control: CoreRunControl, counter: BudgetCounter, approval: ApprovalRequest,
+        control: CoreRunControl, approval: ApprovalRequest,
         sink: AgentEventSink): Result<?AgentRunOutcome> {
         let transition = match (control.pauseForApproval()) { case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
-        let snapshot = RunSnapshot(request.runId, request.sessionId, RunState.WaitingApproval,
-            sequence: context.currentSequence(), summary: "preparation read approval required",
-            modelRequests: counter.modelRequests, usage: counter.usage(), lastInputTokens: counter.lastInputTokens,
-            lastOutputTokens: counter.lastOutputTokens, lastRequestDurationMillis: counter.lastRequestDurationMillis,
-            toolCalls: counter.toolCalls, turns: counter.turns)
+        let snapshot = snapshotFromControl(request, context, control, RunState.WaitingApproval,
+            summary: "preparation read approval required")
         match (runs.save(snapshot)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        match (runs.saveContinuation(continuationFromRequest(request, approval))) {
+        match (runs.saveContinuation(continuationFromRequest(request, control, approval))) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         match (emitExtension(context, control, AgentEventKind.Approval, approvalRequestEventValue(approval), sink,
             toolCallId: Some(ToolCallId(approval.callId)), operationId: Some(approval.operationId))) {
@@ -3849,15 +3986,21 @@ public class AgentCore <: AgentRunner {
     private func settleContextRead(context: ToolInvocationContext, control: CoreRunControl,
         owner: CoreContextReadOwner, prepared: PreparedToolInvocation,
         outcome: Result<ToolInvocationResult>, handedOff: Bool): Result<Unit> {
-        let resolved = match (control.runtime.resolveOperation(ItemId("result-" + prepared.operationId.value),
+        match (control.runtime.resolveOperation(ItemId("result-" + prepared.operationId.value),
             prepared.operationId, CanonicalToolCallId(prepared.borrowCallForCore204(control).callId), corePreparedOperationPlan204(prepared, context),
             if (handedOff) { OperationAttemptStage.Executing } else { OperationAttemptStage.Prepared },
             outcome, "receipt-" + prepared.operationId.value, agentUtcMillis(),
             expectedRunId: Some(context.runId), expectedEpoch: Some(context.epoch))) {
-            case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
-        match (resolved.semanticCommit) { case Some(SemanticCommitDecision.Committed(_, _)) => ()
-            case _ => return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
-                "context.read_result_uncommitted", "read result was not committed to its canonical Run")) }
+            case Result.Ok(OperationResolutionOutcome.Committed(terminal, _, _)) =>
+                if (terminal.receipt.outcome == OperationOutcome.Unknown) {
+                    return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
+                        "operation.outcome_unknown", "read operation outcome is unknown; recovery required"))
+                }
+            case Result.Ok(_) =>
+                return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
+                    "context.read_result_uncommitted", "read result was not committed to its canonical Run"))
+            case Result.Err(error) => return Result.Err(error)
+        }
         match (outcome) {
             case Result.Ok(ToolInvocationResult.Completed(result)) => if (!result.isError) {
                 let fact = match (operationRuntime.loadContextReadFact(prepared.operationId, context.runId)) {
@@ -3892,28 +4035,14 @@ public class AgentCore <: AgentRunner {
             }
         match (settled) { case Result.Err(error) => return fail(request, context, control, error, sink); case Result.Ok(_) => () }
         let _ = emitDetail(context, AgentEventKind.Approval, approvalDecisionEventValue(approval, decision), sink)
-        // model_requests == work + drain is an invariant of this counter, and a
-        // rebuild that copies only the total breaks every boundary check that
-        // compares the halves against the ledger. `RunSnapshot` carries only the
-        // total, so the split comes from the ledger's own drain count.
-        let priorDrain = min(previous.modelRequests, control.ledger.snapshot().drainModelRequests)
-        let counter = BudgetCounter(modelRequests: previous.modelRequests,
-            workModelRequests: previous.modelRequests - priorDrain,
-            drainModelRequests: priorDrain,
-            inputTokens: previous.inputTokens,
-            outputTokens: previous.outputTokens, reasoningTokens: previous.reasoningTokens,
-            cacheReadTokens: previous.cacheReadTokens, cacheWriteTokens: previous.cacheWriteTokens,
-            costMicros: previous.costMicros, lastInputTokens: previous.lastInputTokens,
-            lastOutputTokens: previous.lastOutputTokens, lastRequestDurationMillis: previous.lastRequestDurationMillis,
-            toolCalls: previous.toolCalls, turns: previous.turns)
         let calls = match (pendingCommittedToolCalls(control)) { case Result.Ok(value) => value
-            case Result.Err(error) => return fail(request, context, control, error, sink, counter: Some(counter)) }
-        match (runToolCalls(request, context, control, counter, calls, sink, CoreToolLoopState())) {
-            case Result.Err(error) => return fail(request, context, control, error, sink, counter: Some(counter))
+            case Result.Err(error) => return fail(request, context, control, error, sink) }
+        match (runToolCalls(request, context, control, calls, sink, CoreToolLoopState())) {
+            case Result.Err(error) => return fail(request, context, control, error, sink)
             case Result.Ok(Some(value)) => return Result.Ok(value)
             case Result.Ok(None) => ()
         }
-        continueRun(request, context, control, counter, sink)
+        continueRun(request, context, control, sink)
     }
 
 
@@ -3921,7 +4050,6 @@ public class AgentCore <: AgentRunner {
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        counter: BudgetCounter,
         calls: Array<CommittedToolCallRef>,
         sink: AgentEventSink,
         loopState: CoreToolLoopState
@@ -3929,20 +4057,14 @@ public class AgentCore <: AgentRunner {
         if (calls.isEmpty()) {
             return Result.Ok(None)
         }
-        match (prepareToolReadInputs(request, context, control, counter, calls, sink)) {
+        match (prepareToolReadInputs(request, context, control, calls, sink)) {
             case Result.Ok(Some(waiting)) => return Result.Ok(Some(waiting))
             case Result.Ok(None) => ()
             case Result.Err(error) =>
-                // No ordinary parent has been prepared by this stage. Resolve
-                // every existing canonical parent before terminal Run handling;
-                // failure to retain those facts is explicit recovery debt.
                 match (settleReadPreparationParents(context, control, calls, error, sink)) {
                     case Result.Err(failure) => return Result.Err(failure); case Result.Ok(_) => () }
                 return Result.Err(error)
         }
-        // A cancelled preparation read has already consumed its one tool
-        // charge. Settle its original committed parents without reserving or
-        // preparing a new business operation after observing cancellation.
         if (hasReadPreparation(control, calls)) {
             match (control.source.token.check()) {
                 case Result.Ok(_) => ()
@@ -3985,8 +4107,7 @@ public class AgentCore <: AgentRunner {
                     toolBatchId: Some(batchId),
                     toolCallId: Some(ToolCallId(block.callId))
                 )) {
-                    case Result.Ok(_) =>
-                        counter.toolCalls += 1
+                    case Result.Ok(_) => ()
                     case Result.Err(error) => return Result.Err(error)
                 }
                 if (request.ownedEvents.isSome() && control.runtime.ownedCanonicalReadback().isSome()) {
@@ -4036,13 +4157,11 @@ public class AgentCore <: AgentRunner {
                 }
                 return Result.Err(failure)
         }
-        executePreparedToolBatch(request,context,control,counter,preparation,sink,loopState,batchId)
+        executePreparedToolBatch(request,context,control,preparation,sink,loopState,batchId)
     }
 
-    // All operations in this suffix were already prepared and charged once.
-    // Resumption executes those same sealed plans without another prepare.
     private func executePreparedToolBatch(request:AgentRunRequest,context:ToolInvocationContext,
-        control:CoreRunControl,counter:BudgetCounter,preparation:CoreToolBatchPreparation,
+        control:CoreRunControl,preparation:CoreToolBatchPreparation,
         sink:AgentEventSink,loopState:CoreToolLoopState,batchId:ToolBatchId):Result<?AgentRunOutcome> {
         let coordinator = CoreToolBatchCoordinator(tools,toolHooks)
         let execution = match (coordinator.execute(
@@ -4108,7 +4227,7 @@ public class AgentCore <: AgentRunner {
             var canonicalCommitted = false
             match (commitCanonicalToolAttempt(control, item)) {
                 case Result.Ok(_) => canonicalCommitted = true
-                case Result.Err(error) => if (fatal.isNone()) {
+                case Result.Err(error) => if (fatal.isNone() || error.kind == AgentErrorKind.RecoveryRequired) {
                     fatal = Some(error)
                 }
             }
@@ -4192,7 +4311,7 @@ public class AgentCore <: AgentRunner {
                     case Result.Err(error)=>control.clearBatch(batchId);return Result.Err(coreOwnedMergeSettlementError(error,settlement))
                     case Result.Ok(_)=>()}
                 match(settlement){case Some(error)=>control.clearBatch(batchId);return Result.Err(error);case None=>()}
-                return executePreparedToolBatch(request,context,control,counter,value.remaining,sink,loopState,batchId)
+                return executePreparedToolBatch(request,context,control,value.remaining,sink,loopState,batchId)
             case None=>()
         }
         if (control.source.token.isCancelled() && fatal.isNone()) {
@@ -4204,10 +4323,8 @@ public class AgentCore <: AgentRunner {
                 return Result.Err(error)
             case None => ()
             }
-            let ledgerTools = control.ledger.snapshot().toolCalls
-            if (ledgerTools > counter.toolCalls) { counter.toolCalls = ledgerTools }
              match (execution.waiting) {
-                 case Some(value) => return publishOwnedExecutionApproval(request,context,control,counter,
+                 case Some(value) => return publishOwnedExecutionApproval(request,context,control,
                      value,sink,batchId)
                  case None => ()
              }
@@ -4245,19 +4362,9 @@ public class AgentCore <: AgentRunner {
                         control.clearBatch(batchId)
                         return Result.Err(error)
                 }
-                let snapshot = RunSnapshot(
-                    request.runId,
-                    request.sessionId,
-                    RunState.WaitingApproval,
-                    sequence: context.currentSequence(),
-                    summary: "tool approval required",
-                    modelRequests: counter.modelRequests,
-                    usage: counter.usage(),
-                    lastInputTokens: counter.lastInputTokens,
-                    lastOutputTokens: counter.lastOutputTokens,
-                    lastRequestDurationMillis: counter.lastRequestDurationMillis,
-                    toolCalls: counter.toolCalls,
-                    turns: counter.turns
+                let snapshot = snapshotFromControl(
+                    request, context, control, RunState.WaitingApproval,
+                    summary: "tool approval required"
                 )
                 match (runs.save(snapshot)) {
                     case Result.Ok(_) => ()
@@ -4266,7 +4373,7 @@ public class AgentCore <: AgentRunner {
                         return Result.Err(error)
                 }
                 match (runs.saveContinuation(
-                    continuationFromRequest(request, approval)
+                    continuationFromRequest(request, control, approval)
                 )) {
                     case Result.Ok(_) => ()
                     case Result.Err(error) =>
@@ -4291,16 +4398,14 @@ public class AgentCore <: AgentRunner {
     }
 
     private func publishOwnedExecutionApproval(request:AgentRunRequest,context:ToolInvocationContext,
-        control:CoreRunControl,counter:BudgetCounter,pending:CorePendingOwnedExecution,
+        control:CoreRunControl,pending:CorePendingOwnedExecution,
         sink:AgentEventSink,batchId:ToolBatchId,alreadyRetained!:Bool=false):Result<?AgentRunOutcome> {
         if(pending.publication.isPreparedPhase()){
             return pending.publication.withPreparedApproval({approval=>
-                publishPreparedExecutionApprovalFrame(request,context,control,counter,pending,approval,sink,batchId,alreadyRetained)})}
+                publishPreparedExecutionApprovalFrame(request,context,control,pending,approval,sink,batchId,alreadyRetained)})}
         let approval=pending.publication.continuation.approval
         if (control.state()!=RunState.Running || !pending.matches(context,approval)) {
             control.clearBatch(batchId);return Result.Err(coreOwnedLiveOwnerMissing()) }
-        // Running-only complete paid Store proof occurs after all siblings'
-        // canonical commit and actual payload ACK, before waiting publication.
         match (tools.validateOwnedExecutionPublication(context,pending.publication)) {
             case Result.Err(error) => control.clearBatch(batchId);return Result.Err(error)
             case Result.Ok(_) => ()
@@ -4311,21 +4416,16 @@ public class AgentCore <: AgentRunner {
                 case Result.Ok(_) => ()
             }
         }
-        // A failure below retains the same actual Core reference and Host
-        // collector debt. It neither clears custody nor fabricates a result.
         try {
             let transition=match(control.pauseForApproval()) {
                 case Result.Err(error) => return Result.Err(coreOwnedPublicationFailure(error))
                 case Result.Ok(value) => value
             }
-            let snapshot=RunSnapshot(request.runId,request.sessionId,RunState.WaitingApproval,
-                sequence:context.currentSequence(),summary:"plugin child approval required",
-                modelRequests:counter.modelRequests,usage:counter.usage(),lastInputTokens:counter.lastInputTokens,
-                lastOutputTokens:counter.lastOutputTokens,lastRequestDurationMillis:counter.lastRequestDurationMillis,
-                toolCalls:counter.toolCalls,turns:counter.turns)
+            let snapshot=snapshotFromControl(request,context,control,RunState.WaitingApproval,
+                summary:"plugin child approval required")
             match (runs.save(snapshot)) {
                 case Result.Err(error) => return Result.Err(coreOwnedPublicationFailure(error));case Result.Ok(_) => () }
-            match (runs.saveContinuation(continuationFromRequest(request,approval))) {
+            match (runs.saveContinuation(continuationFromRequest(request,control,approval))) {
                 case Result.Err(error) => return Result.Err(coreOwnedPublicationFailure(error));case Result.Ok(_) => () }
             match (emitExtension(context,control,AgentEventKind.Approval,approvalRequestEventValue(approval),sink,
                 toolBatchId:Some(batchId),toolCallId:Some(ToolCallId(approval.callId)),operationId:Some(approval.operationId))) {
@@ -4337,12 +4437,10 @@ public class AgentCore <: AgentRunner {
     }
 
     private func publishPreparedExecutionApprovalFrame(request:AgentRunRequest,context:ToolInvocationContext,
-        control:CoreRunControl,counter:BudgetCounter,pending:CorePendingOwnedExecution,approval:ApprovalRequest,
+        control:CoreRunControl,pending:CorePendingOwnedExecution,approval:ApprovalRequest,
         sink:AgentEventSink,batchId:ToolBatchId,alreadyRetained:Bool):Result<?AgentRunOutcome> {
         if (control.state()!=RunState.Running || !pending.matches(context,approval)) {
             control.clearBatch(batchId);return Result.Err(coreOwnedLiveOwnerMissing()) }
-        // Running-only complete paid Store proof occurs after all siblings'
-        // canonical commit and actual payload ACK, before waiting publication.
         match (tools.validateOwnedExecutionPublication(context,pending.publication)) {
             case Result.Err(error) => control.clearBatch(batchId);return Result.Err(error)
             case Result.Ok(_) => ()
@@ -4353,21 +4451,16 @@ public class AgentCore <: AgentRunner {
                 case Result.Ok(_) => ()
             }
         }
-        // A failure below retains the same actual Core reference and Host
-        // collector debt. It neither clears custody nor fabricates a result.
         try {
             let transition=match(control.pauseForApproval()) {
                 case Result.Err(error) => return Result.Err(coreOwnedPublicationFailure(error))
                 case Result.Ok(value) => value
             }
-            let snapshot=RunSnapshot(request.runId,request.sessionId,RunState.WaitingApproval,
-                sequence:context.currentSequence(),summary:"plugin child approval required",
-                modelRequests:counter.modelRequests,usage:counter.usage(),lastInputTokens:counter.lastInputTokens,
-                lastOutputTokens:counter.lastOutputTokens,lastRequestDurationMillis:counter.lastRequestDurationMillis,
-                toolCalls:counter.toolCalls,turns:counter.turns)
+            let snapshot=snapshotFromControl(request,context,control,RunState.WaitingApproval,
+                summary:"plugin child approval required")
             match (runs.save(snapshot)) {
                 case Result.Err(error) => return Result.Err(coreOwnedPublicationFailure(error));case Result.Ok(_) => () }
-            match (runs.saveContinuation(continuationFromRequest(request,approval))) {
+            match (runs.saveContinuation(continuationFromRequest(request,control,approval))) {
                 case Result.Err(error) => return Result.Err(coreOwnedPublicationFailure(error));case Result.Ok(_) => () }
             match (emitExtension(context,control,AgentEventKind.Approval,approvalRequestEventValue(approval),sink,
                 toolBatchId:Some(batchId),toolCallId:Some(ToolCallId(approval.callId)),operationId:Some(approval.operationId))) {
@@ -4381,12 +4474,9 @@ public class AgentCore <: AgentRunner {
     private func resumeOwnedExecutionApproval(request:AgentRunRequest,context:ToolInvocationContext,
         control:CoreRunControl,previous:RunSnapshot,approval:ApprovalRequest,decision:ApprovalDecision,
         pending:CorePendingOwnedExecution,sink:AgentEventSink):Result<AgentRunOutcome> {
-        let counter=coreOwnedCounter(previous)
+        let _ = previous
         if (control.state()!=RunState.Running || !pending.matches(context,approval) || !pending.claim()) {
-            return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink,counter:Some(counter)) }
-        // Tools repeats its full Source/current/fence/ledger proof now that
-        // this same original Run is genuinely running. It approves only the
-        // same prepared child and consumes its private resume claim once.
+            return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink) }
         let slot=withOwnedApprovalToolSlot(context,control,pending.work.prepared.operationId,
             pending.work.block.name,sink,{=>tools.resumeOwnedPrepared(context,pending.publication,decision,
                 decisionSource:approval.decisionSource)})
@@ -4398,25 +4488,25 @@ public class AgentCore <: AgentRunner {
                 let _ = commitOwnedParentOutcome(context, control, pending.work, Result<ToolInvocationResult>.Err(error),
                     OperationAttemptStage.Executing, sink, loopState)
                 control.releasePendingOwnedExecution(pending)
-                return fail(request,context,control,error,sink,counter:Some(counter))
+                return fail(request,context,control,error,sink)
             case Result.Ok(OwnedToolPipelineProgress.Waiting(publication)) =>
-                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink,counter:Some(counter));case None=>()}
+                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink);case None=>()}
                 let next=CorePendingOwnedExecution(CorePreparedTool(pending.work.index,pending.work.committed,
                     (if(publication.isPreparedPhase()){publication.preparedParent().value().getOrThrow()}else{publication.continuation.parent}), metadataConsumer204: context.paidExecutionFailureConsumer173()),publication,pending.remaining,context.contextProjection)
                 match (control.replacePendingOwnedExecution(pending,next)) {
-                    case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
+                    case Result.Err(error) => return fail(request,context,control,error,sink)
                     case Result.Ok(_) => ()
                 }
-                match (publishOwnedExecutionApproval(request,context,control,counter,next,sink,control.nextBatchId(),alreadyRetained:true)) {
+                match (publishOwnedExecutionApproval(request,context,control,next,sink,control.nextBatchId(),alreadyRetained:true)) {
                     case Result.Ok(Some(value)) => return Result.Ok(value)
-                    case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
-                    case _ => return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink,counter:Some(counter))
+                    case Result.Err(error) => return fail(request,context,control,error,sink)
+                    case _ => return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink)
                 }
             case Result.Ok(OwnedToolPipelineProgress.FailedRetained(result,error)) =>
                 let debt=control.retainFailureCleanupDebt(result)
                 if(result.outerErrorData333().isSome()){
                     match(slot.settlementError){case Some(value)=>let _=control.retainOuterSupplement333(value);case None=>()}
-                    return fail(request,context,control,coreOwnedOuterErrorPending333(),sink,counter:Some(counter))
+                    return fail(request,context,control,coreOwnedOuterErrorPending333(),sink)
                 }
                 let closed=result.closeAfterFailure()
                 match(closed){case Result.Ok(_)=>control.releaseFailureCleanupDebt(debt);case Result.Err(_)=>()}
@@ -4424,72 +4514,68 @@ public class AgentCore <: AgentRunner {
                     approval.toolName == HOST_MANAGED_CHANNEL_SPAWN_TOOL &&
                     error.field("child_operation_id") == Some(approval.operationId.value) &&
                     isManagedChannelOwnedParentPlan(pending.work.operationPlan204())) {
-                    // Only the child is known failed. Canonicalize the already
-                    // written parent as Unknown and leave reconciliation debt.
                     let committed = commitOwnedParentOutcome(context, control, pending.work,
                         Result<ToolInvocationResult>.Err(error), OperationAttemptStage.Executing, sink, loopState,
                         onCanonicalPersisted: { => control.releasePendingOwnedExecution(pending) })
                     let cause = committed.error() ?? error
                     return fail(request, context, control, coreOwnedMergeSettlementError(cause,
                         match(closed){case Result.Err(failure)=>Some(failure);case Result.Ok(_)=>slot.settlementError}),
-                        sink, counter: Some(counter))
+                        sink)
                 }
                 return fail(request,context,control,coreOwnedMergeSettlementError(error,match(closed){
-                    case Result.Err(failure)=>Some(failure);case Result.Ok(_)=>slot.settlementError}),sink,counter:Some(counter))
+                    case Result.Err(failure)=>Some(failure);case Result.Ok(_)=>slot.settlementError}),sink)
             case Result.Ok(OwnedToolPipelineProgress.Retained(result)) =>
                 match(consumeRetainedOwnedParentOutcome(context,control,pending.work,result,OperationAttemptStage.Executing,sink,loopState,ownedEvents:request.ownedEvents)){
-                    case Result.Err(error)=>return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink,counter:Some(counter))
+                    case Result.Err(error)=>return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink)
                     case Result.Ok(_)=>control.releasePendingOwnedExecution(pending)}
-                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink,counter:Some(counter));case None=>()}
+                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink);case None=>()}
             case Result.Ok(OwnedToolPipelineProgress.RetainedWithDebt(result,error)) =>
                 match(consumeRetainedOwnedParentOutcome(context,control,pending.work,result,OperationAttemptStage.Executing,sink,loopState,ownedEvents:request.ownedEvents)){
-                    case Result.Err(failure)=>return fail(request,context,control,coreOwnedMergeSettlementError(failure,Some(error)),sink,counter:Some(counter))
+                    case Result.Err(failure)=>return fail(request,context,control,coreOwnedMergeSettlementError(failure,Some(error)),sink)
                     case Result.Ok(_)=>control.releasePendingOwnedExecution(pending)}
-                return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink,counter:Some(counter))
+                return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink)
             case Result.Ok(OwnedToolPipelineProgress.Completed(result)) =>
                 match (commitOwnedParentOutcome(context,control,pending.work,result,OperationAttemptStage.Executing,sink,loopState)) {
-                    case Result.Err(error) => return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink,counter:Some(counter))
+                    case Result.Err(error) => return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink)
                     case Result.Ok(_) => control.releasePendingOwnedExecution(pending)
                 }
-                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink,counter:Some(counter));case None=>()}
+                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink);case None=>()}
             case Result.Ok(OwnedToolPipelineProgress.CompletedWithDebt(result,error)) =>
                 let known=CoreOwnedSlotProgress(Result.Ok(OwnedToolPipelineProgress.CompletedWithDebt(result,error)),
                     settlementError:slot.settlementError)
                 match (known.progress) {
                     case Result.Ok(OwnedToolPipelineProgress.Completed(value)) =>
                         match (commitOwnedParentOutcome(context,control,pending.work,value,OperationAttemptStage.Executing,sink,loopState)) {
-                            case Result.Err(failure) => return fail(request,context,control,coreOwnedMergeSettlementError(failure,known.settlementError),sink,counter:Some(counter))
+                            case Result.Err(failure) => return fail(request,context,control,coreOwnedMergeSettlementError(failure,known.settlementError),sink)
                             case Result.Ok(_) => control.releasePendingOwnedExecution(pending)
                         }
-                    case Result.Err(failure) => return fail(request,context,control,failure,sink,counter:Some(counter))
-                    case _ => return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink,counter:Some(counter))
+                    case Result.Err(failure) => return fail(request,context,control,failure,sink)
+                    case _ => return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink)
                 }
-                return fail(request,context,control,known.settlementError.getOrThrow(),sink,counter:Some(counter))
+                return fail(request,context,control,known.settlementError.getOrThrow(),sink)
         }
-        // These suffix operations already have their original preparation,
-        // Source and tool-call charge. Execute them without re-preparation.
-        match (executePreparedToolBatch(request,context,control,counter,pending.remaining,sink,loopState,control.nextBatchId())) {
-            case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
+        match (executePreparedToolBatch(request,context,control,pending.remaining,sink,loopState,control.nextBatchId())) {
+            case Result.Err(error) => return fail(request,context,control,error,sink)
             case Result.Ok(Some(value)) => return Result.Ok(value)
             case Result.Ok(None) => ()
         }
         let remaining=match(pendingCommittedToolCalls(control)) {
-            case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
+            case Result.Err(error) => return fail(request,context,control,error,sink)
             case Result.Ok(value) => value
         }
-        match (runToolCalls(request,context,control,counter,remaining,sink,loopState)) {
-            case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
+        match (runToolCalls(request,context,control,remaining,sink,loopState)) {
+            case Result.Err(error) => return fail(request,context,control,error,sink)
             case Result.Ok(Some(value)) => return Result.Ok(value);case Result.Ok(None) => ()
         }
-        continueRun(request,context,control,counter,sink,toolLoopState:Some(loopState))
+        continueRun(request,context,control,sink,toolLoopState:Some(loopState))
     }
 
     private func resumeOwnedParentApproval(request:AgentRunRequest,context:ToolInvocationContext,
         control:CoreRunControl,previous:RunSnapshot,approval:ApprovalRequest,decision:ApprovalDecision,
         pending:CorePendingOwnedParentApproval,sink:AgentEventSink):Result<AgentRunOutcome> {
-        let counter=coreOwnedCounter(previous)
+        let _ = previous
         if (control.state()!=RunState.Running || !pending.claim()) {
-            return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink,counter:Some(counter)) }
+            return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink) }
         let handoff=CoreExecutionHandoffState()
         let slot=withOwnedApprovalToolSlot(context,control,pending.work.prepared.operationId,pending.work.block.name,sink,
             {=>tools.decideOwnedPrepared(context,pending.work.prepared,decision,decisionSource:approval.decisionSource,
@@ -4501,26 +4587,26 @@ public class AgentCore <: AgentRunner {
                 let _ = commitOwnedParentOutcome(context, control, pending.work, Result<ToolInvocationResult>.Err(error),
                     if (handoff.started) { OperationAttemptStage.Executing } else { OperationAttemptStage.Prepared }, sink, loopState)
                 control.releasePendingOwnedParent(pending)
-                return fail(request,context,control,error,sink,counter:Some(counter))
+                return fail(request,context,control,error,sink)
             case Result.Ok(OwnedToolPipelineProgress.Waiting(publication)) =>
-                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink,counter:Some(counter));case None=>()}
-                if (!handoff.started) { return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink,counter:Some(counter)) }
+                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink);case None=>()}
+                if (!handoff.started) { return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink) }
                 let next=CorePendingOwnedExecution(CorePreparedTool(pending.work.index,pending.work.committed,
                     (if(publication.isPreparedPhase()){publication.preparedParent().value().getOrThrow()}else{publication.continuation.parent}), metadataConsumer204: context.paidExecutionFailureConsumer173()),publication,CoreToolBatchPreparation([],[],None,None,None,[]),context.contextProjection)
                 match (control.replacePendingOwnedParentWithExecution(pending,next)) {
-                    case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
+                    case Result.Err(error) => return fail(request,context,control,error,sink)
                     case Result.Ok(_) => ()
                 }
-                match (publishOwnedExecutionApproval(request,context,control,counter,next,sink,control.nextBatchId(),alreadyRetained:true)) {
+                match (publishOwnedExecutionApproval(request,context,control,next,sink,control.nextBatchId(),alreadyRetained:true)) {
                     case Result.Ok(Some(value)) => return Result.Ok(value)
-                    case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
-                    case _ => return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink,counter:Some(counter))
+                    case Result.Err(error) => return fail(request,context,control,error,sink)
+                    case _ => return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink)
                 }
             case Result.Ok(OwnedToolPipelineProgress.FailedRetained(result,error)) =>
                 let debt=control.retainFailureCleanupDebt(result)
                 if(result.outerErrorData333().isSome()){
                     match(slot.settlementError){case Some(value)=>let _=control.retainOuterSupplement333(value);case None=>()}
-                    return fail(request,context,control,coreOwnedOuterErrorPending333(),sink,counter:Some(counter))
+                    return fail(request,context,control,coreOwnedOuterErrorPending333(),sink)
                 }
                 let closed=result.closeAfterFailure()
                 match(closed){case Result.Ok(_)=>control.releaseFailureCleanupDebt(debt);case Result.Err(_)=>()}
@@ -4528,26 +4614,26 @@ public class AgentCore <: AgentRunner {
                     if (handoff.started) { OperationAttemptStage.Executing } else { OperationAttemptStage.Prepared }, sink, loopState)
                 control.releasePendingOwnedParent(pending)
                 return fail(request,context,control,coreOwnedMergeSettlementError(error,match(closed){
-                    case Result.Err(failure)=>Some(failure);case Result.Ok(_)=>slot.settlementError}),sink,counter:Some(counter))
+                    case Result.Err(failure)=>Some(failure);case Result.Ok(_)=>slot.settlementError}),sink)
             case Result.Ok(OwnedToolPipelineProgress.Retained(result)) =>
                 match(consumeRetainedOwnedParentOutcome(context,control,pending.work,result,
                     if(handoff.started){OperationAttemptStage.Executing}else{OperationAttemptStage.Prepared},sink,loopState,ownedEvents:request.ownedEvents)){
-                    case Result.Err(error)=>return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink,counter:Some(counter))
+                    case Result.Err(error)=>return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink)
                     case Result.Ok(_)=>control.releasePendingOwnedParent(pending)}
-                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink,counter:Some(counter));case None=>()}
+                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink);case None=>()}
             case Result.Ok(OwnedToolPipelineProgress.RetainedWithDebt(result,error)) =>
                 match(consumeRetainedOwnedParentOutcome(context,control,pending.work,result,
                     if(handoff.started){OperationAttemptStage.Executing}else{OperationAttemptStage.Prepared},sink,loopState,ownedEvents:request.ownedEvents)){
-                    case Result.Err(failure)=>return fail(request,context,control,coreOwnedMergeSettlementError(failure,Some(error)),sink,counter:Some(counter))
+                    case Result.Err(failure)=>return fail(request,context,control,coreOwnedMergeSettlementError(failure,Some(error)),sink)
                     case Result.Ok(_)=>control.releasePendingOwnedParent(pending)}
-                return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink,counter:Some(counter))
+                return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink)
             case Result.Ok(OwnedToolPipelineProgress.Completed(result)) =>
                 match (commitOwnedParentOutcome(context,control,pending.work,result,
                     if(handoff.started){OperationAttemptStage.Executing}else{OperationAttemptStage.Prepared},sink,loopState)) {
-                    case Result.Err(error) => return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink,counter:Some(counter))
+                    case Result.Err(error) => return fail(request,context,control,coreOwnedMergeSettlementError(error,slot.settlementError),sink)
                     case Result.Ok(_) => control.releasePendingOwnedParent(pending)
                 }
-                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink,counter:Some(counter));case None=>()}
+                match(slot.settlementError){case Some(error)=>return fail(request,context,control,error,sink);case None=>()}
             case Result.Ok(OwnedToolPipelineProgress.CompletedWithDebt(result,error)) =>
                 let known=CoreOwnedSlotProgress(Result.Ok(OwnedToolPipelineProgress.CompletedWithDebt(result,error)),
                     settlementError:slot.settlementError)
@@ -4555,23 +4641,23 @@ public class AgentCore <: AgentRunner {
                     case Result.Ok(OwnedToolPipelineProgress.Completed(value)) =>
                         match (commitOwnedParentOutcome(context,control,pending.work,value,
                             if(handoff.started){OperationAttemptStage.Executing}else{OperationAttemptStage.Prepared},sink,loopState)) {
-                            case Result.Err(failure) => return fail(request,context,control,coreOwnedMergeSettlementError(failure,known.settlementError),sink,counter:Some(counter))
+                            case Result.Err(failure) => return fail(request,context,control,coreOwnedMergeSettlementError(failure,known.settlementError),sink)
                             case Result.Ok(_) => control.releasePendingOwnedParent(pending)
                         }
-                    case Result.Err(failure) => return fail(request,context,control,failure,sink,counter:Some(counter))
-                    case _ => return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink,counter:Some(counter))
+                    case Result.Err(failure) => return fail(request,context,control,failure,sink)
+                    case _ => return fail(request,context,control,coreOwnedLiveOwnerMissing(),sink)
                 }
-                return fail(request,context,control,known.settlementError.getOrThrow(),sink,counter:Some(counter))
+                return fail(request,context,control,known.settlementError.getOrThrow(),sink)
         }
         let remaining=match(pendingCommittedToolCalls(control)) {
-            case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
+            case Result.Err(error) => return fail(request,context,control,error,sink)
             case Result.Ok(value) => value
         }
-        match (runToolCalls(request,context,control,counter,remaining,sink,loopState)) {
-            case Result.Err(error) => return fail(request,context,control,error,sink,counter:Some(counter))
+        match (runToolCalls(request,context,control,remaining,sink,loopState)) {
+            case Result.Err(error) => return fail(request,context,control,error,sink)
             case Result.Ok(Some(value)) => return Result.Ok(value);case Result.Ok(None) => ()
         }
-        continueRun(request,context,control,counter,sink,toolLoopState:Some(loopState))
+        continueRun(request,context,control,sink,toolLoopState:Some(loopState))
     }
 
     private func commitOwnedParentOutcome(context:ToolInvocationContext,control:CoreRunControl,
@@ -5065,7 +5151,7 @@ public class AgentCore <: AgentRunner {
             }
         }
         }
-        let resolved = match (control.runtime.resolveOperation(
+        match (control.runtime.resolveOperation(
             ItemId(
                 "result-" + operationId.value
             ),
@@ -5076,6 +5162,8 @@ public class AgentCore <: AgentRunner {
             canonicalResult,
             receiptId,
             agentUtcMillis(),
+            expectedRunId: Some(control.runId),
+            expectedEpoch: control.boundEpoch,
             knownParentSource:match(outcome.knownParentPrepared){case Some(actual)=>
                 if(outcome.attemptStage==OperationAttemptStage.Executing &&
                     (isPluginLivePolicyParentPlan(actual.borrowOperationPlanForCore204(control)) || isManagedChannelOwnedParentPlan(actual.borrowOperationPlanForCore204(control)))){
@@ -5088,20 +5176,13 @@ public class AgentCore <: AgentRunner {
                     case _=>None}
             }else{None}
         )) {
-            case Result.Ok(value) => value
-            case Result.Err(error) => return Result.Err(error)
-        }
-        match (resolved.semanticCommit) {
-            case Some(SemanticCommitDecision.Committed(_, _)) => Result.Ok(())
-            case Some(SemanticCommitDecision.Stale(reason)) => Result.Err(AgentError(
-                AgentErrorKind.Conflict, reason.code, reason.message
-            ))
-            case Some(SemanticCommitDecision.Rejected(error)) => Result.Err(error)
-            case None => Result.Err(AgentError(
+            case Result.Ok(OperationResolutionOutcome.Committed(_, _, _)) => Result.Ok(())
+            case Result.Ok(OperationResolutionOutcome.WaitingApproval(_)) => Result.Err(AgentError(
                 AgentErrorKind.RecoveryRequired,
                 "operation.tool_result_missing",
                 "terminal Operation did not commit a canonical ToolResult"
             ))
+            case Result.Err(error) => Result.Err(error)
         }
     }
 
@@ -5109,7 +5190,6 @@ public class AgentCore <: AgentRunner {
     // attempt is budgeted here; provider adapters perform one wire attempt.
     private func executeModelWithTurnRetry(
         request: AgentRunRequest,
-        counter: BudgetCounter,
         modelRequest: ModelRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
@@ -5118,7 +5198,7 @@ public class AgentCore <: AgentRunner {
     ): Result<DurableModelResult> {
         let semanticRequestId = SemanticModelRequestId(
             "semantic-" + request.runId.value + "-model-" +
-                (counter.modelRequests + 1).toString()
+                (control.ledger.snapshot().modelRequests + 1).toString()
         )
         if (!request.autoRetry) {
             match (model.validatePolicySnapshot(request.model, Some(request.modelCapabilitiesSnapshot))) {
@@ -5135,7 +5215,7 @@ public class AgentCore <: AgentRunner {
             let attemptId = attemptPlan.attemptId
             match (persistModelAttemptBeforeRequest(
                 request, semanticRequestId, attemptId, 1, None, policy, effectiveAttemptRequest,
-                counter, context, control, sink, toolLoopState
+                context, control, sink, toolLoopState
             )) {
                 case Result.Ok(_) => ()
                 case Result.Err(error) => return Result.Err(error)
@@ -5157,18 +5237,19 @@ public class AgentCore <: AgentRunner {
                 sink,
                 requestId: Some(RequestId(effectiveAttemptRequest.requestId))
             )) {
-                case Result.Ok(_) =>
-                    counter.recordModelRequest(control.budgetMode())
+                case Result.Ok(_) => ()
                 case Result.Err(error) => return Result.Err(error)
             }
             match (claimModelAttemptBeforeRequest(
                 attemptId, semanticRequestId, context, control, sink
             )) {
                 case Result.Ok(_) => ()
-                case Result.Err(error) => return Result.Err(error)
+                case Result.Err(error) =>
+                    let _ = control.ledger.releaseReservation(BudgetCharge(modelRequests: 1))
+                    return Result.Err(error)
             }
             let dispatched = match (dispatchClaimedModelAttempt(
-                request, counter, effectiveAttemptRequest, 1,
+                request, effectiveAttemptRequest, 1,
                 semanticRequestId, attemptId, attemptPolicyReasonName(policy.reason),
                 context, control, sink
             )) {
@@ -5186,7 +5267,7 @@ public class AgentCore <: AgentRunner {
             }
             let durable = durableResultForAttempt(
                 request, semanticRequestId, attemptId, result,
-                RequestId(effectiveAttemptRequest.requestId), counter, context, control, sink
+                RequestId(effectiveAttemptRequest.requestId), context, control, sink
             )
             return recordDurableDecisionLifecycle(
                 durable, context, control, semanticRequestId, attemptId, sink
@@ -5228,7 +5309,6 @@ public class AgentCore <: AgentRunner {
                 attemptPlan.parentAttemptId,
                 policy,
                 effectiveAttemptRequest,
-                counter,
                 context,
                 control,
                 sink,
@@ -5237,8 +5317,6 @@ public class AgentCore <: AgentRunner {
                 case Result.Ok(_) => ()
                 case Result.Err(error) => return Result.Err(error)
             }
-            // Each wire attempt (including retries) consumes the model request
-            // budget so retries cannot bypass maxModelRequests.
             match (reserveBudget(
                 control,
                 context,
@@ -5256,18 +5334,19 @@ public class AgentCore <: AgentRunner {
                 sink,
                 requestId: Some(RequestId(effectiveAttemptRequest.requestId))
             )) {
-                case Result.Ok(_) =>
-                    counter.recordModelRequest(control.budgetMode())
+                case Result.Ok(_) => ()
                 case Result.Err(error) => return Result.Err(error)
             }
             match (claimModelAttemptBeforeRequest(
                 attemptId, semanticRequestId, context, control, sink
             )) {
                 case Result.Ok(_) => ()
-                case Result.Err(error) => return Result.Err(error)
+                case Result.Err(error) =>
+                    let _ = control.ledger.releaseReservation(BudgetCharge(modelRequests: 1))
+                    return Result.Err(error)
             }
             let dispatched = match (dispatchClaimedModelAttempt(
-                request, counter, effectiveAttemptRequest, attempt,
+                request, effectiveAttemptRequest, attempt,
                 semanticRequestId, attemptId, attemptPolicyReasonName(policy.reason),
                 context, control, sink, settleOnRecordFailure: true
             )) {
@@ -5279,7 +5358,7 @@ public class AgentCore <: AgentRunner {
             let provisionalEvents = execution.provisionalEvents
             let durableResult = durableResultForAttempt(
                 request, semanticRequestId, attemptId, result,
-                RequestId(effectiveAttemptRequest.requestId), counter, context, control, sink,
+                RequestId(effectiveAttemptRequest.requestId), context, control, sink,
                 terminalizeFailure: false
             )
             match (durableResult) {
@@ -5521,7 +5600,6 @@ public class AgentCore <: AgentRunner {
                     )
                     match (waitForRetryDelay(
                         request,
-                        counter,
                         control,
                         retryDelayMillis(attempt, error)
                     )) {
@@ -5554,40 +5632,38 @@ public class AgentCore <: AgentRunner {
         )
     }
 
-    // One settlement path for every outcome that consumed provider tokens:
-    // adapter-reported failures and replies the Decision validator rejected.
-    // Accounting failure still records the observed usage as a fact, and the
-    // caller decides whether to surface or keep the budget error.
     private func settleAttemptUsage(
         request: AgentRunRequest,
         usage: ModelUsage,
         requestId: RequestId,
-        counter: BudgetCounter,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        sink: AgentEventSink
+        sink: AgentEventSink,
+        usageKey!: String = ""
     ): Result<Unit> {
-        match (counter.accountAttemptUsage(usage, request.budget)) {
-            case Result.Err(error) =>
-                let _ = control.ledger.recordObservedUsage(usage)
-                return Result.Err(error)
+        let effectiveKey = if (usageKey != "") { usageKey } else { requestId.value }
+        let usageSnapshot = match (control.ledger.recordObservedUsage(usage, requestKey: effectiveKey)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(value) => value
+        }
+        match (recordMainModelUsageSample(
+            control, request, usage, attemptId: effectiveKey
+        )) {
+            case Result.Ok(_) => ()
+            case Result.Err(error) => return Result.Err(error)
+        }
+        match (checkPerRequestTokenCeilings(usage, request.budget)) {
+            case Result.Err(error) => return Result.Err(error)
             case Result.Ok(_) => ()
         }
-        match (reserveBudget(
-            control,
+        let _ = emitTyped(
             context,
-            BudgetCharge(
-                inputTokens: usage.inputTokens,
-                outputTokens: usage.outputTokens,
-                costMicros: match (usage.costMicros) {
-                    case Some(value) => value
-                    case None => 0
-                }
-            ),
+            control,
+            AgentEventPayload.BudgetUpdated(usageSnapshot),
             sink,
-            requestId: Some(requestId),
-            observedUsage: Some(usage)
-        )) {
+            requestId: Some(requestId)
+        )
+        match (control.ledger.checkCumulativeLimits()) {
             case Result.Ok(_) => Result.Ok(())
             case Result.Err(error) => Result.Err(error)
         }
@@ -5597,13 +5673,18 @@ public class AgentCore <: AgentRunner {
         request: AgentRunRequest,
         modelRequest: ModelRequest,
         attempt: Int64,
-        counter: BudgetCounter,
         result: Result<ModelReply>,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        sink: AgentEventSink
+        sink: AgentEventSink,
+        attemptId!: String = ""
     ): Result<Unit> {
         var budgetFailure: ?AgentError = None
+        let effectiveUsageKey = if (attemptId != "") {
+            attemptId
+        } else {
+            modelRequest.requestId + "#attempt-" + attempt.toString()
+        }
         let value = match (result) {
             case Result.Ok(reply) => ModelRequestAttempt(
                 RequestId(modelRequest.requestId),
@@ -5616,16 +5697,12 @@ public class AgentCore <: AgentRunner {
                 ))
             )
             case Result.Err(error) =>
-                // A provider may bill a request whose reply was rejected
-                // (malformed tool arguments) or whose stream died before a
-                // terminal (truncated stream). The adapter surfaces that
-                // observed usage as error fields; charge it so cumulative
-                // token and cost enforcement counts abandoned attempts too.
                 let billed = attemptUsageFromError(error, request.pricing)
                 match (billed) {
                     case Some(usage) => match (settleAttemptUsage(
                         request, usage, RequestId(modelRequest.requestId),
-                        counter, context, control, sink
+                        context, control, sink,
+                        usageKey: effectiveUsageKey
                     )) {
                         case Result.Ok(_) => ()
                         case Result.Err(error) => budgetFailure = Some(error)
@@ -5678,7 +5755,6 @@ public class AgentCore <: AgentRunner {
 
     private func waitForRetryDelay(
         request: AgentRunRequest,
-        counter: BudgetCounter,
         control: CoreRunControl,
         delayMillis: Int64
     ): Result<Unit> {
@@ -5702,13 +5778,10 @@ public class AgentCore <: AgentRunner {
                 isRunCancelled(request.runId)) {
                 return Result.Err(controlCancellationError(control))
             }
-            if (request.budget.maxWallMillis > 0 &&
-                (MonoTime.now() - counter.startedAt).toMilliseconds() >=
-                request.budget.maxWallMillis) {
-                return Result.Err(modelTimeoutError(
-                    "wall",
-                    request.budget.maxWallMillis
-                ))
+            if (let Some(maxWall) <- request.budget.maxWallMillis) {
+                if (maxWall >= 0 && control.wallElapsedMillis() >= maxWall) {
+                    return Result.Err(modelTimeoutError("wall", maxWall))
+                }
             }
             let elapsed = (MonoTime.now() - started).toMilliseconds()
             if (elapsed >= boundedDelay) {
@@ -5724,7 +5797,6 @@ public class AgentCore <: AgentRunner {
 
     private func dispatchClaimedModelAttempt(
         request: AgentRunRequest,
-        counter: BudgetCounter,
         modelRequest: ModelRequest,
         attemptNo: Int64,
         semanticRequestId: SemanticModelRequestId,
@@ -5745,13 +5817,14 @@ public class AgentCore <: AgentRunner {
         )
         let startedAt = MonoTime.now()
         let execution = executeModelWithinBudget(
-            request, counter, modelRequest, semanticRequestId,
+            request, modelRequest, semanticRequestId,
             attemptId, context, control, sink
         )
         control.collectReturnedModelInputs159()
         match (recordModelAttempt(
-            request, modelRequest, attemptNo, counter, execution.result,
-            context, control, sink
+            request, modelRequest, attemptNo, execution.result,
+            context, control, sink,
+            attemptId: attemptId.value
         )) {
             case Result.Ok(_) => ()
             case Result.Err(error) =>
@@ -5777,7 +5850,6 @@ public class AgentCore <: AgentRunner {
 
     private func executeModelWithinBudget(
         request: AgentRunRequest,
-        counter: BudgetCounter,
         modelRequest: ModelRequest,
         semanticRequestId: SemanticModelRequestId,
         attemptId: ModelAttemptId,
@@ -5793,12 +5865,10 @@ public class AgentCore <: AgentRunner {
             case None => None<CoreModelInput159>
         }
         try {
-            let result = executeModelWithinBudgetBody159(request, counter, modelRequest,
+            let result = executeModelWithinBudgetBody159(request, modelRequest,
                 semanticRequestId, attemptId, context, control, sink, inputCustody159)
-            // The complete original caller frame, including its local Future,
-            // returned before this scalar marker. Collection happens outside
-            // this wrapper; marking alone never clears or refunds anything.
             match (inputCustody159) { case Some(value) => value.returnedCaller159(); case None => () }
+            control.collectReturnedModelInputs159()
             result
         } catch (error: Exception) {
             match (inputCustody159) { case Some(value) => value.hold159(); value.returnedCaller159(); case None => () }
@@ -5808,7 +5878,6 @@ public class AgentCore <: AgentRunner {
 
     private func executeModelWithinBudgetBody159(
         request: AgentRunRequest,
-        counter: BudgetCounter,
         modelRequest: ModelRequest,
         semanticRequestId: SemanticModelRequestId,
         attemptId: ModelAttemptId,
@@ -5867,7 +5936,9 @@ public class AgentCore <: AgentRunner {
             case None => spawn { modelAction159() }
         }
         let owned = spawn { let _ = future.get() }
-        match (control.runtime.ownTask("model/" + attemptId.value, owned)) {
+        match (inputCustody159) { case Some(value) => value.bindOwnedWrapper180(owned); case None => () }
+        match (control.runtime.ownTask("model/" + attemptId.value, owned,
+            expectedRunId: Some(control.runId), expectedEpoch: control.boundEpoch)) {
             case Result.Ok(_) => admitted.store(1)
             case Result.Err(error) =>
                 admitted.store(-1)
@@ -5906,16 +5977,19 @@ public class AgentCore <: AgentRunner {
                     )
                     control.clearActiveRequest(modelRequest.requestId)
                     return ModelAttemptExecution(
-                        Result.Err(error), activity.takeProvisionalOutput()
+                        Result.Err(internalModelErrorUsage(error, activity.observedUsage())), activity.takeProvisionalOutput()
                     )
                 case Result.Ok(_) => ()
             }
             if (control.source.token.isCancelled() || isRunCancelled(request.runId)) {
                 activity.close()
+                let deadlineHit = match (request.budget.deadlineMillis) {
+                    case Some(limit) => limit > 0 && agentUtcMillis() >= limit
+                    case None => false
+                }
                 match (persistFirstModelAttemptBarrier(
                     activity, attemptId, semanticRequestId,
-                    if (request.budget.deadlineMillis > 0 &&
-                        agentUtcMillis() >= request.budget.deadlineMillis) {
+                    if (deadlineHit) {
                         ModelAttemptReplayBarrier.RunDeadline
                     } else { ModelAttemptReplayBarrier.Cancelled },
                     context, control, sink
@@ -5928,32 +6002,30 @@ public class AgentCore <: AgentRunner {
                 let _ = model.cancel(modelRequest.requestId)
                 control.clearActiveRequest(modelRequest.requestId)
                 return ModelAttemptExecution(
-                    Result.Err(controlCancellationError(control)),
+                    Result.Err(internalModelErrorUsage(controlCancellationError(control), activity.observedUsage())),
                     activity.takeProvisionalOutput()
                 )
             }
-            if (request.budget.maxWallMillis > 0 &&
-                (MonoTime.now() - counter.startedAt).toMilliseconds() >=
-                request.budget.maxWallMillis) {
-                activity.close()
-                match (persistFirstModelAttemptBarrier(
-                    activity, attemptId, semanticRequestId,
-                    ModelAttemptReplayBarrier.RunDeadline,
-                    context, control, sink
-                )) {
-                    case Result.Ok(_) => ()
-                    case Result.Err(storeError) => return ModelAttemptExecution(
-                        Result.Err(storeError), activity.takeProvisionalOutput()
+            if (let Some(maxWall) <- request.budget.maxWallMillis) {
+                if (maxWall >= 0 && control.wallElapsedMillis() >= maxWall) {
+                    activity.close()
+                    match (persistFirstModelAttemptBarrier(
+                        activity, attemptId, semanticRequestId,
+                        ModelAttemptReplayBarrier.RunDeadline,
+                        context, control, sink
+                    )) {
+                        case Result.Ok(_) => ()
+                        case Result.Err(storeError) => return ModelAttemptExecution(
+                            Result.Err(storeError), activity.takeProvisionalOutput()
+                        )
+                    }
+                    let _ = model.cancel(modelRequest.requestId)
+                    control.clearActiveRequest(modelRequest.requestId)
+                    return ModelAttemptExecution(
+                        Result.Err(internalModelErrorUsage(modelTimeoutError("wall", maxWall), activity.observedUsage())),
+                        activity.takeProvisionalOutput()
                     )
                 }
-                let _ = model.cancel(modelRequest.requestId)
-                control.clearActiveRequest(modelRequest.requestId)
-                    return ModelAttemptExecution(
-                        Result.Err(modelTimeoutError(
-                            "wall",
-                            request.budget.maxWallMillis
-                        )), activity.takeProvisionalOutput()
-                    )
             }
             match (activity.evaluate()) {
                     case AttemptDeadlineAction.Continue => ()
@@ -5987,48 +6059,48 @@ public class AgentCore <: AgentRunner {
                         let _ = model.cancel(modelRequest.requestId)
                         control.clearActiveRequest(modelRequest.requestId)
                         return ModelAttemptExecution(
-                            Result.Err(attemptFailureError(
+                            Result.Err(internalModelErrorUsage(attemptFailureError(
                                 AttemptFailureKind.StreamIdleTimeout,
                                 "model.stream_idle_timeout",
                                 "model stream made no meaningful progress before the idle deadline",
                                 activity.diagnostics(), retryable: true
-                            )), activity.takeProvisionalOutput()
+                            ), activity.observedUsage())), activity.takeProvisionalOutput()
                         )
                     case AttemptDeadlineAction.SoftDeadlineExceeded =>
                         activity.close()
                         let _ = model.cancel(modelRequest.requestId)
                         control.clearActiveRequest(modelRequest.requestId)
                         return ModelAttemptExecution(
-                            Result.Err(attemptFailureError(
+                            Result.Err(internalModelErrorUsage(attemptFailureError(
                                 AttemptFailureKind.AttemptSoftDeadlineExceeded,
                                 "model.attempt_soft_deadline_exceeded",
                                 "model attempt reached its soft deadline without completion progress",
                                 activity.diagnostics(), retryable: true
-                            )), activity.takeProvisionalOutput()
+                            ), activity.observedUsage())), activity.takeProvisionalOutput()
                         )
                     case AttemptDeadlineAction.HardDeadlineExceeded =>
                         activity.close()
                         let _ = model.cancel(modelRequest.requestId)
                         control.clearActiveRequest(modelRequest.requestId)
                         return ModelAttemptExecution(
-                            Result.Err(attemptFailureError(
+                            Result.Err(internalModelErrorUsage(attemptFailureError(
                                 AttemptFailureKind.AttemptHardDeadlineExceeded,
                                 "model.attempt_hard_deadline_exceeded",
                                 "model attempt exceeded its immutable hard deadline",
                                 activity.diagnostics(), retryable: true
-                            )), activity.takeProvisionalOutput()
+                            ), activity.observedUsage())), activity.takeProvisionalOutput()
                         )
                     case AttemptDeadlineAction.ReasoningRestartedInGrace =>
                         activity.close()
                         let _ = model.cancel(modelRequest.requestId)
                         control.clearActiveRequest(modelRequest.requestId)
                         return ModelAttemptExecution(
-                            Result.Err(attemptFailureError(
+                            Result.Err(internalModelErrorUsage(attemptFailureError(
                                 AttemptFailureKind.DecisionIncompleteAtDeadline,
                                 "model.grace_reasoning_restarted",
                                 "model restarted reasoning after entering decision completion grace",
                                 activity.diagnostics(), retryable: true
-                            )), activity.takeProvisionalOutput()
+                            ), activity.observedUsage())), activity.takeProvisionalOutput()
                         )
             }
             sleep(Duration.millisecond * 10)
@@ -6043,8 +6115,11 @@ public class AgentCore <: AgentRunner {
                 case Result.Ok(_) => false
             }
         ) {
-            Some(if (request.budget.deadlineMillis > 0 &&
-                agentUtcMillis() >= request.budget.deadlineMillis) {
+            let deadlineHit = match (request.budget.deadlineMillis) {
+                case Some(limit) => limit > 0 && agentUtcMillis() >= limit
+                case None => false
+            }
+            Some(if (deadlineHit) {
                 ModelAttemptReplayBarrier.RunDeadline
             } else {
                 ModelAttemptReplayBarrier.Cancelled
@@ -6148,8 +6223,7 @@ public class AgentCore <: AgentRunner {
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        sink: AgentEventSink,
-        counter!: ?BudgetCounter = None
+        sink: AgentEventSink
     ): Result<AgentRunOutcome> {
         fail(
             request,
@@ -6160,8 +6234,7 @@ public class AgentCore <: AgentRunner {
                 "run.cancelled",
                 "agent run was cancelled"
             ),
-            sink,
-            counter: counter
+            sink
         )
     }
 
@@ -6416,45 +6489,36 @@ public class AgentCore <: AgentRunner {
         request: AgentRunRequest,
         context: ToolInvocationContext,
         control: CoreRunControl,
-        counter: BudgetCounter,
         decision: ModelDecision,
         sink: AgentEventSink
     ): Result<AgentRunOutcome> {
         match (coreRequirePlanComplete(tools, catalog, request)) {
             case Result.Ok(_) => ()
-            case Result.Err(error) => return fail(request, context, control, error, sink, counter: Some(counter))
+            case Result.Err(error) => return fail(request, context, control, error, sink)
         }
-        let completed = RunSnapshot(
-            request.runId, request.sessionId, RunState.Completed,
-            sequence: context.currentSequence(),
-            summary: "recovered durable Model Decision " + decision.id.value,
-            modelRequests: counter.modelRequests,
-            usage: counter.usage(),
-            lastInputTokens: counter.lastInputTokens,
-            lastOutputTokens: counter.lastOutputTokens,
-            lastRequestDurationMillis: counter.lastRequestDurationMillis,
-            toolCalls: counter.toolCalls,
-            turns: counter.turns
+        let completed = snapshotFromControl(
+            request, context, control, RunState.Completed,
+            summary: "recovered durable Model Decision " + decision.id.value
         )
         let transition = match (control.finish(
             RunState.Completed, reason: "recovered durable decision committed"
         )) {
             case Result.Ok(value) => value
-            case Result.Err(error) => return Result.Err(error)
+            case Result.Err(error) => finishControl(request.runId); return Result.Err(error)
         }
         if (transition.to != RunState.Completed) {
             return fail(request, context, control,
                 AgentError(AgentErrorKind.RecoveryRequired, "run.owned_work_unsettled",
                     "owned work prevented successful Run settlement"),
-                sink, counter: Some(counter))
+                sink)
         }
         match (coreFinishPlan(tools, catalog, request)) {
             case Result.Ok(_) => ()
-            case Result.Err(error) => return fail(request, context, control, error, sink, counter: Some(counter))
+            case Result.Err(error) => return fail(request, context, control, error, sink)
         }
         match (runs.save(completed)) {
             case Result.Ok(_) => ()
-            case Result.Err(error) => return Result.Err(error)
+            case Result.Err(error) => finishControl(request.runId); return Result.Err(error)
         }
         let _ = emitTransition(context, control, transition, sink)
         let _ = emitTyped(context, control, AgentEventPayload.RunCompleted, sink)
@@ -6984,25 +7048,27 @@ public class AgentCore <: AgentRunner {
     }
 
     private func reserveContextBoundaryTurn(request: AgentRunRequest, context: ToolInvocationContext,
-        control: CoreRunControl, counter: BudgetCounter, state: CoreToolLoopState, sink: AgentEventSink): Result<TurnId> {
+        control: CoreRunControl, sink: AgentEventSink): Result<TurnId> {
         let boundary = match (runs.contextBoundary(request.runId)) {
             case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
         if (boundary.isNone()) {
-            match (reserveBudget(control, context, BudgetCharge(turns: 1), sink)) {
+            match (reserveBudget(control, context, BudgetCharge(workTurns: 1), sink)) {
                 case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
             return Result.Ok(control.nextTurnId()) }
         control.requireContextBoundaryPrepare()
-        if (counter.turns == Int64.Max || contextBoundaryText(boundary.getOrThrow().data(), "point") != "after_safe_cut") {
+        let currentBoundary = boundary.getOrThrow()
+        if (control.ledger.snapshot().workTurns == Int64.Max ||
+            currentBoundary.state.point != ContextBoundaryPoint.AfterSafeCut) {
             return Result.Err(coreContextBoundaryError("another turn already owns this boundary")) }
         let reservation = CoreBoundaryTurnReservation()
         let outcome = control.serializeEvent({ =>
-            let usage = match (control.reserve(BudgetCharge(turns: 1))) {
+            let usage = match (control.reserve(BudgetCharge(workTurns: 1))) {
                 case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
             let turn = control.nextTurnId()
             let event = AgentEvent(EventMeta(context.nextSequence(), control.traceId, context.runId,
                 occurredAtMillis: agentUtcMillis(), turnId: Some(turn)), AgentEventPayload.BudgetUpdated(usage))
-            let replacement = coreContextBoundaryReservedData(boundary.getOrThrow().data(), counter, control, usage)
-            match (runs.reserveContextBoundaryTurn(boundary.getOrThrow(), event, replacement)) {
+            let replacement = coreContextBoundaryReservedState(currentBoundary.state, control, usage)
+            match (runs.reserveContextBoundaryTurn(currentBoundary, event, replacement)) {
                 case Result.Err(error) => Result.Err(error)
                 case Result.Ok(_) => reservation.turn = Some(turn); sink(event); Result.Ok(()) }
         })
@@ -7068,20 +7134,29 @@ public class AgentCore <: AgentRunner {
             control.bindCancellation(model, tools)
             let admission = runtime.startInternalModelTurn(SemanticTurnId("turn-" + parent.runId.value), parent.runId,
                 ItemId("maintenance-" + parent.runId.value), coreInternalMaintenanceLane(parent), parent.contextSnapshot,
-                agentUtcMillis(), parent.budget.deadlineMillis, coreBudgetSnapshot(parent.budget), executionLaneId: parent.executionLaneId, parentCancellation: options.cancellation)
+                agentUtcMillis(), parent.budget.deadlineMillis.getOrDefault({ => 0 }), coreBudgetSnapshot(parent.budget), executionLaneId: parent.executionLaneId, parentCancellation: options.cancellation,
+                budget: parent.budget, ledger: Some(control.ledger))
             match (admission) {
                 case Result.Err(error) => finishControl(parent.runId); return Result.Err(error)
                 case Result.Ok(value) =>
                     match (control.bindRuntimeCancellation(value.epoch)) {
                         case Result.Err(error) =>
-                            let _ = control.finish(RunState.RecoveryRequired, reason: "run.cancellation_link_failed")
-                            finishControl(parent.runId); return Result.Err(error)
+                            let finalErr = match (control.finish(RunState.RecoveryRequired, reason: "run.cancellation_link_failed")) {
+                                case Result.Err(settleErr) => settleErr
+                                case Result.Ok(_) => error
+                            }
+                            finishControl(parent.runId); return Result.Err(finalErr)
                         case Result.Ok(_) => ()
                     }
             }
             match (runs.save(RunSnapshot(parent.runId, parent.sessionId, RunState.Running,
                 summary: "internal model maintenance", kind: RunKind.Compaction))) {
-                case Result.Err(error) => let _ = control.finish(RunState.Failed); finishControl(parent.runId); return Result.Err(error)
+                case Result.Err(error) =>
+                    let finalErr = match (control.finish(RunState.Failed)) {
+                        case Result.Err(settleErr) => settleErr
+                        case Result.Ok(_) => error
+                    }
+                    finishControl(parent.runId); return Result.Err(finalErr)
                 case Result.Ok(_) => ()
             }
         } else {
@@ -7144,7 +7219,7 @@ public class AgentCore <: AgentRunner {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
-        match (control.reserve(BudgetCharge(modelRequests: 1))) {
+        match (control.reserve(BudgetCharge(modelRequests: 1, internalModelCalls: 1))) {
             case Result.Ok(_) => Result.Ok(())
             case Result.Err(error) => Result.Err(error)
         }
@@ -7152,26 +7227,68 @@ public class AgentCore <: AgentRunner {
 
     func accountInternalModelUsage(
         parent: AgentRunRequest,
-        usage: ModelUsage
+        usage: ModelUsage,
+        requestKey: String
     ): Result<Unit> {
         let control = match (internalModelControl(parent)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
-        let cost = match (usage.costMicros) {
-            case Some(value) => value
-            case None => 0
+        match (control.ledger.recordObservedUsage(usage, requestKey: requestKey, isInternal: true)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
         }
-        match (control.reserve(BudgetCharge(
-            inputTokens: usage.inputTokens,
-            outputTokens: usage.outputTokens,
-            costMicros: cost
-        ))) {
+        match (control.ledger.checkCumulativeLimits()) {
             case Result.Ok(_) => Result.Ok(())
-            case Result.Err(error) =>
-                let _ = control.ledger.recordObservedUsage(usage)
-                Result.Err(error)
+            case Result.Err(error) => Result.Err(error)
         }
+    }
+
+    func activeRunBindingForInternal(parent: AgentRunRequest): ?RunBinding {
+        match (controls.find(parent.runId)) {
+            case Some(control) => control.runtime.activeBinding()
+            case None => None
+        }
+    }
+
+    func recordLateInternalModelUsage(
+        parent: AgentRunRequest,
+        origin: ?RunBinding,
+        usage: ModelUsage,
+        attemptId: String
+    ): Unit {
+        let binding = match (origin) {
+            case Some(value) => value
+            case None => match (activeRunBindingForInternal(parent)) {
+                case Some(value) => value
+                case None => return
+            }
+        }
+        let runtime = match (controls.find(parent.runId)) {
+            case Some(control) => control.runtime
+            case None => match (threadRuntimes.recover(
+                ThreadId(parent.sessionId.value),
+                coreWorkspaceId(parent)
+            )) {
+                case Result.Ok(value) => value
+                case Result.Err(_) => return
+            }
+        }
+        let usageSnap = runtime.activeUsageSnapshot()
+        let totalReqs: Int64 = usageSnap.modelRequests + usageSnap.internalModelCalls + 1
+        let requestOrdinal = if (totalReqs < 1) { 1 } else { totalReqs }
+        let _ = runtime.recordModelUsage(RunModelUsageSample(
+            binding.threadId,
+            binding.turnId,
+            binding.runId,
+            binding.epoch,
+            requestOrdinal,
+            ModelLaneRole.Compactor,
+            0,
+            usage,
+            agentUtcMillis(),
+            attemptId: attemptId
+        ))
     }
 
     private func internalModelControl(
@@ -7218,37 +7335,74 @@ public class AgentCore <: AgentRunner {
                     case Result.Err(error) => return Result.Err(error)
                 }
                 let restoredModelRequests = match (initialUsage) {
-                    case Some(value) => value.modelRequests + value.drainModelRequests
+                    case Some(value) => value.modelRequests
                     case None => snapshot.modelRequests
+                }
+                let effectiveResumeBudget = match (runtime.activeLedger()) {
+                    case Some(active) => active.budget()
+                    case None => request.budget
                 }
                 let control = CoreRunControl(
                     request.runId,
-                    request.budget,
+                    effectiveResumeBudget,
                     runtime,
                     initial: if (modelRecovery) { RunState.Running } else { RunState.WaitingApproval },
                     turns: snapshot.turns,
                     modelRequests: restoredModelRequests, callerCancellation180: request.callerCancellation180,
                     recoveryPolicy180: modelAttemptRecoveryForSettings180(request.toolContext.executionSettings180, modelAttemptRecovery),
-                    requestCustody204: request.planRequestCustody204
+                    requestCustody204: request.planRequestCustody204,
+                    initialBudget: Some(request.budget)
                 )
-                // Budget continuity across crash/resume: prefer the exact
-                // durable checkpoint usage over the coarser Run snapshot so a
-                // resumed run can never re-enter the loop with fresh budget.
+                let existingUsage = control.ledger.snapshot()
                 let restoredUsage = match (initialUsage) {
                     case Some(value) => value
-                    case None => ExecutionUsage(
-                        turns: snapshot.turns,
-                        modelRequests: snapshot.modelRequests,
-                        toolCalls: snapshot.toolCalls,
-                        inputTokens: snapshot.inputTokens,
-                        outputTokens: snapshot.outputTokens,
-                        costMicros: match (snapshot.costMicros) {
-                            case Some(value) => value
-                            case None => 0
+                    case None =>
+                        let durableHasModel = existingUsage.modelRequests > 0 || existingUsage.internalModelCalls > 0 ||
+                            existingUsage.inputTokens > 0 || existingUsage.outputTokens > 0 || existingUsage.hasUnknownCost ||
+                            existingUsage.knownCostMicros > 0 || !existingUsage.settledChild.isEmpty()
+                        if (durableHasModel) {
+                            let unknown = existingUsage.hasUnknownCost || snapshot.hasUnknownCost
+                            let knownCost = max(existingUsage.knownCostMicros, snapshot.costMicros ?? 0)
+                            ExecutionUsage(
+                                workTurns: max(existingUsage.workTurns, snapshot.turns),
+                                modelRequests: existingUsage.modelRequests,
+                                internalModelCalls: existingUsage.internalModelCalls,
+                                toolCalls: max(existingUsage.toolCalls, snapshot.toolCalls),
+                                inputTokens: existingUsage.inputTokens,
+                                outputTokens: existingUsage.outputTokens,
+                                reasoningTokens: existingUsage.reasoningTokens,
+                                cacheReadTokens: existingUsage.cacheReadTokens,
+                                cacheWriteTokens: existingUsage.cacheWriteTokens,
+                                costMicros: if (unknown) { None } else { existingUsage.costMicros },
+                                hasUnknownCost: unknown,
+                                knownCostMicros: knownCost,
+                                settledChild: existingUsage.settledChild
+                            )
+                        } else {
+                            ExecutionUsage(
+                                workTurns: max(existingUsage.workTurns, snapshot.turns),
+                                modelRequests: snapshot.modelRequests,
+                                internalModelCalls: snapshot.internalModelCalls,
+                                toolCalls: max(existingUsage.toolCalls, snapshot.toolCalls),
+                                inputTokens: snapshot.inputTokens,
+                                outputTokens: snapshot.outputTokens,
+                                reasoningTokens: snapshot.reasoningTokens,
+                                cacheReadTokens: snapshot.cacheReadTokens,
+                                cacheWriteTokens: snapshot.cacheWriteTokens,
+                                costMicros: if (snapshot.hasUnknownCost) { None } else { snapshot.costMicros },
+                                hasUnknownCost: snapshot.hasUnknownCost,
+                                knownCostMicros: snapshot.costMicros ?? 0,
+                                settledChild: existingUsage.settledChild
+                            )
                         }
-                    )
                 }
-                control.ledger.restore(restoredUsage)
+                let _ = control.ledger.restore(restoredUsage, stats: RecentModelStats(
+                    lastInputTokens: snapshot.lastInputTokens,
+                    lastOutputTokens: snapshot.lastOutputTokens,
+                    lastRequestDurationMillis: snapshot.lastRequestDurationMillis
+                ))
+                let recoveredWallStart = runtime.activeStartedAtMillis()
+                if (recoveredWallStart > 0) { control.restoreWallStart(recoveredWallStart) }
                 // Legacy internal budget accounting may restore counters
                 // without a semantic Run. It has no Runtime cancellation owner
                 // to bind. The None branch above remains exclusive to that
@@ -7527,17 +7681,11 @@ public class AgentCore <: AgentRunner {
         match(value.retainSupplement(error)){case Result.Err(_)=>control.blockOuterPublication333();case Result.Ok(_)=>()}
     }
     private func failOwnedOuterError333(request:AgentRunRequest,context:ToolInvocationContext,
-        control:CoreRunControl,source:PluginLivePolicyPaidOuterErrorSource333,sink:AgentEventSink,
-        counter:?BudgetCounter):Result<AgentRunOutcome>{
+        control:CoreRunControl,source:PluginLivePolicyPaidOuterErrorSource333,sink:AgentEventSink):Result<AgentRunOutcome>{
         if(control.outerFailureData333().isSome() || control.isOuterPublicationBlocked333()){
             return Result.Err(coreOwnedOuterErrorPending333())}
-        // Only the new exact returned-frame path can close original physical
-        // debt. Copied data stays in this same Core control even after ACK.
         let physical=source.withPaidError333({_,fund=>control.closeOuterPhysicalDebt334(fund)})
         match(physical){case Result.Err(error)=>let _=control.retainOuterSupplement333(error);case Result.Ok(_)=>()}
-        // The original canonical Run and its original resource debt remain
-        // authoritative. In particular 326 may deny this transition while
-        // its actual SQLite debt is open. Do not invent a terminal snapshot.
         let transition=source.withPaidError333({error,fund=>
             match(fund(ownedOuterErrorAdd333(32768,ownedOuterErrorMultiply333(error.code.size,32)))){
                 case Result.Err(value)=>return Result.Err(value);case Result.Ok(_)=>()}
@@ -7548,15 +7696,9 @@ public class AgentCore <: AgentRunner {
         match(transition){case Result.Err(value)=>let _=control.retainOuterSupplement333(value);case Result.Ok(_)=>()}
         if(control.state()!=RunState.RecoveryRequired || control.isOuterPublicationBlocked333()){
             return Result.Err(coreOwnedOuterErrorPending333())}
-        // Sequence allocation and the complete Diagnostic append/delivery
-        // use the existing ordered event lock, just as ordinary emitTyped.
         let _=control.serializeEvent({=>
             let value:OwnedOuterErrorFailure333=try{
-                let budget=match(counter){case Some(actual)=>actual;case None=>BudgetCounter()}
-                let metadata=RunSnapshot(request.runId,request.sessionId,control.state(),
-                    sequence:context.currentSequence(),modelRequests:budget.modelRequests,usage:budget.usage(),
-                    lastInputTokens:budget.lastInputTokens,lastOutputTokens:budget.lastOutputTokens,
-                    lastRequestDurationMillis:budget.lastRequestDurationMillis,toolCalls:budget.toolCalls,turns:budget.turns)
+                let metadata=snapshotFromControl(request,context,control,control.state())
                 let event=EventMeta(context.nextSequence(),control.traceId,request.runId,
                     occurredAtMillis:agentUtcMillis(),turnId:control.currentTurnId(),
                     requestId:match(control.currentRequestId()){case ""=>None;case id=>Some(RequestId(id))},
@@ -7737,13 +7879,10 @@ public class AgentCore <: AgentRunner {
     }
 
     private func failOwnedCheckpointFailure113(request: AgentRunRequest,
-        context: ToolInvocationContext, control: CoreRunControl, sink: AgentEventSink,
-        counter: ?BudgetCounter): Result<AgentRunOutcome> {
+        context: ToolInvocationContext, control: CoreRunControl, sink: AgentEventSink): Result<AgentRunOutcome> {
         let entry = match (control.checkpointFailureHead113()) {
             case None => return Result.Err(coreOwnedCheckpointFailurePending113())
             case Some(value) => value }
-        // Borrow only a scalar classification. Dynamic code/message/fields
-        // and all eight-field error data remain in the owned DATA holder.
         if (!entry.beginWork()) { return Result.Err(coreOwnedCheckpointFailurePending113()) }
         let kind = try {
             if (entry.publication.isSome()) {
@@ -7765,6 +7904,7 @@ public class AgentCore <: AgentRunner {
                 actual
             }
         } finally { entry.endWork() }
+        var settlementFailure: ?AgentError = None
         if (!isTerminalRunState(control.state())) {
             if (kind.value == AgentErrorKind.Cancelled) {
                 let reason = CancellationReason(CancellationReasonKind.User,
@@ -7772,45 +7912,39 @@ public class AgentCore <: AgentRunner {
                     cancelledAtMillis: agentUtcMillis())
                 let _ = control.requestCancel(CancellationReasonKind.User, reason.code, reason.message)
                 match (control.settleCancellation(reason)) {
-                    case Result.Err(_) => ()
+                    case Result.Err(settleErr) => settlementFailure = Some(settleErr)
                     case Result.Ok(values) => for (value in values) { let _ = emitTransition(context, control, value, sink) } }
             } else {
                 let terminal = if (kind.value == AgentErrorKind.RecoveryRequired) { RunState.RecoveryRequired } else { RunState.Failed }
                 match (control.finish(terminal, reason: "run.owned_checkpoint_failure")) {
-                    case Result.Err(_) => ()
+                    case Result.Err(settleErr) => settlementFailure = Some(settleErr)
                     case Result.Ok(value) => let _ = emitTransition(context, control, value, sink) }
             }
         }
-        // Actual Run authority may reject the transition while physical debt
-        // remains. Never fabricate a terminal RunSnapshot in that case.
-        let _ = publishCheckpointFailures113(request, context, control, counter, true)
+        let _ = publishCheckpointFailures113(request, context, control, true)
         finishControl(request.runId)
-        Result.Err(entry.marker)
+        match (settlementFailure) {
+            case Some(settleErr) => Result.Err(settleErr)
+            case None => Result.Err(entry.marker)
+        }
     }
 
     private func prepareCheckpointPublication113(entry: CoreCheckpointFailureEntry113,
         request: AgentRunRequest, context: ToolInvocationContext, control: CoreRunControl,
-        counter: ?BudgetCounter, status: RunState, ownsRunFailure: Bool): Result<Unit> {
+        status: RunState, ownsRunFailure: Bool): Result<Unit> {
         if (entry.publication.isNone()) {
             let consumer = entry.consumer.getOrThrow()
-            // Pay before constructing the escaping metadata DTOs.
             match (coreCheckpointMetadataCellPayment143(consumer)) {
                 case Result.Err(_) => return Result.Err(coreOwnedCheckpointFailurePending113()); case Result.Ok(_) => () }
             let paid = CoreCheckpointMetadataResult143()
             match (consumer.withError({ _, fund => paid.value = fund(coreOwnedCheckpointMetadataPeak113(request, context, control)) })) {
                 case Result.Err(_) => return Result.Err(coreOwnedCheckpointFailurePending113()); case Result.Ok(_) => () }
             match (paid.value) { case Result.Err(_) => return Result.Err(coreOwnedCheckpointFailurePending113()); case Result.Ok(_) => () }
-            let budget = match (counter) { case Some(value) => value; case None => BudgetCounter() }
-            let snapshot = RunSnapshot(request.runId, request.sessionId, status,
-                sequence: context.currentSequence(), modelRequests: budget.modelRequests, usage: Some(budget.usage()),
-                lastInputTokens: budget.lastInputTokens, lastOutputTokens: budget.lastOutputTokens,
-                lastRequestDurationMillis: budget.lastRequestDurationMillis, toolCalls: budget.toolCalls, turns: budget.turns)
+            let snapshot = snapshotFromControl(request, context, control, status)
             let event = EventMeta(context.nextSequence(), control.traceId, request.runId,
                 occurredAtMillis: agentUtcMillis(), turnId: control.currentTurnId(),
                 requestId: match (control.currentRequestId()) { case "" => None<RequestId>; case id => Some(RequestId(id)) },
                 toolBatchId: control.currentBatchId())
-            // Constructor derives its OWN share. The original
-            // callback consumer retires only after that succeeds.
             entry.publication = Some(OwnedFailureRunPublication113(consumer, snapshot, event))
         }
         match (entry.consumer) {
@@ -7919,19 +8053,17 @@ public class AgentCore <: AgentRunner {
         match (delivered) { case Result.Err(error) => Result<Unit>.Err(error); case Result.Ok(_) => retired }
     }
     private func publishCheckpointFailures113(request: AgentRunRequest, context: ToolInvocationContext,
-        control: CoreRunControl, counter: ?BudgetCounter, ownsRunFailure: Bool): Result<Unit> {
+        control: CoreRunControl, ownsRunFailure: Bool): Result<Unit> {
         let status = control.state()
         if (status != RunState.Failed && status != RunState.Cancelled && status != RunState.RecoveryRequired) {
             return Result.Err(coreOwnedCheckpointFailurePending113()) }
         control.serializeEvent({ =>
-            // Install the complete paid metadata for every actual failure
-            // before IO. Pending IO for the first cannot hide a later caller.
             var selected = control.checkpointFailureHead113()
             while (selected.isSome()) {
                 let entry = selected.getOrThrow()
                 if (!entry.beginWork()) { return Result.Err(coreOwnedCheckpointFailurePending113()) }
                 try {
-                    match (prepareCheckpointPublication113(entry, request, context, control, counter, status, ownsRunFailure)) {
+                    match (prepareCheckpointPublication113(entry, request, context, control, status, ownsRunFailure)) {
                         case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
                 } catch (_: Exception) { return Result.Err(coreOwnedCheckpointFailurePending113()) }
                 finally { entry.endWork() }
@@ -7946,21 +8078,21 @@ public class AgentCore <: AgentRunner {
         context: ToolInvocationContext,
         control: CoreRunControl,
         error: AgentError,
-        sink: AgentEventSink,
-        counter!: ?BudgetCounter = None
+        sink: AgentEventSink
     ): Result<AgentRunOutcome> {
         control.retainPlanRequestCustody204(request.planRequestCustody204)
         if (control.isCheckpointFailureMarker113(error)) {
-            return failOwnedCheckpointFailure113(request, context, control, sink, counter) }
+            return failOwnedCheckpointFailure113(request, context, control, sink) }
         if(control.outerErrorData333().isSome()){
             match(control.outerErrorSource333()){
-                case Some(source)=>return failOwnedOuterError333(request,context,control,source,sink,counter)
+                case Some(source)=>return failOwnedOuterError333(request,context,control,source,sink)
                 case None=>return Result.Err(coreOwnedOuterErrorPending333())}}
         let terminalState = if (error.kind == AgentErrorKind.RecoveryRequired) {
             RunState.RecoveryRequired
         } else {
             RunState.Failed
         }
+        var settlementFailure: ?AgentError = None
         if (!isTerminalRunState(control.state())) {
             if (error.kind == AgentErrorKind.Cancelled) {
                 let reason = CancellationReason(
@@ -7976,83 +8108,61 @@ public class AgentCore <: AgentRunner {
                     case Result.Ok(transitions) => for (value in transitions) {
                         let _ = emitTransition(context, control, value, sink)
                     }
-                    case Result.Err(_) => ()
+                    case Result.Err(settleErr) => settlementFailure = Some(settleErr)
                 }
             } else {
                 match (control.finish(terminalState, reason: error.code)) {
                     case Result.Ok(value) => let _ = emitTransition(context, control, value, sink)
-                    case Result.Err(_) => ()
+                    case Result.Err(settleErr) => settlementFailure = Some(settleErr)
                 }
             }
         }
-        let modelRequests = match (counter) {
-            case Some(value) => value.modelRequests
-            case None => 0
+        let effectiveError = match (settlementFailure) {
+            case Some(settleErr) =>
+                if (error.kind == AgentErrorKind.RecoveryRequired) {
+                    error
+                } else {
+                    AgentError(
+                        settleErr.kind,
+                        settleErr.code,
+                        settleErr.message + "; cause=" + error.code + ": " + error.message,
+                        fields: settleErr.fields
+                    )
+                }
+            case None => error
         }
-        let usage = match (counter) {
-            case Some(value) => value.usage()
-            case None => ModelUsage()
-        }
-        let lastInputTokens = match (counter) {
-            case Some(value) => value.lastInputTokens
-            case None => 0
-        }
-        let lastOutputTokens = match (counter) {
-            case Some(value) => value.lastOutputTokens
-            case None => 0
-        }
-        let lastRequestDurationMillis = match (counter) {
-            case Some(value) => value.lastRequestDurationMillis
-            case None => 0
-        }
-        let toolCalls = match (counter) {
-            case Some(value) => value.toolCalls
-            case None => 0
-        }
-        let turns = match (counter) {
-            case Some(value) => value.turns
-            case None => 0
-        }
-        let snapshot = RunSnapshot(
-            request.runId,
-            request.sessionId,
-            if (control.state() == RunState.RecoveryRequired) {
-                RunState.RecoveryRequired
-            } else { match (error.kind) {
-                case AgentErrorKind.Cancelled => RunState.Cancelled
-                case AgentErrorKind.RecoveryRequired => RunState.RecoveryRequired
-                case _ => RunState.Failed
-            } },
-            sequence: context.currentSequence(),
-            summary: error.message,
-            modelRequests: modelRequests,
-            usage: usage,
-            lastInputTokens: lastInputTokens,
-            lastOutputTokens: lastOutputTokens,
-            lastRequestDurationMillis: lastRequestDurationMillis,
-            toolCalls: toolCalls,
-            turns: turns,
-            error: Some(error)
+        let observedState = control.state()
+        let finalStatus = if (settlementFailure.isSome() || observedState == RunState.RecoveryRequired) {
+            RunState.RecoveryRequired
+        } else if (isTerminalRunState(observedState)) {
+            observedState
+        } else { match (error.kind) {
+            case AgentErrorKind.Cancelled => RunState.Cancelled
+            case AgentErrorKind.RecoveryRequired => RunState.RecoveryRequired
+            case _ => RunState.Failed
+        } }
+        let snapshot = snapshotFromControl(
+            request, context, control, finalStatus,
+            summary: effectiveError.message, error: Some(effectiveError)
         )
         let _ = runs.save(snapshot)
         let _ = emitTyped(
             context,
             control,
-            AgentEventPayload.Diagnostic(error),
+            AgentEventPayload.Diagnostic(effectiveError),
             sink
         )
         if (control.hasCheckpointFailure113()) {
-            let _ = publishCheckpointFailures113(request, context, control, counter, false) }
+            let _ = publishCheckpointFailures113(request, context, control, false) }
         finishControl(request.runId)
-        Result.Err(error)
+        Result.Err(effectiveError)
     }
 
     private func fail(
         request: AgentRunRequest,
         context: ToolInvocationContext,
         error: AgentError,
-        sink: AgentEventSink,
-        counter!: ?BudgetCounter = None
+        sink: AgentEventSink
     ): Result<AgentRunOutcome> {
         match (controls.find(request.runId)) {
             case Some(control) => fail(
@@ -8060,8 +8170,7 @@ public class AgentCore <: AgentRunner {
                 context,
                 control,
                 error,
-                sink,
-                counter: counter
+                sink
             )
             case None =>
                 let runtime = match (threadRuntimes.acquire(
@@ -8079,8 +8188,6 @@ public class AgentCore <: AgentRunner {
                     requestCustody204: request.planRequestCustody204
                 )
                 if (!runtime.hasActiveRun159()) {
-                    // An already described continuation cannot be recreated as
-                    // an ordinary user Turn merely because its control ended.
                     for (item in runtime.threadSnapshot().items where isContinuationInitiatorDescription(item)) {
                         if (item.provenance.runId.getOrThrow().value == request.runId.value) { control.close(); return Result.Err(error) }
                     }
@@ -8088,7 +8195,9 @@ public class AgentCore <: AgentRunner {
                         SemanticTurnId("turn-" + request.runId.value),
                         ModelMessage(ModelRole.User, [ModelBlock(ModelBlockKind.Text, text: request.prompt)]), control)
                     match (started) {
-                        case Result.Ok(value) => value.returnOwnedLaneView159()
+                        case Result.Ok(value) =>
+                            control.bindEpoch(value.epoch)
+                            value.returnOwnedLaneView159()
                         case Result.Err(_) => control.close(); return Result.Err(error)
                     }
                 }
@@ -8101,8 +8210,7 @@ public class AgentCore <: AgentRunner {
                     context,
                     control,
                     error,
-                    sink,
-                    counter: counter
+                    sink
                 ) } finally { control.close() }
         }
     }
@@ -8164,7 +8272,8 @@ public class AgentCore <: AgentRunner {
                 control.releasePendingOwnedParent(pending)
             case None => ()
         }
-        let _ = fail(request, staleContext, control, error, sink, counter: Some(coreOwnedCounter(previous)))
+        let _ = previous
+        let _ = fail(request, staleContext, control, error, sink)
         Result.Ok(())
     }
 
@@ -8177,7 +8286,14 @@ public class AgentCore <: AgentRunner {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
-        let approval = continuation.approval
+        let approval = match (continuation.approvalCheckpoint()) {
+            case Some(checkpoint) => checkpoint.request
+            case None => return Result.Err(AgentError(
+                AgentErrorKind.RecoveryRequired,
+                "run.approval_continuation_missing",
+                "durable continuation does not have a pending approval checkpoint"
+            ))
+        }
         let plan = match (operationRuntime.loadPlan(
             approval.operationId, snapshot.runId
         )) {
@@ -8309,7 +8425,9 @@ public class AgentCore <: AgentRunner {
                 attemptStage: OperationAttemptStage.Prepared
             )
         )) {
-            case Result.Ok(_) => Result.Ok(())
+            case Result.Ok(_) =>
+                control.releasePreparationInput(committed.canonicalItemId)
+                Result.Ok(())
             case Result.Err(error) => Result.Err(error)
         }
     }
@@ -8348,6 +8466,11 @@ public class AgentCore <: AgentRunner {
         let previous = match (runs.find(runId)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
+        }
+        // Terminal Runs are immutable; never overwrite app_snapshot to Cancelled
+        // when controls.find(runId) is None for a Completed/Failed/Cancelled Run.
+        if (isTerminalRunState(previous.status)) {
+            return Result.Ok(())
         }
         let cancelSequence = match (runs.events(runId, previous.sequence)) {
             case Result.Ok(page) => max(previous.sequence, page.nextSequence - 1)
@@ -8422,7 +8545,33 @@ public class AgentCore <: AgentRunner {
                         case Result.Err(error) => return Result.Err(error)
                     }
                 }
-            case None => ()
+            case None =>
+                // When no in-process CoreRunControl exists (e.g. Suspended Run or
+                // post-restart WaitingApproval/Running Run), settle canonical
+                // Thread/Run state via AgentThreadRuntime before saving app_snapshot.
+                let reason = CancellationReason(
+                    CancellationReasonKind.User,
+                    "run.cancelled",
+                    "execution was cancelled by the user",
+                    cancelledAtMillis: agentUtcMillis()
+                )
+                match (threadRuntimes.recover(ThreadId(previous.sessionId.value), "agent-core")) {
+                    case Result.Ok(recoveredRuntime) =>
+                        match (recoveredRuntime.cancel(1000, reason: Some(reason), expectedRunId: Some(runId))) {
+                            case Result.Ok(settlement) =>
+                                settlement.run.returnOwnedLaneView159()
+                            case Result.Err(error) =>
+                                // If the canonical Run is already terminal/idle (no_active_run),
+                                // avoid clobbering canonical state; otherwise propagate failure.
+                                if (error.code != "runtime.no_active_run") {
+                                    return Result.Err(error)
+                                }
+                        }
+                    case Result.Err(error) =>
+                        if (error.code != "thread.recovery_no_active_run") {
+                            return Result.Err(error)
+                        }
+                }
         }
         // The canonical Run and resources have settled. Still attempt the
         // product snapshot and dispose registrations if terminal publication
@@ -8435,7 +8584,9 @@ public class AgentCore <: AgentRunner {
                 sequence: cancelContext.currentSequence(),
                 summary: "run cancelled",
                 modelRequests: previous.modelRequests,
+                internalModelCalls: previous.internalModelCalls,
                 usage: previous.usage,
+                hasUnknownCost: previous.hasUnknownCost,
                 lastInputTokens: previous.lastInputTokens,
                 lastOutputTokens: previous.lastOutputTokens,
                 lastRequestDurationMillis: previous.lastRequestDurationMillis,
@@ -8513,23 +8664,17 @@ public class AgentCore <: AgentRunner {
         parentAttemptId: ?ModelAttemptId,
         policy: AttemptPolicy,
         effectiveRequest: ModelRequest,
-        counter: BudgetCounter,
         context: ToolInvocationContext,
         control: CoreRunControl,
         sink: AgentEventSink,
         toolLoopState: CoreToolLoopState,
         restartParent!: ?DurableModelAttempt = None
     ): Result<Unit> {
-        // The same Run owns cleanup debt across retries and provider fallback.
-        // This runs before creating/claiming another Attempt; current admitted
-        // Attempt callbacks do not re-enter this model boundary.
         match (control.runtime.requireModelBoundary(context.runId, context.epoch)) {
             case Result.Err(error) => return Result.Err(error)
             case Result.Ok(_) => ()
         }
         let now = agentUtcMillis()
-        // Prepared owns construction. Each actual receiver admits its own
-        // loan at dispatch, so a branch which never calls it has no orphan loan.
         let canonicalRequest = modelRequestCheckpointValue(effectiveRequest)
         let semanticRequestDigest = canonicalAgentValueSha256(canonicalRequest)
         let wirePolicyDigest = modelRequestWirePolicyDigest(effectiveRequest)
@@ -8581,69 +8726,40 @@ public class AgentCore <: AgentRunner {
                 objectValue(values)
             )
         )
-        let checkpoint = RunningModelCheckpoint(
+        let checkpoint = ModelCheckpoint(
             semanticRequestId,
             canonicalRequest,
             semanticRequestDigest,
             wirePolicyDigest,
             modelAttemptIdFor(semanticRequestId, 1),
             attemptId,
+            ModelDecisionId("decision-" + attemptId.value),
+            UsageRecordId("usage-" + attemptId.value),
             match (control.currentTurnId()) {
                 case Some(value) => value.value
                 case None => "turn-" + request.runId.value
             },
             effectiveRequest.requestId,
-            now,
-            modelRequests: counter.modelRequests,
-            workModelRequests: counter.workModelRequests,
-            drainModelRequests: counter.drainModelRequests,
-            requestBudgetClass: if (control.budgetMode() == BudgetMode.Draining) {
-                BudgetChargeClass.Drain
-            } else {
-                BudgetChargeClass.Work
-            },
-            inputTokens: counter.inputTokens,
-            outputTokens: counter.outputTokens,
-            reasoningTokens: counter.reasoningTokens,
-            cacheReadTokens: counter.cacheReadTokens,
-            cacheWriteTokens: counter.cacheWriteTokens,
-            costMicros: counter.costMicros,
-            lastInputTokens: counter.lastInputTokens,
-            lastOutputTokens: counter.lastOutputTokens,
-            lastRequestDurationMillis: counter.lastRequestDurationMillis,
-            toolCalls: counter.toolCalls,
-            turns: counter.turns,
-            consecutiveCapabilityDenials: toolLoopState.consecutiveCapabilityDenials,
-            lastCapabilityDeniedTool: toolLoopState.lastCapabilityDeniedTool
+            now
         )
+        let activeTurnId = match (control.runtime.activeBinding()) {
+            case Some(binding) => binding.turnId
+            case None => SemanticTurnId("turn-" + request.runId.value)
+        }
+        let stepOrdinal = max(0, control.ledger.snapshot().workTurns)
         let continuation = RunContinuation(
-            RunContinuationKind.RunningModel,
             request.runId,
-            request.sessionId,
-            request.model,
-            request.prompt,
-            checkpoint,
-            request.requestedPolicy,
-            request.modelCapabilitiesSnapshot,
-            system: request.system,
-            thinking: request.thinking,
-            capabilities: request.capabilities,
-            budget: request.budget,
-            approvalMode: approvalModeName(request.approvalModeOverride),
-            autoRetry: request.autoRetry,
-            serviceTier: request.serviceTier,
-            pricing: request.pricing,
-            imageInputs: request.imageInputs,
-            structuredOutput: request.structuredOutput,
-            cachePolicy: request.cachePolicy,
-            cacheKey: request.cacheKey,
-            parallelToolCalls: request.parallelToolCalls,
-            resolverVersion: request.resolverVersion,
-            contextSnapshotPayload: contextSnapshotValue(request.contextSnapshot),
-            contextWindow: request.contextWindow,
-            providerSafetyMargin: request.providerSafetyMargin,
-            toolContextPayload: coreContinuationToolContext(request),
-            executionLaneId: request.executionLaneId
+            request.executionLaneId,
+            activeTurnId,
+            stepOrdinal,
+            RunExecutionPhase.ModelEffectPending(checkpoint),
+            CompositionSnapshotId("composition-" + request.runId.value),
+            ModelLaneSnapshotId("lane-" + request.runId.value),
+            request: Some(runRequestSnapshotFrom(request, initialBudget: Some(control.frozenInitialBudget))),
+            toolLoopState: ToolLoopState(
+                consecutiveCapabilityDenials: toolLoopState.consecutiveCapabilityDenials,
+                lastCapabilityDeniedTool: toolLoopState.lastCapabilityDeniedTool
+            )
         )
         let restartEvent: ?AgentEvent = match (restartParent) {
             case Some(parent) => Some(AgentEvent(
@@ -8768,7 +8884,6 @@ public class AgentCore <: AgentRunner {
         attemptId: ModelAttemptId,
         result: Result<ModelReply>,
         physicalRequestId: RequestId,
-        counter: BudgetCounter,
         context: ToolInvocationContext,
         control: CoreRunControl,
         sink: AgentEventSink,
@@ -8799,13 +8914,10 @@ public class AgentCore <: AgentRunner {
                 )) {
                     case Result.Ok(value) => value
                     case Result.Err(error) =>
-                        // A rejected reply still consumed provider tokens: the
-                        // authoritative usage comes from the reply itself, not
-                        // from the error. Settle it before deciding how the
-                        // rejection is surfaced.
                         let rejected = match (settleAttemptUsage(
                             request, accountedModelAttemptUsage(reply, request.pricing),
-                            physicalRequestId, counter, context, control, sink
+                            physicalRequestId, context, control, sink,
+                            usageKey: attemptId.value
                         )) {
                             case Result.Ok(_) => error
                             case Result.Err(budgetError) => budgetError
@@ -8849,20 +8961,20 @@ func isProvisionalStreamTelemetry(event: AgentEvent): Bool {
     }
 }
 
-func continuationFromRequest(
+public func runRequestSnapshotFrom(
     request: AgentRunRequest,
-    approval: ApprovalRequest
-): RunContinuation {
-    RunContinuation(
-        request.runId,
-        request.sessionId,
+    initialBudget!: ?ResourceBudget = None
+): RunRequestSnapshot {
+    RunRequestSnapshot(
         request.model,
         request.prompt,
-        approval,
         system: request.system,
         thinking: request.thinking,
+        requestedPolicy: Some(request.requestedPolicy),
+        modelCapabilitiesSnapshot: Some(request.modelCapabilitiesSnapshot),
+        resolverVersion: request.resolverVersion,
         capabilities: request.capabilities,
-        budget: request.budget,
+        initialBudget: initialBudget ?? request.budget,
         approvalMode: approvalModeName(request.approvalModeOverride),
         autoRetry: request.autoRetry,
         serviceTier: request.serviceTier,
@@ -8872,66 +8984,129 @@ func continuationFromRequest(
         cachePolicy: request.cachePolicy,
         cacheKey: request.cacheKey,
         parallelToolCalls: request.parallelToolCalls,
-        requestedPolicy: Some(request.requestedPolicy),
-        modelCapabilitiesSnapshot: Some(request.modelCapabilitiesSnapshot),
-        resolverVersion: request.resolverVersion,
         contextSnapshotPayload: contextSnapshotValue(request.contextSnapshot),
         contextWindow: request.contextWindow,
         providerSafetyMargin: request.providerSafetyMargin,
         toolContextPayload: coreContinuationToolContext(request),
-        executionLaneId: request.executionLaneId
+        planContextFacts: request.planContextFacts
+    )
+}
+
+public func requestFromSnapshot(
+    runId: RunId,
+    sessionId: SessionId,
+    laneId: LaneId,
+    snapshot: RunRequestSnapshot,
+    interactions!: ?AgentInteractionSource = None,
+    toolContext!: ToolContextDescriptor = ToolContextDescriptor(),
+    ownedEvents!: ?OwnedAgentEventSink = None,
+    callerCancellation180!: ?CancellationToken = None<CancellationToken>,
+    planRequestCustody204!: ?PlanRequestCustody204 = None<PlanRequestCustody204>
+): AgentRunRequest {
+    AgentRunRequest(
+        runId,
+        sessionId,
+        snapshot.model,
+        snapshot.prompt,
+        system: snapshot.system,
+        thinking: snapshot.thinking,
+        userRequestedThinking: match (snapshot.requestedPolicy) {
+            case Some(policy) => policy.userRequestedThinking
+            case None => None
+        },
+        thinkingSource: match (snapshot.requestedPolicy) {
+            case Some(policy) => policy.thinkingSource
+            case None => ThinkingPreferenceSource.ModelDefault
+        },
+        modelCapabilitiesSnapshot: snapshot.modelCapabilitiesSnapshot,
+        resolverVersion: snapshot.resolverVersion,
+        capabilities: snapshot.capabilities,
+        budget: snapshot.initialBudget,
+        interactions: interactions,
+        approvalModeOverride: approvalModeFromName(snapshot.approvalMode),
+        autoRetry: snapshot.autoRetry,
+        callerCancellation180: callerCancellation180,
+        serviceTier: snapshot.serviceTier,
+        pricing: snapshot.pricing,
+        imageInputs: snapshot.imageInputs,
+        structuredOutput: snapshot.structuredOutput,
+        cachePolicy: snapshot.cachePolicy,
+        cacheKey: snapshot.cacheKey,
+        parallelToolCalls: snapshot.parallelToolCalls,
+        toolContext: if (toolContext.workspaceRoot == "" && toolContext.cwd == "" &&
+            toolContext.environment.entries().isEmpty() && toolContext.services.descriptors().isEmpty() &&
+            !toolContext.planReviewControl && toolContext.executionSettings180.unifiedKind == ValueKind.Null &&
+            !snapshot.toolContextPayload.fields.isEmpty()) {
+            toolContextDescriptorFromValue(snapshot.toolContextPayload)
+        } else {
+            toolContext
+        },
+        contextSnapshot: if (snapshot.contextSnapshotPayload.unifiedKind == ValueKind.Object &&
+            snapshot.contextSnapshotPayload.fields.isEmpty()) {
+            InvocationContextProjection()
+        } else {
+            contextSnapshotFromValue(snapshot.contextSnapshotPayload)
+        },
+        contextWindow: snapshot.contextWindow,
+        providerSafetyMargin: snapshot.providerSafetyMargin,
+        executionLaneId: laneId,
+        ownedEvents: ownedEvents,
+        planContextFacts: if (!snapshot.planContextFacts.fields.isEmpty()) {
+            snapshot.planContextFacts
+        } else {
+            snapshot.toolContextPayload.field("plan_context_facts") ?? objectValue([])
+        },
+        planRequestCustody204: planRequestCustody204
+    )
+}
+
+func continuationFromRequest(
+    request: AgentRunRequest,
+    control: CoreRunControl,
+    approval: ApprovalRequest
+): RunContinuation {
+    let activeTurnId = match (control.runtime.activeBinding()) {
+        case Some(binding) => binding.turnId
+        case None => SemanticTurnId("turn-" + request.runId.value)
+    }
+    let stepOrdinal = max(0, control.ledger.snapshot().workTurns)
+    RunContinuation(
+        request.runId,
+        request.executionLaneId,
+        activeTurnId,
+        stepOrdinal,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+            ApprovalId("approval-" + approval.operationId.value),
+            approval
+        )),
+        CompositionSnapshotId("composition-" + request.runId.value),
+        ModelLaneSnapshotId("lane-" + request.runId.value),
+        request: Some(runRequestSnapshotFrom(request, initialBudget: Some(control.frozenInitialBudget)))
     )
 }
 
 func requestFromContinuation(
     value: RunContinuation,
+    sessionId: SessionId,
     interactions!: ?AgentInteractionSource = None,
     toolContext!: ToolContextDescriptor = ToolContextDescriptor(),
+    ownedEvents!: ?OwnedAgentEventSink = None,
+    callerCancellation180!: ?CancellationToken = None<CancellationToken>,
     planRequestCustody204!: ?PlanRequestCustody204 = None<PlanRequestCustody204>
 ): AgentRunRequest {
-    AgentRunRequest(
+    let snapshot = match (value.request) {
+        case Some(req) => req
+        case None => throw IllegalArgumentException("continuation has no frozen RunRequestSnapshot")
+    }
+    requestFromSnapshot(
         value.runId,
-        value.sessionId,
-        value.model,
-        value.prompt,
-        system: value.system,
-        thinking: value.thinking,
-        userRequestedThinking: match (value.requestedPolicy) {
-            case Some(policy) => policy.userRequestedThinking
-            case None => None
-        },
-        thinkingSource: match (value.requestedPolicy) {
-            case Some(policy) => policy.thinkingSource
-            case None => ThinkingPreferenceSource.ModelDefault
-        },
-        modelCapabilitiesSnapshot: value.modelCapabilitiesSnapshot,
-        resolverVersion: value.resolverVersion,
-        capabilities: value.capabilities,
-        budget: value.budget,
+        sessionId,
+        value.laneId,
+        snapshot,
         interactions: interactions,
-        approvalModeOverride: approvalModeFromName(value.approvalMode),
-        autoRetry: value.autoRetry,
-        serviceTier: value.serviceTier,
-        pricing: value.pricing,
-        imageInputs: value.imageInputs,
-        structuredOutput: value.structuredOutput,
-        cachePolicy: value.cachePolicy,
-        cacheKey: value.cacheKey,
-        parallelToolCalls: value.parallelToolCalls,
-        toolContext: if (value.toolContextPayload.fields.isEmpty()) {
-            toolContext
-        } else {
-            toolContextDescriptorFromValue(value.toolContextPayload)
-        },
-        contextSnapshot: if (value.contextSnapshotPayload.unifiedKind == ValueKind.Object && value.contextSnapshotPayload.fields.isEmpty()) {
-            InvocationContextProjection()
-        } else {
-            contextSnapshotFromValue(value.contextSnapshotPayload)
-        },
-        contextWindow: value.contextWindow,
-        providerSafetyMargin: value.providerSafetyMargin,
-        executionLaneId: value.executionLaneId,
-        planContextFacts: value.toolContextPayload.field("plan_context_facts") ?? objectValue([]),
+        toolContext: toolContext,
+        ownedEvents: ownedEvents,
+        callerCancellation180: callerCancellation180,
         planRequestCustody204: planRequestCustody204
     )
 }
@@ -9098,11 +9273,19 @@ func validateApprovalContinuation(
     approval: ApprovalRequest,
     continuation: RunContinuation
 ): Result<Unit> {
-    let durable = continuation.approval
-    if (request.runId.value != continuation.runId.value || request.sessionId.value != continuation.sessionId.value ||
+    let checkpoint = match (continuation.approvalCheckpoint()) {
+        case Some(value) => value
+        case None => return Result.Err(AgentError(
+            AgentErrorKind.RecoveryRequired,
+            "run.approval_continuation_missing",
+            "durable continuation is not in WaitingApproval phase"
+        ))
+    }
+    let durable = checkpoint.request
+    if (request.runId.value != continuation.runId.value ||
         approval.operationId.value != durable.operationId.value || approval.callId != durable.callId ||
         approval.sessionId != durable.sessionId || approval.argumentHash != durable.argumentHash ||
-        durable.sessionId != continuation.sessionId.value || durable.callId == "" || durable.argumentHash == "") {
+        durable.sessionId != request.sessionId.value || durable.callId == "" || durable.argumentHash == "") {
         return Result.Err(AgentError(
             AgentErrorKind.Conflict,
             "run.approval_binding_mismatch",
@@ -9110,7 +9293,7 @@ func validateApprovalContinuation(
             fields: [
                 ErrorField("operation_id", durable.operationId.value),
                 ErrorField("run_id", continuation.runId.value),
-                ErrorField("session_id", continuation.sessionId.value),
+                ErrorField("session_id", request.sessionId.value),
                 ErrorField("call_id", durable.callId),
                 ErrorField("argument_hash", durable.argumentHash)
             ]
@@ -9953,8 +10136,18 @@ func modelMessagesFromProjectionWithContinuation(projection: ModelContextProject
         case None => ()
     }
     let internalReadCalls = HashSet<String>()
-    for (item in projection.recentItems where isContextReadItem(item)) {
-        match (item.content) { case ThreadItemContent.ToolCall(id, _, _) => internalReadCalls.add(item.turnId.value + "\u{0000}" + id.value); case _ => () }
+    let toolCallNames = HashMap<String, String>()
+    for (item in projection.recentItems) {
+        match (item.content) {
+            case ThreadItemContent.ToolCall(id, name, _) =>
+                if (isContextReadItem(item)) {
+                    internalReadCalls.add(item.turnId.value + "\u{0000}" + id.value)
+                }
+                if (!toolCallNames.contains(id.value)) {
+                    toolCallNames[id.value] = name
+                }
+            case _ => ()
+        }
     }
     for (item in projection.recentItems) {
         match (item.content) {
@@ -9986,7 +10179,7 @@ func modelMessagesFromProjectionWithContinuation(projection: ModelContextProject
                 appendProjectedToolResult(messages, ModelBlock(
                     ModelBlockKind.ToolResult,
                     callId: callId.value,
-                    name: projectedToolName(projection.recentItems, callId.value),
+                    name: toolCallNames.get(callId.value).getOrDefault({ => "tool" }),
                     arguments: result,
                     isError: isError,
                     receiptId: receiptId
@@ -10104,17 +10297,6 @@ func isToolResultMessage(message: ModelMessage): Bool {
     true
 }
 
-func projectedToolName(items: Array<ThreadItem>, callId: String): String {
-    for (item in items) {
-        match (item.content) {
-            case ThreadItemContent.ToolCall(id, name, _) =>
-                if (id.value == callId) { return name }
-            case _ => ()
-        }
-    }
-    "tool"
-}
-
 func checkpointProjectionText(checkpoint: ContextCheckpoint): String {
     var text = "[Compacted canonical Thread through Item " +
         checkpoint.coversThroughItemOrdinal.toString() + "]"
@@ -10187,7 +10369,7 @@ func coreSharedModelLaneFrame159(request: AgentRunRequest, toolSet: SharedToolSe
             reasoning: request.thinking != ThinkingLevel.Off,
             structuredOutput: request.structuredOutput.isSome(), imageInput: !request.imageInputs.isEmpty(),
             promptCache: request.cachePolicy == ModelCachePolicy.StablePrefix, providerOpaqueState: true),
-        request.contextWindow, request.budget.maxOutputTokens, request.providerSafetyMargin,
+        request.contextWindow, request.budget.maxRequestOutputTokens, request.providerSafetyMargin,
         "conservative-v1", if (request.autoRetry) { "bounded-retry-v1" } else { "never" },
         if (request.cachePolicy == ModelCachePolicy.StablePrefix) { "stable-prefix" } else { "default" },
         toolSet, "system-v1")
@@ -10213,7 +10395,7 @@ func coreLegacyModelLane159(request: AgentRunRequest, catalog: ToolCatalog): Mod
             providerOpaqueState: true
         ),
         request.contextWindow,
-        request.budget.maxOutputTokens,
+        request.budget.maxRequestOutputTokens,
         request.providerSafetyMargin,
         "conservative-v1",
         if (request.autoRetry) { "bounded-retry-v1" } else { "never" },
@@ -10333,17 +10515,44 @@ private func coreActiveRunToolLaneFrame159(runtime: AgentThreadRuntime,
     }
 }
 
+func optionalCoreBudgetField(value: ?Int64): AgentValue {
+    match (value) {
+        case Some(v) => integerValue(v)
+        case None => nullValue()
+    }
+}
+
 func coreBudgetSnapshot(budget: ResourceBudget): AgentValue {
     objectValue([
-        ValueField("max_turns", integerValue(budget.maxTurns)),
-        ValueField("max_drain_turns", integerValue(budget.maxDrainTurns)),
-        ValueField("max_model_requests", integerValue(budget.maxModelRequests)),
-        ValueField("max_tool_calls", integerValue(budget.maxToolCalls)),
+        ValueField("max_work_turns", optionalCoreBudgetField(budget.maxWorkTurns)),
+        ValueField("max_model_requests", optionalCoreBudgetField(budget.maxModelRequests)),
+        ValueField("max_tool_calls", optionalCoreBudgetField(budget.maxToolCalls)),
+        ValueField("max_input_tokens", optionalCoreBudgetField(budget.maxInputTokens)),
+        ValueField("max_output_tokens", optionalCoreBudgetField(budget.maxOutputTokens)),
+        ValueField("max_total_tokens", optionalCoreBudgetField(budget.maxTotalTokens)),
+        ValueField("max_cost_micros", optionalCoreBudgetField(budget.maxCostMicros)),
+        ValueField("deadline_millis", optionalCoreBudgetField(budget.deadlineMillis)),
+        ValueField("max_wall_millis", optionalCoreBudgetField(budget.maxWallMillis)),
+        ValueField("max_request_input_tokens", integerValue(budget.maxRequestInputTokens)),
+        ValueField("max_request_output_tokens", integerValue(budget.maxRequestOutputTokens)),
+        ValueField("request_output_budget", objectValue([
+            ValueField("hard_limit", integerValue(budget.requestOutputBudget.hardLimit)),
+            ValueField("min_visible_response_tokens", integerValue(budget.requestOutputBudget.minVisibleResponseTokens))
+        ])),
+        ValueField("max_context_messages", integerValue(budget.maxContextMessages)),
         ValueField("max_concurrent_tools", integerValue(budget.maxConcurrentTools)),
-        ValueField("max_total_input_tokens", integerValue(budget.maxTotalInputTokens)),
-        ValueField("max_total_output_tokens", integerValue(budget.maxTotalOutputTokens)),
-        ValueField("max_cost_micros", integerValue(budget.maxCostMicros)),
-        ValueField("deadline_millis", integerValue(budget.deadlineMillis))
+        ValueField("max_idle_millis", integerValue(budget.maxIdleMillis)),
+        ValueField("max_children", integerValue(budget.maxChildren)),
+        ValueField("max_depth", integerValue(budget.maxDepth)),
+        ValueField("max_concurrent_children", integerValue(budget.maxConcurrentChildren)),
+        ValueField("process_limits", objectValue([
+            ValueField("max_output_bytes", integerValue(budget.processLimits.maxOutputBytes)),
+            ValueField("address_space_bytes", integerValue(budget.processLimits.addressSpaceBytes)),
+            ValueField("file_size_bytes", integerValue(budget.processLimits.fileSizeBytes)),
+            ValueField("open_files", integerValue(budget.processLimits.openFiles)),
+            ValueField("processes", integerValue(budget.processLimits.processes)),
+            ValueField("cpu_seconds", integerValue(budget.processLimits.cpuSeconds))
+        ]))
     ])
 }
 
@@ -10544,8 +10753,54 @@ class AgentCoreInternalModelBudgetController <: InternalModelBudgetController {
 
     public func accountInternalModelUsage(
         parent: AgentRunRequest,
-        usage: ModelUsage
+        usage: ModelUsage,
+        requestKey: String
     ): Result<Unit> {
-        core.accountInternalModelUsage(parent, usage)
+        core.accountInternalModelUsage(parent, usage, requestKey)
     }
+
+    public func activeRunBindingForInternal(parent: AgentRunRequest): ?RunBinding {
+        core.activeRunBindingForInternal(parent)
+    }
+
+    public func recordLateInternalModelUsage(
+        parent: AgentRunRequest,
+        origin: ?RunBinding,
+        usage: ModelUsage,
+        attemptId: String
+    ): Unit {
+        core.recordLateInternalModelUsage(parent, origin, usage, attemptId)
+    }
+}
+
+func requestWithEffectiveBudget(
+    request: AgentRunRequest,
+    budget: ResourceBudget
+): AgentRunRequest {
+    AgentRunRequest(
+        request.runId, request.sessionId, request.model, request.prompt,
+        system: request.system, thinking: request.thinking,
+        userRequestedThinking: request.requestedPolicy.userRequestedThinking,
+        thinkingSource: request.requestedPolicy.thinkingSource,
+        modelCapabilitiesSnapshot: Some(request.modelCapabilitiesSnapshot),
+        resolverVersion: request.resolverVersion,
+        capabilities: request.capabilities, budget: budget,
+        interactions: request.interactions,
+        approvalModeOverride: request.approvalModeOverride,
+        autoRetry: request.autoRetry,
+        callerCancellation180: request.callerCancellation180,
+        serviceTier: request.serviceTier, pricing: request.pricing,
+        imageInputs: request.imageInputs,
+        structuredOutput: request.structuredOutput,
+        cachePolicy: request.cachePolicy, cacheKey: request.cacheKey,
+        parallelToolCalls: request.parallelToolCalls,
+        toolContext: request.toolContext,
+        contextSnapshot: request.contextSnapshot,
+        contextWindow: request.contextWindow,
+        providerSafetyMargin: request.providerSafetyMargin,
+        executionLaneId: request.executionLaneId,
+        ownedEvents: request.ownedEvents,
+        planContextFacts: request.planContextFacts,
+        planRequestCustody204: request.planRequestCustody204
+    )
 }

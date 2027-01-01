@@ -1,8 +1,8 @@
 package model_fixture_runtime
 
 import agent_domain as domain
-import yjson.JsonNode
-import yjson_support.*
+import oros.json.JsonNode
+import json_support.*
 import agent_ports as ports
 import std.collection.*
 import std.sync.*
@@ -177,6 +177,11 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
     }
     public func executeReturningInput159(request: domain.ModelRequest, events: domain.ModelEventSink,
         funding: domain.ModelInputDataBudget159): domain.ModelInputReturn159 {
+        // Retire any idle previous observation copy before allocating the next
+        // one so sequential requests do not overlap two full tool-schema copies
+        // on the shared ledger. Active reentrant observers still keep the prior
+        // copy alive until their frames return.
+        retireLastRequest159()
         let prepared = try { prepareFixtureInput159(request, funding) }
             catch (_: FixtureRequestCapacity159) {
                 // The entire PRE-execute preparation frame has returned;
@@ -827,12 +832,18 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
                 )
             )
         }
-        if ((lastText == "fixture async bash" || lastText == "fixture async bash wait") && hasTool(request.tools, "bash")) {
+        if ((lastText == "fixture async bash" || lastText == "fixture async bash wait") &&
+            (hasTool(request.tools, "plugin.axyndra:shell.service.stdio.bash") || hasTool(request.tools, "bash"))) {
+            let bashTool = if (hasTool(request.tools, "plugin.axyndra:shell.service.stdio.bash")) {
+                "plugin.axyndra:shell.service.stdio.bash"
+            } else {
+                "bash"
+            }
             if (request.streaming) {
                 events(
                     domain.ModelEvent.ToolCallStarted(
                         "fixture-async-bash-call",
-                        "bash"
+                        bashTool
                     )
                 )
                 events(domain.ModelEvent.ToolCallCompleted("fixture-async-bash-call"))
@@ -849,7 +860,7 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
                         domain.ModelBlock(
                             domain.ModelBlockKind.ToolCall,
                             callId: "fixture-async-bash-call",
-                            name: "bash",
+                            name: bashTool,
                             arguments: domain.objectValue(
                                 [
                                     domain.ValueField(
@@ -1079,12 +1090,46 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
                 )
             )
         }
-        if (lastText == "child fixture bash wait" && hasTool(request.tools, "bash")) {
+        if (lastText == "child fixture bash wait" &&
+            (hasTool(request.tools, "bash") || hasTool(request.tools, "command_probe"))) {
+            let useBash = hasTool(request.tools, "bash")
+            let toolName = if (useBash) { "bash" } else { "command_probe" }
+            let toolArgs = if (useBash) {
+                domain.objectValue(
+                    [
+                        domain.ValueField(
+                            "command",
+                            domain.textValue("sleep 5")
+                        ),
+                        domain.ValueField(
+                            "timeout",
+                            domain.integerValue(10000)
+                        )
+                    ]
+                )
+            } else {
+                domain.objectValue(
+                    [
+                        domain.ValueField(
+                            "executable",
+                            domain.textValue("/bin/sleep")
+                        ),
+                        domain.ValueField(
+                            "argv",
+                            domain.listValue([domain.textValue("5")])
+                        ),
+                        domain.ValueField(
+                            "timeout",
+                            domain.integerValue(10)
+                        )
+                    ]
+                )
+            }
             if (request.streaming) {
                 events(
                     domain.ModelEvent.ToolCallStarted(
                         "fixture-child-bash-wait",
-                        "bash"
+                        toolName
                     )
                 )
                 events(domain.ModelEvent.ToolCallCompleted("fixture-child-bash-wait"))
@@ -1096,19 +1141,8 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
                         domain.ModelBlock(
                             domain.ModelBlockKind.ToolCall,
                             callId: "fixture-child-bash-wait",
-                            name: "bash",
-                            arguments: domain.objectValue(
-                                [
-                                    domain.ValueField(
-                                        "command",
-                                        domain.textValue("sleep 5")
-                                    ),
-                                    domain.ValueField(
-                                        "timeout",
-                                        domain.integerValue(10000)
-                                    )
-                                ]
-                            )
+                            name: toolName,
+                            arguments: toolArgs
                         )
                     ],
                     stopReason: "tool_use",
@@ -1224,12 +1258,26 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
                 )
             )
         }
-        if (lastText == "fixture host uri read" && hasTool(request.tools, "read")) {
+        if (lastText == "fixture host uri read" && (hasTool(request.tools, "read") || hasTool(request.tools, "read_resource"))) {
+            let useResource = !hasTool(request.tools, "read")
+            let toolName = if (useResource) { "read_resource" } else { "read" }
+            let toolArgs = if (useResource) {
+                domain.objectValue([
+                    domain.ValueField("reference", domain.textValue("hostdoc://guide")),
+                    domain.ValueField("offset", domain.integerValue(1)),
+                    domain.ValueField("limit", domain.integerValue(1000)),
+                    domain.ValueField("unit", domain.textValue("lines"))
+                ])
+            } else {
+                domain.objectValue([
+                    domain.ValueField("path", domain.textValue("hostdoc://guide"))
+                ])
+            }
             if (request.streaming) {
                 events(
                     domain.ModelEvent.ToolCallStarted(
                         "fixture-host-uri-read",
-                        "read"
+                        toolName
                     )
                 )
                 events(domain.ModelEvent.ToolCallCompleted("fixture-host-uri-read"))
@@ -1241,15 +1289,8 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
                         domain.ModelBlock(
                             domain.ModelBlockKind.ToolCall,
                             callId: "fixture-host-uri-read",
-                            name: "read",
-                            arguments: domain.objectValue(
-                                [
-                                    domain.ValueField(
-                                        "path",
-                                        domain.textValue("hostdoc://guide")
-                                    )
-                                ]
-                            )
+                            name: toolName,
+                            arguments: toolArgs
                         )
                     ],
                     stopReason: "tool_use",
@@ -1260,12 +1301,15 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
                 )
             )
         }
-        if (lastText == "fixture host uri write" && hasTool(request.tools, "write")) {
+        if (lastText == "fixture host uri write" && (hasTool(request.tools, "write") || hasTool(request.tools, "write_resource"))) {
+            let useResource = !hasTool(request.tools, "write")
+            let toolName = if (useResource) { "write_resource" } else { "write" }
+            let targetField = if (useResource) { "reference" } else { "path" }
             if (request.streaming) {
                 events(
                     domain.ModelEvent.ToolCallStarted(
                         "fixture-host-uri-write",
-                        "write"
+                        toolName
                     )
                 )
                 events(domain.ModelEvent.ToolCallCompleted("fixture-host-uri-write"))
@@ -1277,11 +1321,11 @@ public class FixtureModelPort <: ports.ModelPort & ports.ReturningModelInputPort
                         domain.ModelBlock(
                             domain.ModelBlockKind.ToolCall,
                             callId: "fixture-host-uri-write",
-                            name: "write",
+                            name: toolName,
                             arguments: domain.objectValue(
                                 [
                                     domain.ValueField(
-                                        "path",
+                                        targetField,
                                         domain.textValue("hostdoc://guide")
                                     ),
                                     domain.ValueField(

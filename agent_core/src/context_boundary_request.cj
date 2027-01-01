@@ -5,8 +5,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Data only. Live steering/cancellation/host participants are not request data;
 // the caller supplies its interaction source when it restores this snapshot.
@@ -45,7 +45,7 @@ public func coreContextBoundaryRequestFromValue(
     contextBoundaryRequestFields(policy, ["policy_requested_thinking", "user_requested_thinking",
         "thinking_source", "request_output_budget"])
     let requestedOutput = contextBoundaryRequestOutputFromValue(requiredCoreValueField(policy, "request_output_budget"))
-    contextBoundaryRequestRequire(requestedOutput.hardLimit == budget.maxOutputTokens &&
+    contextBoundaryRequestRequire(requestedOutput.hardLimit == budget.maxRequestOutputTokens &&
         requestedOutput.minVisibleResponseTokens == budget.requestOutputBudget.minVisibleResponseTokens,
         "requested output policy differs from budget")
     let modelValue = requiredCoreValueField(frozen, "model_input")
@@ -55,7 +55,7 @@ public func coreContextBoundaryRequestFromValue(
         case Result.Err(error) => throw IllegalArgumentException(error.message)
     }
     let thinking = thinkingLevelFromName(requiredCoreTextField(policy, "policy_requested_thinking"))
-    contextBoundaryRequestRequire(model.thinking == thinking && model.wireMaxOutputTokens == budget.maxOutputTokens,
+    contextBoundaryRequestRequire(model.thinking == thinking && model.wireMaxOutputTokens == budget.maxRequestOutputTokens,
         "model input differs from requested policy")
     contextBoundaryRequestRequire(model.messages.size == 1 && model.messages[0].role == ModelRole.User &&
         !model.messages[0].blocks.isEmpty() && model.messages[0].blocks[0].kind == ModelBlockKind.Text,
@@ -121,7 +121,7 @@ func contextBoundaryRequestSnapshot(request: AgentRunRequest): AgentValue {
         ValueField("lane_id", textValue(request.executionLaneId.value)),
         ValueField("model_input", modelRequestSnapshotValue(ModelRequest(request.model,
             [ModelMessage(ModelRole.User, blocks.toArray())], system: request.system, thinking: request.thinking,
-            maxOutputTokens: request.budget.maxOutputTokens, streaming: true, parallelToolCalls: request.parallelToolCalls,
+            maxOutputTokens: request.budget.maxRequestOutputTokens, streaming: true, parallelToolCalls: request.parallelToolCalls,
             serviceTier: request.serviceTier, cachePolicy: request.cachePolicy,
             structuredOutput: request.structuredOutput, cacheKey: request.cacheKey))),
         ValueField("requested_policy", objectValue([
@@ -226,20 +226,23 @@ func contextBoundaryRequestOutputFromValue(value: AgentValue): RequestOutputBudg
 
 func contextBoundaryRequestBudgetValue(b: ResourceBudget): AgentValue {
     objectValue([
-        ValueField("max_input_tokens", integerValue(b.maxInputTokens)),
-        ValueField("max_output_tokens", integerValue(b.maxOutputTokens)),
+        ValueField("max_work_turns", contextBoundaryRequestOptionalInt(b.maxWorkTurns)),
+        ValueField("max_model_requests", contextBoundaryRequestOptionalInt(b.maxModelRequests)),
+        ValueField("max_tool_calls", contextBoundaryRequestOptionalInt(b.maxToolCalls)),
+        ValueField("max_input_tokens", contextBoundaryRequestOptionalInt(b.maxInputTokens)),
+        ValueField("max_output_tokens", contextBoundaryRequestOptionalInt(b.maxOutputTokens)),
+        ValueField("max_total_tokens", contextBoundaryRequestOptionalInt(b.maxTotalTokens)),
+        ValueField("max_cost_micros", contextBoundaryRequestOptionalInt(b.maxCostMicros)),
+        ValueField("deadline_millis", contextBoundaryRequestOptionalInt(b.deadlineMillis)),
+        ValueField("max_wall_millis", contextBoundaryRequestOptionalInt(b.maxWallMillis)),
+        ValueField("max_request_input_tokens", integerValue(b.maxRequestInputTokens)),
+        ValueField("max_request_output_tokens", integerValue(b.maxRequestOutputTokens)),
         ValueField("request_output_budget", contextBoundaryRequestOutputValue(b.requestOutputBudget)),
-        ValueField("max_total_input_tokens", integerValue(b.maxTotalInputTokens)),
-        ValueField("max_total_output_tokens", integerValue(b.maxTotalOutputTokens)),
-        ValueField("max_model_requests", integerValue(b.maxModelRequests)), ValueField("max_turns", integerValue(b.maxTurns)),
-        ValueField("max_drain_model_requests", integerValue(b.maxDrainModelRequests)),
-        ValueField("max_drain_turns", integerValue(b.maxDrainTurns)), ValueField("max_tool_calls", integerValue(b.maxToolCalls)),
-        ValueField("max_wall_millis", integerValue(b.maxWallMillis)), ValueField("max_idle_millis", integerValue(b.maxIdleMillis)),
+        ValueField("max_idle_millis", integerValue(b.maxIdleMillis)),
         ValueField("max_children", integerValue(b.maxChildren)), ValueField("max_depth", integerValue(b.maxDepth)),
         ValueField("max_concurrent_children", integerValue(b.maxConcurrentChildren)),
         ValueField("max_context_messages", integerValue(b.maxContextMessages)),
-        ValueField("max_concurrent_tools", integerValue(b.maxConcurrentTools)), ValueField("max_cost_micros", integerValue(b.maxCostMicros)),
-        ValueField("deadline_millis", integerValue(b.deadlineMillis)),
+        ValueField("max_concurrent_tools", integerValue(b.maxConcurrentTools)),
         ValueField("process_limits", objectValue([
             ValueField("max_output_bytes", integerValue(b.processLimits.maxOutputBytes)),
             ValueField("address_space_bytes", integerValue(b.processLimits.addressSpaceBytes)),
@@ -248,29 +251,35 @@ func contextBoundaryRequestBudgetValue(b: ResourceBudget): AgentValue {
 }
 
 func contextBoundaryRequestBudgetFromValue(value: AgentValue): ResourceBudget {
-    contextBoundaryRequestFields(value, ["max_input_tokens", "max_output_tokens", "request_output_budget",
-        "max_total_input_tokens", "max_total_output_tokens", "max_model_requests", "max_turns",
-        "max_drain_model_requests", "max_drain_turns", "max_tool_calls", "max_wall_millis", "max_idle_millis",
-        "max_children", "max_depth", "max_concurrent_children", "max_context_messages", "max_concurrent_tools",
-        "max_cost_micros", "deadline_millis", "process_limits"])
+    contextBoundaryRequestFields(value, ["max_work_turns", "max_model_requests", "max_tool_calls",
+        "max_input_tokens", "max_output_tokens", "max_total_tokens", "max_cost_micros",
+        "deadline_millis", "max_wall_millis", "max_request_input_tokens", "max_request_output_tokens",
+        "request_output_budget", "max_idle_millis", "max_children", "max_depth",
+        "max_concurrent_children", "max_context_messages", "max_concurrent_tools", "process_limits"])
     let output = contextBoundaryRequestOutputFromValue(requiredCoreValueField(value, "request_output_budget"))
-    contextBoundaryRequestRequire(output.hardLimit == contextBoundaryRequestInteger(value, "max_output_tokens"),
+    contextBoundaryRequestRequire(output.hardLimit == contextBoundaryRequestInteger(value, "max_request_output_tokens"),
         "output budget alias differs from hard limit")
     let process = requiredCoreValueField(value, "process_limits")
     contextBoundaryRequestFields(process, ["max_output_bytes", "address_space_bytes", "file_size_bytes", "open_files", "processes", "cpu_seconds"])
-    ResourceBudget(maxInputTokens: contextBoundaryRequestInteger(value, "max_input_tokens"),
-        maxOutputTokens: output.hardLimit, requestOutputBudget: Some(output),
-        maxTotalInputTokens: contextBoundaryRequestInteger(value, "max_total_input_tokens"),
-        maxTotalOutputTokens: contextBoundaryRequestInteger(value, "max_total_output_tokens"),
-        maxModelRequests: contextBoundaryRequestInteger(value, "max_model_requests"), maxTurns: contextBoundaryRequestInteger(value, "max_turns"),
-        maxDrainModelRequests: contextBoundaryRequestInteger(value, "max_drain_model_requests"),
-        maxDrainTurns: contextBoundaryRequestInteger(value, "max_drain_turns"), maxToolCalls: contextBoundaryRequestInteger(value, "max_tool_calls"),
-        maxWallMillis: contextBoundaryRequestInteger(value, "max_wall_millis"), maxIdleMillis: contextBoundaryRequestInteger(value, "max_idle_millis"),
-        maxChildren: contextBoundaryRequestInteger(value, "max_children"), maxDepth: contextBoundaryRequestInteger(value, "max_depth"),
+    ResourceBudget(
+        maxWorkTurns: contextBoundaryRequestOptionalInteger(value, "max_work_turns"),
+        maxModelRequests: contextBoundaryRequestOptionalInteger(value, "max_model_requests"),
+        maxToolCalls: contextBoundaryRequestOptionalInteger(value, "max_tool_calls"),
+        maxInputTokens: contextBoundaryRequestOptionalInteger(value, "max_input_tokens"),
+        maxOutputTokens: contextBoundaryRequestOptionalInteger(value, "max_output_tokens"),
+        maxTotalTokens: contextBoundaryRequestOptionalInteger(value, "max_total_tokens"),
+        maxCostMicros: contextBoundaryRequestOptionalInteger(value, "max_cost_micros"),
+        deadlineMillis: contextBoundaryRequestOptionalInteger(value, "deadline_millis"),
+        maxWallMillis: contextBoundaryRequestOptionalInteger(value, "max_wall_millis"),
+        maxRequestInputTokens: contextBoundaryRequestInteger(value, "max_request_input_tokens"),
+        maxRequestOutputTokens: output.hardLimit,
+        requestOutputBudget: output,
+        maxIdleMillis: contextBoundaryRequestInteger(value, "max_idle_millis"),
+        maxChildren: contextBoundaryRequestInteger(value, "max_children"),
+        maxDepth: contextBoundaryRequestInteger(value, "max_depth"),
         maxConcurrentChildren: contextBoundaryRequestInteger(value, "max_concurrent_children"),
         maxContextMessages: contextBoundaryRequestInteger(value, "max_context_messages"),
-        maxConcurrentTools: contextBoundaryRequestInteger(value, "max_concurrent_tools"), maxCostMicros: contextBoundaryRequestInteger(value, "max_cost_micros"),
-        deadlineMillis: contextBoundaryRequestInteger(value, "deadline_millis"),
+        maxConcurrentTools: contextBoundaryRequestInteger(value, "max_concurrent_tools"),
         processLimits: ExecutionResourceLimits(maxOutputBytes: contextBoundaryRequestInteger(process, "max_output_bytes"),
             addressSpaceBytes: contextBoundaryRequestInteger(process, "address_space_bytes"),
             fileSizeBytes: contextBoundaryRequestInteger(process, "file_size_bytes"), openFiles: contextBoundaryRequestInteger(process, "open_files"),

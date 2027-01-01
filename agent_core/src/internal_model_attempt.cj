@@ -22,12 +22,17 @@ class CoreInternalAttemptPort <: ModelPort {
     private let lock = Mutex()
     private var activeRequest = ""
     private var cancelled = false
+    private let recordedUsageRequests = HashSet<String>()
 
     init(provider: ModelPort, runs: RunRepository, decisions: ModelDecisionRuntimePort,
         control: CoreRunControl, parent: AgentRunRequest, purpose: InternalModelPurpose, catalog180: ToolCatalog) {
         this.provider = provider; this.runs = runs; this.decisions = decisions
         this.control = control; this.parent = parent; this.purpose = purpose
         this.catalog180 = catalog180
+    }
+    func hasRecordedUsage(requestId: String): Bool {
+        lock.lock()
+        try { recordedUsageRequests.contains(requestId) } finally { lock.unlock() }
     }
     public func validatePolicySnapshot(model: String, snapshot: ?ModelExecutionCapabilitiesSnapshot): Result<Unit> {
         provider.validatePolicySnapshot(model, snapshot)
@@ -79,9 +84,15 @@ class CoreInternalAttemptPort <: ModelPort {
         let admitted = AtomicInt64(0)
         let action = { =>
             while (admitted.load() == 0) { sleep(Duration.millisecond) }
-            if (admitted.load() < 0) { return Result<ModelReply>.Err(AgentError(AgentErrorKind.RecoveryRequired,
+            if (admitted.load() < 0) {
+                match (custody) { case Some(value) => value.recordInputReturn159(true); case None => () }
+                return Result<ModelReply>.Err(AgentError(AgentErrorKind.RecoveryRequired,
                 "model.internal_input_not_admitted", "original internal Model input was not admitted")) }
-            match (check(parent.runId, epoch)) { case Result.Err(error) => return Result<ModelReply>.Err(error); case Result.Ok(_) => () }
+            match (check(parent.runId, epoch)) {
+                case Result.Err(error) =>
+                    match (custody) { case Some(value) => value.recordInputReturn159(true); case None => () }
+                    return Result<ModelReply>.Err(error)
+                case Result.Ok(_) => () }
             executeModelInput159(provider, request, events, custody, parent.toolContext.executionSettings180,
                 parent.toolContext.modelFaultCounters180,
                 { => control.source.token.isCancelled() || internalCancelled180() })
@@ -90,6 +101,7 @@ class CoreInternalAttemptPort <: ModelPort {
         // This original Runtime producer actually gets the physical action
         // Future. No unrelated completed-flag/Unit task stands in for it.
         let producer = spawn { let _ = future.get() }
+        match (custody) { case Some(value) => value.bindOwnedWrapper180(producer); case None => () }
         match (control.runtime.ownTaskWithJoin("internal-model-" + request.requestId, producer,
             expectedRunId: Some(parent.runId), expectedEpoch: Some(epoch))) {
             case Result.Err(error) => admitted.store(-1); return Result.Err(error)
@@ -159,10 +171,14 @@ class CoreInternalAttemptPort <: ModelPort {
                 case Result.Err(error) => attemptUsageFromError(error, parent.pricing) }
             match (usage) { case Some(value) =>
                 match (control.runtime.recordModelUsage(RunModelUsageSample(active[0], active[1],
-                    parent.runId, active[3], counted.modelRequests,
+                    parent.runId, active[3], max(1, counted.modelRequests),
                     if (purpose == InternalModelPurpose.ApprovalReview) { ModelLaneRole.Reviewer } else { ModelLaneRole.Compactor },
-                    0, value, agentUtcMillis()))) {
-                    case Result.Err(error) => return Result.Err(internalModelErrorUsage(error, usage)); case Result.Ok(_) => () }
+                    0, value, agentUtcMillis(), attemptId: attemptId.value))) {
+                    case Result.Err(error) => return Result.Err(internalModelErrorUsage(error, usage))
+                    case Result.Ok(_) =>
+                        lock.lock()
+                        try { recordedUsageRequests.add(request.requestId) } finally { lock.unlock() }
+                }
                 case None => () }
             let checked = match (check(parent.runId, active[3])) {
                 case Result.Err(error) => Result<ModelReply>.Err(internalModelErrorUsage(error, usage)); case Result.Ok(_) => outcome }
@@ -216,6 +232,9 @@ func internalModelErrorUsage(error: AgentError, usage: ?ModelUsage): AgentError 
     fields.add(ErrorField("usage_reasoning_tokens", value.reasoningTokens.toString()))
     fields.add(ErrorField("usage_cache_read_tokens", value.cacheReadTokens.toString()))
     fields.add(ErrorField("usage_cache_write_tokens", value.cacheWriteTokens.toString()))
+    if (let Some(cost) <- value.costMicros) {
+        fields.add(ErrorField("usage_cost_micros", cost.toString()))
+    }
     fields.add(ErrorField("usage_source", modelUsageSourceName(value.source)))
     match (value.evidence) { case None => (); case Some(evidence) =>
         fields.add(ErrorField("usage_protocol", evidence.protocol)); fields.add(ErrorField("usage_event", evidence.eventKind))

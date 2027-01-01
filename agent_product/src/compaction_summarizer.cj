@@ -10,8 +10,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ProductCompactionOverview {
     let text: String
@@ -311,7 +311,21 @@ class InstalledCompactionSummarizer <: CompactionSummarizer & OwnedCompactionMai
                 return productPolicySelectionError("compaction.proposal_invalid") }
             query.check()
             Result.Ok(Some(ProductCompactionOverview(overview.text, binding, selection.configurationDigest)))
-        } catch (error: ProductCompactionDataError) { Result.Err(error.error) }
+        } catch (error: ProductCompactionDataError) {
+            let timedOut = match (source.token.reason()) {
+                case Some(reason) => reason.kind == CancellationReasonKind.Deadline
+                case None => false
+            }
+            let parentCancelled = match (parentCancellation) {
+                case Some(token) => token.isCancelled()
+                case None => false
+            }
+            if (timedOut && !parentCancelled && error.error.kind == AgentErrorKind.Cancelled) {
+                Result.Ok(Option<ProductCompactionOverview>.None)
+            } else {
+                Result.Err(error.error)
+            }
+        }
         catch (_: Exception) { productPolicySelectionError("compaction.proposal_invalid") }
         finally {
             match (referenceOwner) { case Some(query) => query.close(); case None => () }

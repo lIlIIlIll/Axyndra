@@ -13,8 +13,8 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class WorkflowDocumentFixture {
     let root: String
@@ -54,7 +54,7 @@ class WorkflowDocumentFixture {
     func call(thread: String, args: AgentValue, localName!: String = "todo"): ToolResult {
         let result = product.vnext.executeCanonicalTool(SessionId(thread),
             CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke, resource: productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)))]),
-            ToolCall(thread + "-call", "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + "." + localName, args), budget: ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+            ToolCall(thread + "-call", "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + "." + localName, args), budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
         match (result) { case Result.Ok(ToolInvocationResult.Completed(value)) => value
             case Result.Err(error) => throw IllegalStateException(error.describe())
             case _ => throw IllegalStateException("installed document Tool did not complete") }
@@ -596,7 +596,7 @@ class PayloadDocumentPreparationRejectionTests {
                 CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke, resource: ns)]),
                 ToolCall("goal-payload-control-rejected-call", "plugin." + ns + ".goal",
                     objectValue([ValueField("command_args", textValue("set cannot manufacture an actual user owner"))])),
-                budget: ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
             match (attempted) {
                 case Result.Err(error) => @Expect(error.code, "command.preparation_failed")
                 case Result.Ok(ToolInvocationResult.Completed(result)) =>

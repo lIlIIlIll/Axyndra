@@ -4,8 +4,8 @@ import agent_host_runtime
 import agent_host_runtime.*
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func serviceArtifactAppendText(args: AgentValue): String { agent_host_runtime.hostServiceArtifactAppendText(args) }
 

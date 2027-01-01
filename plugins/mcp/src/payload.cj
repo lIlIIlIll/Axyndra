@@ -3,8 +3,8 @@ package mcp_client_plugin
 import std.collection.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A transport resource profile, selected only by the host's pinned handshake.
 // It is never a grant to write bytes or select an artifact in the host store.

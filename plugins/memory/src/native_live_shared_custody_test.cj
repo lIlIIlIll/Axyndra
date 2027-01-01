@@ -6,8 +6,8 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Each body obeys the unchanged64 MiB record bound. The original v3 stream
 // reference has no aggregate64 MiB ceiling; no new ceiling is introduced.

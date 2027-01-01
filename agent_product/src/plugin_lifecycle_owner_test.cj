@@ -10,8 +10,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only cleanup acknowledgement is controllable. Launch, sandbox, pipes,
 // cancellation and reaping always use the actual LocalProcessPort.
@@ -146,8 +146,8 @@ class ProductPluginLifecycleOwnerTests {
                 fixture.grant("bounded-instance"), fixture.ceiling(),
                 { _, _, _ => throw IllegalStateException("over-budget launch reached startup") },
                 approvalDecision: Some(ApprovalDecision.Approve),
-                budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1,
-                    processLimits: ExecutionResourceLimits(maxOutputBytes: 1024)))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1,
+                    processLimits: ExecutionResourceLimits(maxOutputBytes: 1024))))
             @Expect(result.isError())
             @Expect(fixture.processes.opens, 0)
             @Expect(fixture.owner.retainedCount(), 0)
@@ -253,7 +253,7 @@ class ProductPluginLifecycleOwnerTests {
                         case Result.Ok(_) => throw IllegalStateException("cancelled startup lost cancellation evidence")
                     }
                 }, approvalDecision: Some(ApprovalDecision.Approve),
-                budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1, deadlineMillis: agentUtcMillis() + 4000))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1, deadlineMillis: Some(agentUtcMillis() + 4000))))
             @Expect(result.isError())
             let lease = captured.lease.getOrThrow()
             @Expect(lifecycleOwnerWaitReleased(lease))

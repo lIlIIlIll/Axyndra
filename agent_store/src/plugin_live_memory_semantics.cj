@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.convert.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Data only. Full decoded UTF8 string bytes enter SHA state, while only the
 // actual SQL/access labels are retained. Original integer/default/clamp and

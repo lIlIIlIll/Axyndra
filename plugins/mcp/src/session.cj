@@ -3,8 +3,8 @@ package mcp_client_plugin
 import mcp4cj.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func mcpRequire<T>(result: McpResult<T>): T {
     match (result) { case McpResult.Ok(value) => value; case McpResult.Err(error) => throw error }

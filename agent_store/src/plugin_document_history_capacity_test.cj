@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import std.env.getVariable
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*

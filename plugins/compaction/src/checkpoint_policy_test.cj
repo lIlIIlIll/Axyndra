@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure Domain fixtures only. These snapshots are not canonical SQL, a Source,
 // an actual Receipt or a legal-cut authorization. Installed/Store controls are
