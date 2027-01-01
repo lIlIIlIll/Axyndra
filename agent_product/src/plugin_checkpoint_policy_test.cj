@@ -7,8 +7,8 @@ import tool_runtime.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These controls invoke the actual installed package and actual canonical
 // kernel entry. No normalized plan, Receipt, Source or cut permission is made

@@ -10,8 +10,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func registerPluginHttpService(catalog: ToolCatalog, host: ProductJavaScriptPluginHost,
     operations: OperationRuntimePort, settingsRoot: String, caBundle: String): Result<Unit> { agent_host_runtime.hostRegisterPluginHttpService(catalog, host, operations, settingsRoot, caBundle) }

@@ -2,8 +2,8 @@ package tool_runtime
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ToolCatalogSeal {}
 
@@ -140,10 +140,11 @@ func toolOwnedDescriptorValue(descriptor: ToolDescriptor): AgentValue {
             ValueField("scope", textValue(if (access.scope == ToolAccessScope.Exact) { "exact" } else { "tree" }))
         ]))
     }
+    let definition = descriptor.snapshotDefinition159()
     objectValue([
-        ValueField("name", textValue(descriptor.definition.name)),
-        ValueField("description", textValue(descriptor.definition.description)),
-        ValueField("schema", descriptor.definition.inputSchema),
+        ValueField("name", textValue(definition.name)),
+        ValueField("description", textValue(definition.description)),
+        ValueField("schema", definition.inputSchema),
         ValueField("version", textValue(descriptor.implementationVersion)),
         ValueField("host_adapter_fingerprint", textValue(descriptor.implementationFingerprint)),
         ValueField("policy", descriptor.ownedPolicyIdentity()),
@@ -222,7 +223,8 @@ func validateOwnedToolEntries(owner: ToolCatalogOwner, entries: Array<ToolCatalo
     try {
         for (entry in entries) {
             let descriptor = entry.descriptor
-            let name = descriptor.definition.name
+            let definition = descriptor.snapshotDefinition159()
+            let name = definition.name
             if (!toolCatalogIdentifier(name, 512) || !name.startsWith(owner.namespacePrefix) ||
                 name.size <= owner.namespacePrefix.size || names.contains(name)) {
                 return toolCatalogError("tool.owner_name_invalid", "owned tools require unique names in the host namespace")
@@ -230,8 +232,8 @@ func validateOwnedToolEntries(owner: ToolCatalogOwner, entries: Array<ToolCatalo
             if (descriptor.controlOnly || descriptor.hostServiceOnly) {
                 return toolCatalogError("tool.owner_hidden_tool_denied", "external contributions cannot publish hidden host ports")
             }
-            if (descriptor.definition.inputSchema.unifiedKind != ValueKind.Object ||
-                descriptor.schemaDigest != modelPolicySha256Text(canonicalAgentValue(descriptor.definition.inputSchema))) {
+            if (definition.inputSchema.unifiedKind != ValueKind.Object ||
+                descriptor.schemaDigest != modelPolicySha256Text(canonicalAgentValue(definition.inputSchema))) {
                 return toolCatalogError("tool.owner_schema_invalid", "owned tool schema is not an immutable object")
             }
             if (descriptor.sideEffecting && !sharedSideEffectHasWrite(descriptor.concurrency)) {

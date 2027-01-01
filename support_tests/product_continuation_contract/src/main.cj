@@ -1,8 +1,8 @@
 package product_continuation_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_core.*
 import agent_domain.*
@@ -90,121 +90,44 @@ main(): Int64 {
             RunState.WaitingApproval
         )).value().getOrThrow()
         product.persistPendingApproval(request, approval).value().getOrThrow()
-        let encodedDurableContinuation = database.query(
-            "SELECT payload FROM run_continuations WHERE run_id='product-restart-run'"
-        )[0].required(0)
-        let durableContinuation = decodeDurableRunContinuation(encodedDurableContinuation)
-        let requestSnapshot = optionalRunRequestSnapshotFromDurableContinuation(
-            durableContinuation
-        ).getOrThrow()
-        let encodedContinuation = encodeAgentValue(requestSnapshot)
+        let encodedContinuationRow = database.query(
+            "SELECT f.payload,c.digest,f.request_snapshot_digest,s.payload FROM run_continuations c " +
+                "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+                "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+                "WHERE c.run_id='product-restart-run'"
+        )[0]
+        let encodedContinuation = encodedContinuationRow.required(0)
+        let decodedContinuation = decodeRunContinuationFact(
+            encodedContinuation,
+            requestPayload: encodedContinuationRow[3],
+            expectedRequestDigest: encodedContinuationRow[2]
+        )
         expect(database.scalarInt(
             "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name='continuation'"
         ) == 0 && database.scalarInt(
-            "SELECT COUNT(*) FROM legacy_run_continuation_imports"
-        ) == 0 && optionalLegacyPayloadFromDurableContinuation(
-            durableContinuation
-        ).isNone(),
-            "new continuation writes use only the structured canonical snapshot")
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='legacy_run_continuation_imports'"
+        ) == 0 && decodedContinuation.approvalCheckpoint().isSome() &&
+            decodedContinuation.digest == encodedContinuationRow.required(1),
+            "new continuation writes use only the unified Option B pointer register and fact table")
         database.execute(
-            "INSERT INTO legacy_run_continuation_imports(run_id,payload) VALUES(" +
-                "'product-restart-run'," + sqliteText(encodedContinuation) + ")"
-        )
-        database.execute(
-            "UPDATE legacy_run_continuation_imports SET " +
-                "payload=json_remove(payload,'$.budget.process_limits') " +
-                "WHERE run_id='product-restart-run'"
-        )
-        expect(continuationRepository.continuation(runId).isError() &&
-            database.scalarInt(
-                "SELECT COUNT(*) FROM legacy_run_continuation_imports " +
-                    "WHERE run_id='product-restart-run'"
-            ) == 1,
-            "current continuation format rejects a missing process-limit binding")
-        database.execute(
-            "UPDATE legacy_run_continuation_imports SET payload=" +
-                sqliteText(encodedContinuation) + " WHERE run_id='product-restart-run'"
-        )
-        database.execute(
-            "UPDATE legacy_run_continuation_imports SET payload=json_remove(" +
-                "json_set(payload,'$.version',4),'$.approval.session_approval_allowed'," +
-                "'$.budget.process_limits') WHERE run_id='product-restart-run'"
-        )
-        let legacyV4 = continuationRepository.continuation(runId)
-        expect(legacyV4.isOk() && legacyV4.value().getOrThrow()
-            .approval.sessionApprovalAllowed && legacyV4.value().getOrThrow()
-            .budget.processLimits.maxOutputBytes == 0 && database.scalarInt(
-                "SELECT COUNT(*) FROM legacy_run_continuation_imports " +
-                    "WHERE run_id='product-restart-run'"
-            ) == 0,
-            "legacy v4 approval continuation restores prior session and process-limit defaults")
-        database.execute(
-            "INSERT INTO legacy_run_continuation_imports(run_id,payload) VALUES(" +
-                "'product-restart-run'," + sqliteText(encodedContinuation) + ")"
-        )
-        database.execute(
-            "UPDATE legacy_run_continuation_imports SET " +
-                "payload=json_set(payload,'$.requested_policy',json('null')) " +
+            "UPDATE run_continuation_facts SET payload='corrupt' " +
                 "WHERE run_id='product-restart-run'"
         )
         expect(continuationRepository.continuation(runId).isError(),
-            "legacy migration source rejects divergence from the canonical projection")
+            "corrupt continuation fact fails recovery closed")
         database.execute(
-            "UPDATE legacy_run_continuation_imports SET payload=" +
-                sqliteText(encodedContinuation) + " WHERE run_id='product-restart-run'"
-        )
-        database.execute(
-            "UPDATE legacy_run_continuation_imports SET " +
-                "payload=json_set(payload,'$.service_tier','scale') " +
-                "WHERE run_id='product-restart-run'"
-        )
-        let scaleRejected = continuationRepository.continuation(runId)
-        expect(scaleRejected.isError() && database.scalarInt(
-            "SELECT COUNT(*) FROM legacy_run_continuation_imports " +
-                "WHERE run_id='product-restart-run'"
-        ) == 1, "legacy scale tier fails closed without changing request semantics")
-        database.execute(
-            "UPDATE legacy_run_continuation_imports SET payload=" +
-                sqliteText(encodedContinuation) + " WHERE run_id='product-restart-run'"
-        )
-        expect(continuationRepository.continuation(runId).isOk() && database.scalarInt(
-            "SELECT COUNT(*) FROM legacy_run_continuation_imports " +
-                "WHERE run_id='product-restart-run'"
-        ) == 0, "matching legacy migration source is consumed and cleared atomically")
-
-        database.execute(
-            "DELETE FROM run_continuations WHERE run_id='product-restart-run'"
-        )
-        database.execute(
-            "INSERT INTO legacy_run_continuation_imports(run_id,payload) VALUES(" +
-                "'product-restart-run'," + sqliteText(encodedContinuation) + ")"
-        )
-        expect(continuationRepository.continuation(runId).isOk() && database.scalarInt(
-            "SELECT COUNT(*) FROM run_continuations WHERE run_id='product-restart-run'"
-        ) == 1 && database.scalarInt(
-            "SELECT COUNT(*) FROM legacy_run_continuation_imports " +
-                "WHERE run_id='product-restart-run'"
-        ) == 0, "legacy-only database fixture migrates into the canonical register")
-        let migratedDurableContinuation = database.query(
-            "SELECT payload FROM run_continuations WHERE run_id='product-restart-run'"
-        )[0].required(0)
-        database.execute(
-            "UPDATE run_continuations SET payload='corrupt' " +
-                "WHERE run_id='product-restart-run'"
-        )
-        expect(continuationRepository.continuation(runId).isError(),
-            "corrupt preferred vNext continuation fails recovery")
-        database.execute(
-            "UPDATE run_continuations SET payload=" + sqliteText(migratedDurableContinuation) +
+            "UPDATE run_continuation_facts SET payload=" + sqliteText(encodedContinuation) +
                 " WHERE run_id='product-restart-run'"
         )
+        expect(continuationRepository.continuation(runId).isOk(),
+            "restored canonical continuation fact loads cleanly")
         database.close()
         product.close().value().getOrThrow()
 
         let rebuilt = openProduct(config: config).value().getOrThrow()
         let continuation = rebuilt.pendingContinuation(sessionId)
             .value().getOrThrow().getOrThrow()
-        let restored = rebuilt.continuationRequest(continuation, None).value().getOrThrow()
+        let restored = rebuilt.continuationRequest(continuation, SessionId("product-restart-session"), None).value().getOrThrow()
         expect(
             restored.runId.value == runId.value &&
                 restored.sessionId.value == sessionId.value &&
@@ -221,33 +144,64 @@ main(): Int64 {
                 restored.toolContext.workspaceRoot == root + "/workspace",
             "product restart restores image, structured output, cache, parallel calls, and fresh ToolContext"
         )
-        let oldSchema = continuation.contextSnapshotPayload.field("schema").getOrThrow().text
-        continuation.contextSnapshotPayload.put("schema", textValue("axyndra.run-context/unsupported"))
-        let invalid = rebuilt.continuationRequest(continuation, None)
+        let originalReq = continuation.request.getOrThrow()
+        let oldSchema = originalReq.contextSnapshotPayload.field("schema").getOrThrow().text
+        let badContext = parseUnifiedJson(stringifyUnifiedJson(originalReq.contextSnapshotPayload))
+        badContext.put("schema", textValue("axyndra.run-context/unsupported"))
+        let badReq = RunRequestSnapshot(
+            originalReq.model, originalReq.prompt, system: originalReq.system, thinking: originalReq.thinking,
+            requestedPolicy: originalReq.requestedPolicy, modelCapabilitiesSnapshot: originalReq.modelCapabilitiesSnapshot,
+            resolverVersion: originalReq.resolverVersion, capabilities: originalReq.capabilities,
+            initialBudget: originalReq.initialBudget, approvalMode: originalReq.approvalMode,
+            autoRetry: originalReq.autoRetry, serviceTier: originalReq.serviceTier, pricing: originalReq.pricing,
+            imageInputs: originalReq.imageInputs, structuredOutput: originalReq.structuredOutput,
+            cachePolicy: originalReq.cachePolicy, cacheKey: originalReq.cacheKey,
+            parallelToolCalls: originalReq.parallelToolCalls, contextSnapshotPayload: badContext,
+            contextWindow: originalReq.contextWindow, providerSafetyMargin: originalReq.providerSafetyMargin,
+            toolContextPayload: originalReq.toolContextPayload, planContextFacts: originalReq.planContextFacts
+        )
+        let badContinuation = sealRunContinuation(RunContinuation(
+            continuation.runId, continuation.laneId, continuation.turnId, continuation.stepOrdinal,
+            continuation.phase, continuation.compositionSnapshotId, continuation.modelLaneSnapshotId,
+            request: Some(badReq), contextManifestId: continuation.contextManifestId,
+            toolBatch: continuation.toolBatch, toolLoopState: continuation.toolLoopState,
+            workDebt: continuation.workDebt, recoveryPolicyVersion: continuation.recoveryPolicyVersion
+        ))
+        let invalid = rebuilt.continuationRequest(badContinuation, SessionId("product-restart-session"), None)
         expect(invalid.isError() && invalid.error().getOrThrow().code == "context.snapshot_unsupported_or_invalid",
             "public Product continuation decoder returns a typed unsupported context error")
         let corrupted = SqliteDatabase(root + "/state/state.db")
         let stored = SqliteRunRepository(corrupted)
         let originalPending = corrupted.query(
-            "SELECT payload,digest FROM run_continuations WHERE run_id='product-restart-run'")[0]
-        match (stored.saveContinuation(continuation)) {
-            case Result.Err(error) => expect(error.kind == AgentErrorKind.Conflict && error.code == "persistence.conflict",
+            "SELECT f.payload,c.digest,c.revision,f.request_snapshot_digest FROM run_continuations c JOIN run_continuation_facts f " +
+                "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='product-restart-run'")[0]
+        match (stored.saveContinuation(badContinuation)) {
+            case Result.Err(error) => expect(error.kind == AgentErrorKind.Conflict,
                 "public continuation writer rejects trusted context drift with typed Conflict: " + error.describe())
             case Result.Ok(_) => throw IllegalStateException("public writer accepted changed pending context")
         }
-        expect(corrupted.query("SELECT payload FROM run_continuations WHERE run_id='product-restart-run'")[0].required(0) ==
+        expect(corrupted.query(
+            "SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+                "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='product-restart-run'")[0].required(0) ==
             originalPending.required(0), "rejected pending context mutation preserves exact canonical bytes")
-        // This existing recovery fixture deliberately corrupts the stored
-        // projection. It cannot use the public writer to bypass its immutable
-        // request binding. Keep the durable envelope checksums valid so the
-        // intended unsupported context decoder is the boundary under test.
-        let invalidDurable = decodeDurableRunContinuation(originalPending.required(0))
-        let invalidSnapshot = optionalRunRequestSnapshotFromDurableContinuation(invalidDurable).getOrThrow()
-        invalidSnapshot.field("skill_stack").getOrThrow().put("schema", textValue("axyndra.run-context/unsupported"))
-        let invalidProjection = withRunRequestSnapshotProjection(invalidDurable, invalidSnapshot)
-        corrupted.execute("UPDATE run_continuations SET payload=" + sqliteText(encodeDurableRunContinuation(invalidProjection)) +
-            ",digest=" + sqliteText(invalidProjection.digest) + " WHERE run_id='product-restart-run'")
-        let preserved = corrupted.query("SELECT payload FROM run_continuations WHERE run_id='product-restart-run'")[0].required(0)
+        // Deliberately inject the unsupported inner context schema into the persisted fact + snapshot rows.
+        let (invalidEncoded, badReqPayloadOpt, badReqDigestOpt) = encodeRunContinuationFact(badContinuation)
+        let badReqPayload = badReqPayloadOpt.getOrThrow()
+        let badReqDigest = badReqDigestOpt.getOrThrow()
+        let rev = originalPending.required(2)
+        corrupted.transaction<Unit> { tx =>
+            tx.execute(
+                "INSERT OR IGNORE INTO run_request_snapshots(run_id,snapshot_digest,payload,created_at_millis) VALUES ('product-restart-run',?,?,1)",
+                [SqlParameter.Text(badReqDigest), SqlParameter.Text(badReqPayload)]
+            )
+            tx.execute("UPDATE run_continuation_facts SET payload=?,digest=?,request_snapshot_digest=? WHERE run_id='product-restart-run' AND revision=" + rev,
+                [SqlParameter.Text(invalidEncoded), SqlParameter.Text(badContinuation.digest), SqlParameter.Text(badReqDigest)])
+            tx.execute("UPDATE run_continuations SET digest=? WHERE run_id='product-restart-run' AND revision=" + rev,
+                [SqlParameter.Text(badContinuation.digest)])
+        }
+        let preserved = corrupted.query(
+            "SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+                "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='product-restart-run'")[0].required(0)
         let approvalCount = corrupted.scalarInt("SELECT COUNT(*) FROM approvals")
         let application = rebuilt.applicationSession(sessionId: Some(sessionId))
         let refused = application.submit("must not replace unsupported continuation")
@@ -256,11 +210,17 @@ main(): Int64 {
             "Application construction survives invalid stored context and refuses startup without provider IO")
         expect(application.resumeStartup().isError() &&
             corrupted.scalarInt("SELECT COUNT(*) FROM approvals") == approvalCount &&
-            corrupted.query("SELECT payload FROM run_continuations WHERE run_id='product-restart-run'")[0].required(0) == preserved,
+            corrupted.query(
+                "SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+                    "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='product-restart-run'")[0].required(0) == preserved,
             "repeated startup preserves pending approval and exact historical bytes")
-        continuation.contextSnapshotPayload.put("schema", textValue(oldSchema))
-        corrupted.execute("UPDATE run_continuations SET payload=" + sqliteText(originalPending.required(0)) +
-            ",digest=" + sqliteText(originalPending.required(1)) + " WHERE run_id='product-restart-run'")
+        let _ = oldSchema
+        corrupted.transaction<Unit> { tx =>
+            tx.execute("UPDATE run_continuation_facts SET payload=?,digest=?,request_snapshot_digest=? WHERE run_id='product-restart-run' AND revision=" + rev,
+                [SqlParameter.Text(originalPending.required(0)), SqlParameter.Text(originalPending.required(1)), SqlParameter.Text(originalPending.required(3))])
+            tx.execute("UPDATE run_continuations SET digest=? WHERE run_id='product-restart-run' AND revision=" + rev,
+                [SqlParameter.Text(originalPending.required(1))])
+        }
         match (stored.saveContinuation(continuation)) {
             case Result.Err(error) => throw IllegalStateException("restored original pending request is not idempotent: " + error.describe())
             case Result.Ok(_) => ()
@@ -308,6 +268,14 @@ func startupRecoveryNeverFallsBackToStartContract(root: String): Unit {
             "'startup-recovery-run','startup-recovery-session','startup-recovery-turn',1,'running'," +
             "'{}','{}','{}','{}',0,NULL,NULL)"
     )
+    database.execute(
+        "INSERT INTO model_attempts(id,semantic_request_id,run_id,parent_attempt_id,attempt_no," +
+            "lifecycle,policy,policy_reason,started_at_millis,last_activity_at_millis,completed_at_millis," +
+            "provider_request_id,provider_response_id,failure_kind,semantic_request_digest,wire_policy_digest," +
+            "dispatch_state,replay_barrier) VALUES ('startup-recovery-attempt-1','startup-recovery-semantic'," +
+            "'startup-recovery-run',NULL,1,'created','{}','initial',0,0,NULL,'startup-recovery-request','',''," +
+            "'intentionally-tampered-semantic-digest','startup-recovery-wire-digest','prepared','no_barrier')"
+    )
     let repository = SqliteRunRepository(database)
     repository.save(RunSnapshot(
         runId, sessionId, RunState.Running, summary: "startup recovery"
@@ -324,29 +292,36 @@ func startupRecoveryNeverFallsBackToStartContract(root: String): Unit {
         ),
         200000
     )
-    let checkpoint = RunningModelCheckpoint(
+    let checkpoint = ModelCheckpoint(
         semanticId,
         objectValue([ValueField("model", textValue("fixture"))]),
         "intentionally-tampered-semantic-digest",
         "startup-recovery-wire-digest",
         attemptId,
         attemptId,
+        ModelDecisionId("decision-" + attemptId.value),
+        UsageRecordId("usage-" + attemptId.value),
         "startup-recovery-turn",
         "startup-recovery-request",
         0
     )
     repository.saveContinuation(RunContinuation(
-        RunContinuationKind.RunningModel,
         runId,
-        sessionId,
-        "fixture",
-        "resume instead of starting a replacement run",
-        checkpoint,
-        requested,
-        capabilities,
-        thinking: ThinkingLevel.Medium,
-        budget: ResourceBudget(maxOutputTokens: 16384),
-        contextWindow: 1000000
+        LaneId("main"),
+        SemanticTurnId("startup-recovery-turn"),
+        0,
+        RunExecutionPhase.ModelEffectPending(checkpoint),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture",
+            "resume instead of starting a replacement run",
+            thinking: ThinkingLevel.Medium,
+            initialBudget: ResourceBudget(maxOutputTokens: Some(16384)),
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities),
+            contextWindow: 1000000
+        ))
     )).value().getOrThrow()
     database.close()
 

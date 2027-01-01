@@ -13,7 +13,7 @@ import subprocess
 import sys
 import termios
 import time
-from frontend_real_io95 import canonical, error_oracle
+from frontend_real_io95 import canonical, error_oracle, resolve_agent_app_unittest_binary
 
 MAX_BYTES=1048576
 CASE_SECONDS=60
@@ -36,14 +36,15 @@ def main():
     require(not (root/'physical-pipe-proof113.json').exists(),'fresh independent pipe evidence')
     env=os.environ.copy()
     env['AXYNDRA_ACP_PHYSICAL_CHILD113']=str(root)
+    unit_bin=resolve_agent_app_unittest_binary(repo,env)
     # Existing Main95 redirect uses these real inherited descriptors; the
     # old six-case fixture itself and all its oracles remain byte-for-byte.
     data_read,data_write=os.pipe()
     capacity=fcntl.fcntl(data_write,fcntl.F_SETPIPE_SZ,4096)
     require(capacity==fcntl.fcntl(data_write,fcntl.F_GETPIPE_SZ)==4096,'actual measured kernel pipe capacity')
     env['AXYNDRA_FRONTEND_DATA_FD95']=str(data_write)
-    command=[str(repo/'scripts/pinned_cangjie'),'cjpm','test','-m','agent_app','--skip-build',
-        '--filter',args.case,'--parallel','1','--timeout-each=60s','--no-color','--no-progress']
+    command=[str(repo/'scripts/pinned_cangjie'),str(unit_bin),
+        '--filter='+args.case,'--no-color','--no-progress']
     started=time.monotonic()
     proc=subprocess.Popen(command,cwd=repo,env=env,stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,stderr=subprocess.PIPE,pass_fds=(data_write,),start_new_session=True)

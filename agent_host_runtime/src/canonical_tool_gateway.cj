@@ -6,8 +6,8 @@ import agent_ports.*
 import agent_store.*
 import agent_extension_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 import std.sync.*
@@ -46,7 +46,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
     public func executeOwnedCheckpointFailure113(sessionId: SessionId, capabilities: CapabilitySet,
         call: ToolCall, contextSnapshot: InvocationContextProjection, runId: ?RunId,
         approvalDecision: ?ApprovalDecision, executionRoot!: String = "", trustedControl!: Bool = false,
-        budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+        budget!: ResourceLedger = hostLedger(maxConcurrentTools: 1),
         hostServiceOrigin!: ?HostServiceOrigin = None, hostCallerCancellation!: ?CancellationToken = None,
         externalConnection!: ?ExternalIngressConnection = None, externalRequest!: ?ExternalRequestId = None,
         externalFrame!: ?ExternalReceivedFrame = None, directPreparationOwner!: ?HostDirectPreparationOwner = None,
@@ -69,7 +69,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
 
     public func executeCanonicalHostServiceTool(sessionId: SessionId, origin: HostServiceOrigin,
         capabilities: CapabilitySet, call: ToolCall, approvalDecision: ?ApprovalDecision,
-        budget: ExecutionBudget, callerCancellation: ?CancellationToken): Result<ToolInvocationResult> {
+        budget: ResourceLedger, callerCancellation: ?CancellationToken): Result<ToolInvocationResult> {
         executeHostServiceTool(sessionId, origin, capabilities, call, approvalDecision: approvalDecision,
             budget: budget, callerCancellation: callerCancellation)
     }
@@ -80,7 +80,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
         capabilities: CapabilitySet,
         call: ToolCall,
         approvalDecision!: ?ApprovalDecision = None,
-        budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+        budget!: ResourceLedger = hostLedger(maxConcurrentTools: 1),
         callerCancellation!: ?CancellationToken = None
     ): Result<ToolInvocationResult> {
         execute(sessionId, capabilities, call, InvocationContextProjection(), None<RunId>, approvalDecision,
@@ -92,7 +92,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
     // The received frame and connection retain their original sealed authority.
     public func executeExternalTool(connection: ExternalIngressConnection, request: ExternalRequestId,
         call: ToolCall, approvalDecision!: ?ApprovalDecision = None,
-        budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+        budget!: ResourceLedger = hostLedger(maxConcurrentTools: 1),
         receivedFrame!: ?ExternalReceivedFrame = None, dataReturn180!: ?HostCanonicalInputReturn180 = None<HostCanonicalInputReturn180>): Result<ToolInvocationResult> {
         match (connection.validateCurrent()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         let binding = connection.binding
@@ -120,7 +120,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
         approvalDecision: ?ApprovalDecision,
         executionRoot!: String = "",
         trustedControl!: Bool = false,
-        budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+        budget!: ResourceLedger = hostLedger(maxConcurrentTools: 1),
         hostServiceOrigin!: ?HostServiceOrigin = None,
         hostCallerCancellation!: ?CancellationToken = None,
         externalConnection!: ?ExternalIngressConnection = None,
@@ -204,9 +204,9 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
         let runBudget = objectValue([
             ValueField("run_kind", textValue(if (externalConnection.isSome()) { "external" } else if (hostServiceOrigin.isSome()) { "host_service" } else { "direct_tool" })),
             ValueField("read_only", boolValue(false)),
-            ValueField("max_tool_calls", integerValue(budget.maxToolCalls)),
-            ValueField("max_concurrent_tools", integerValue(budget.maxConcurrentTools)),
-            ValueField("deadline_millis", integerValue(budget.deadlineMillis))
+            ValueField("max_tool_calls", match (budget.budget().maxToolCalls) { case Some(v) => integerValue(v); case None => nullValue() }),
+            ValueField("max_concurrent_tools", integerValue(budget.budget().maxConcurrentTools)),
+            ValueField("deadline_millis", integerValue(ledgerDeadlineMillis(budget)))
         ])
         let frame159e = hostCreateDirectGatewayFrame159e(lane159e)
         match (dataReturn180) { case Some(receiver) => receiver.bindGatewayFrame180(frame159e); case None => () }
@@ -225,7 +225,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
     private func executeGatewayConsumerFrame159e(runtime: AgentThreadRuntime, lane159e: ModelLane,
         frame159e: ?HostDirectGatewayFrame159e, ordinary159e: Bool,
         sessionId: SessionId, capabilities: CapabilitySet, call: ToolCall, approvalDecision: ?ApprovalDecision,
-        executionRoot: String, trustedControl: Bool, budget: ExecutionBudget,
+        executionRoot: String, trustedControl: Bool, budget: ResourceLedger,
         hostCallerCancellation: ?CancellationToken, directPreparationOwner: ?HostDirectPreparationOwner,
         commandParticipant: ?PluginDocumentCommitParticipant, commandAdmission: ?(ActiveRunSnapshot) -> Result<Unit>,
         commandControlAdmission159e: ?(RunId, Int64) -> Result<Unit>, contextProjection: InvocationContextProjection,
@@ -247,7 +247,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
     }
     private func startGatewayRunFrame159e(runtime: AgentThreadRuntime, lane159e: ModelLane,
         effectiveRunId: RunId, sessionId: SessionId, call: ToolCall,
-        contextProjection: InvocationContextProjection, runBudget: AgentValue, budget: ExecutionBudget,
+        contextProjection: InvocationContextProjection, runBudget: AgentValue, budget: ResourceLedger,
         externalConnection: ?ExternalIngressConnection, externalRequest: ?ExternalRequestId,
         externalFrame: ?ExternalReceivedFrame, hostServiceOrigin: ?HostServiceOrigin
     ): Result<(ActiveRunSnapshot, ?HostServiceRunAdmission, ?ExternalCallAdmission)> {
@@ -257,7 +257,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
                 SemanticTurnId("external-turn-" + effectiveRunId.value), effectiveRunId,
                 ItemId("external-input-" + effectiveRunId.value),
                 lane159e, contextProjection,
-                createdAtMillis: agentUtcMillis(), deadlineMillis: budget.deadlineMillis, runBudgetSnapshot: runBudget, receivedFrame: externalFrame)) {
+                createdAtMillis: agentUtcMillis(), deadlineMillis: ledgerDeadlineMillis(budget), runBudgetSnapshot: runBudget, receivedFrame: externalFrame)) {
                 case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error)
             }
             externalAdmission = Some(admitted)
@@ -268,7 +268,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
                     SemanticTurnId("direct-tool-turn-" + effectiveRunId.value), effectiveRunId,
                     ItemId("host-service-input-" + effectiveRunId.value), origin,
                     lane159e, contextProjection,
-                    createdAtMillis: agentUtcMillis(), deadlineMillis: budget.deadlineMillis,
+                    createdAtMillis: agentUtcMillis(), deadlineMillis: ledgerDeadlineMillis(budget),
                     runBudgetSnapshot: runBudget
                 )) {
                     case Result.Ok(value) => value
@@ -281,7 +281,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
                     ItemId("direct-tool-input-" + effectiveRunId.value),
                     ThreadItemContent.UserMessage([ThreadMessagePart.Text("direct tool: " + call.name)]),
                     lane159e, contextProjection,
-                    createdAtMillis: agentUtcMillis(), deadlineMillis: budget.deadlineMillis,
+                    createdAtMillis: agentUtcMillis(), deadlineMillis: ledgerDeadlineMillis(budget),
                     runBudgetSnapshot: runBudget
                 )) {
                     case Result.Ok(value) => value
@@ -294,7 +294,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
     private func executeAdmittedGatewayFrame159e(runtime: AgentThreadRuntime, started: ActiveRunSnapshot,
         serviceAdmission: ?HostServiceRunAdmission, externalAdmission: ?ExternalCallAdmission,
         frame159e: ?HostDirectGatewayFrame159e, ordinary159e: Bool, sessionId: SessionId, capabilities: CapabilitySet, call: ToolCall,
-        approvalDecision: ?ApprovalDecision, executionRoot: String, trustedControl: Bool, budget: ExecutionBudget,
+        approvalDecision: ?ApprovalDecision, executionRoot: String, trustedControl: Bool, budget: ResourceLedger,
         hostCallerCancellation: ?CancellationToken, directPreparationOwner: ?HostDirectPreparationOwner,
         commandParticipant: ?PluginDocumentCommitParticipant,
         commandAdmission: ?(ActiveRunSnapshot) -> Result<Unit>, commandControlAdmission159e: ?(RunId, Int64) -> Result<Unit>,
@@ -385,7 +385,7 @@ public class HostCanonicalToolGateway <: HostServiceToolControl {
     // No permission, new Source, execution, recovery write or Port callback is
     // obtained from these facts. Unknown obligations preserve the saved error.
     private func acknowledgeDirectCleanup(runtime: AgentThreadRuntime, started: ActiveRunSnapshot,
-        originalCallId: String, originalToolName: String, budget: ExecutionBudget): Result<Unit> {
+        originalCallId: String, originalToolName: String, budget: ResourceLedger): Result<Unit> {
         if (runtime.threadSnapshot().thread.id.value != started.threadId.value ||
             budget.snapshot().activeTools != 0) { return hostDirectCleanupError() }
         match (runtime.activeRunControl159()) {

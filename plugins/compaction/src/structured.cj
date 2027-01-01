@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure summary policy copied from the previous product implementation. The
 // projection is data, never a Model call, Run, permission or checkpoint.

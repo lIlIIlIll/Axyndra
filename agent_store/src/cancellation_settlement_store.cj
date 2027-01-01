@@ -111,7 +111,7 @@ func requireExecutableOperation(transaction: SqliteTransaction, operationId: Ope
 }
 
 func requireCancellationSettlementOutcome(transaction: SqliteTransaction, transition: ThreadTransition,
-    item: ThreadItem, receipt: VNextOperationReceipt): Unit {
+    item: ThreadItem, receipt: OperationReceipt): Unit {
     let run = item.provenance.runId.getOrThrow()
     let rows = transaction.query("SELECT o.normalized_plan,o.tool_call_item_id,r.epoch,r.state,call.payload " +
         "FROM operations o JOIN runs r ON r.id=o.run_id JOIN items call ON call.id=o.tool_call_item_id " +
@@ -134,7 +134,6 @@ func requireCancellationSettlementOutcome(transaction: SqliteTransaction, transi
         "JOIN canonical_decision_items c ON c.decision_id=d.id AND c.decision_block_id=b.id AND c.item_id=call.id " +
         "JOIN operation_effect_records effect ON effect.operation_id=o.id AND effect.run_id=o.run_id " +
         "AND effect.tool_call_item_id=o.tool_call_item_id AND effect.normalized_plan=o.normalized_plan " +
-        "JOIN operation_state_registers register ON register.operation_id=o.id AND register.state='prepared' " +
         "WHERE o.id=? AND r.id=? AND r.thread_id=? AND r.turn_id=? AND r.epoch=? " +
         "AND r.state='cancelling' AND r.finished_at_millis IS NULL AND o.state='prepared' AND call.kind='tool_call' " +
         "AND d.validation_status='validated' AND d.canonical_committed_at_millis IS NOT NULL",
@@ -154,7 +153,7 @@ func requireCancellationSettlementOutcome(transaction: SqliteTransaction, transi
         transition.before.activeEpoch, sources[0].required(0), sources[0].required(1), call.callId))
     if (evidence.size != 1 || evidence[0].required(0) != item.threadId.value || evidence[0].required(1) != run.value ||
         evidence[0].required(2) != expected || rows[0].required(2) != transition.before.activeEpoch.toString() ||
-        rows[0].required(3) != "cancelling" || transition.nextRunState != "cancelling" || receipt.outcome != OperationOutcome.Rejected ||
+        rows[0].required(3) != "cancelling" || transition.runTransition.isSome() || receipt.outcome != OperationOutcome.Rejected ||
         canonicalAgentValue(receipt.detail) != canonicalAgentValue(cancelledUnpreparedToolOutput()) ||
         canonicalAgentValue(receipt.verification) != canonicalAgentValue(objectValue([
             ValueField("known_completion", boolValue(true)), ValueField("stage", textValue("prepared"))])) ||

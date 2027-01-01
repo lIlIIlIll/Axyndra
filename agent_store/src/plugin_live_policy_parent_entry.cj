@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only this new family's paid input proof replaces the old aggregate read
 // consumption validator. Original ordinary/frozen-document paths are intact.
@@ -19,7 +19,6 @@ func insertLivePolicyImmutableEffect(tx:SqliteTransaction,operation:OperationId,
          SqlParameter.Text(plan.implementation.effectiveArgumentsDigest),SqlParameter.Int64Value(Int64(plan.implementation.replayContractVersion)),
          SqlParameter.Text(encodeStoredValue(replayDispositionValue(plan.replayDisposition))),
          SqlParameter.Text("receipt-"+operation.value),SqlParameter.Text("result-"+operation.value)])
-    tx.execute("INSERT INTO operation_state_registers(operation_id,state,revision) VALUES (?,'prepared',1)",[SqlParameter.Text(operation.value)])
 }
 func withLivePolicyPreparedParentMarker(parent:OperationId,root:OperationRootSource,run:RunId,thread:ThreadId,
     epoch:Int64,plan:NormalizedOperationPlan,allocate:(Int64)->LogicalJsonOwnerReservation,
@@ -68,11 +67,10 @@ func preparePluginLivePolicyParentInTransaction(tx:SqliteTransaction,root:Operat
     requirePluginLivePolicyCanonicalSource(tx,root,parent,run,thread,epoch,plan,allocate,guard,false)
     livePolicyRequireOne(tx,"SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM operations WHERE tool_call_item_id=?) "+
         "AND NOT EXISTS(SELECT 1 FROM operation_effect_records WHERE operation_id=?) "+
-        "AND NOT EXISTS(SELECT 1 FROM operation_state_registers WHERE operation_id=?) "+
         "AND NOT EXISTS(SELECT 1 FROM approvals WHERE operation_id=?) "+
         "AND NOT EXISTS(SELECT 1 FROM audit_events WHERE operation_id=? AND kind<>?) "+
         "AND NOT EXISTS(SELECT 1 FROM operation_receipts WHERE operation_id=?)",
-        [SqlParameter.Text(root.itemId().value),SqlParameter.Text(parent.value),SqlParameter.Text(parent.value),
+        [SqlParameter.Text(root.itemId().value),SqlParameter.Text(parent.value),
          SqlParameter.Text(parent.value),SqlParameter.Text(parent.value),SqlParameter.Text(LIVE_POLICY_INPUT_PIN_KIND),SqlParameter.Text(parent.value)],
         "live first parent preparation cannot adopt another existing identity or effect evidence")
     if(!tx.query("SELECT 1 FROM audit_events WHERE operation_id=? AND kind=? LIMIT 1",
@@ -105,8 +103,7 @@ func preparePluginLivePolicyParentInTransaction(tx:SqliteTransaction,root:Operat
                 "VALUES (?,?,?,'plugin_live_parent_approval_expected_v1',?,?)",
                 [SqlParameter.Text(thread.value),SqlParameter.Text(run.value),SqlParameter.Text(parent.value),SqlParameter.Text(payload),
                  SqlParameter.Int64Value(agentUtcMillis())])})
-        tx.execute("UPDATE operations SET state='waiting_approval',revision=revision+1 WHERE id=? AND state='prepared'",[SqlParameter.Text(parent.value)])
-        requireStoreChanged(tx,"live initial parent approval lost its owner");mirrorOperationState(tx,parent,"waiting_approval")}
+        let _ = updateOperationState(tx, parent, OperationState.Prepared, OperationState.WaitingApproval)}
     let phase=match(approval){case None=>LivePolicyParentPhase.Prepared;case Some(_)=>LivePolicyParentPhase.WaitingApproval}
     requirePluginLivePolicyParentSource(tx,root,parent,run,thread,epoch,plan,allocate,guard,phase:phase)
     requireLivePolicyPreparedParentMarker(tx,parent,root,run,thread,epoch,plan,allocate,guard)
@@ -128,7 +125,7 @@ func markPluginLivePolicyParentExecutingInTransaction(tx:SqliteTransaction,root:
     }
     tx.execute("UPDATE operations SET state='executing',revision=revision+1 WHERE id=? AND run_id=? AND state='prepared'",
         [SqlParameter.Text(parent.value),SqlParameter.Text(run.value)])
-    requireStoreChanged(tx,"live parent execution lost its original owner");mirrorOperationState(tx,parent,"executing")
+    requireStoreChanged(tx,"live parent execution lost its original owner")
     requirePluginLivePolicyParentSource(tx,root,parent,run,thread,epoch,plan,allocate,guard,phase:LivePolicyParentPhase.ExecutingWithoutHandoff)
     journalStreamCheck(guard)
 }

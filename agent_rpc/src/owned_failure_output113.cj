@@ -5,8 +5,8 @@ import agent_core.*
 import agent_runtime.*
 import agent_product.productBase64Bytes
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The fixed sentinel carries no dynamic error, input or owner reference.
 // It bridges the existing Unit loan solely for a refused prepayment. A

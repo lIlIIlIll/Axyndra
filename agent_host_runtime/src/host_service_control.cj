@@ -4,6 +4,24 @@ import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
 
+func hostLedger(
+    maxToolCalls!: ?Int64 = None,
+    maxConcurrentTools!: Int64 = 1,
+    deadlineMillis!: ?Int64 = None,
+    processLimits!: ExecutionResourceLimits = ExecutionResourceLimits()
+): ResourceLedger {
+    ResourceLedger(budget: ResourceBudget(
+        maxToolCalls: maxToolCalls,
+        maxConcurrentTools: maxConcurrentTools,
+        deadlineMillis: deadlineMillis,
+        processLimits: processLimits
+    ))
+}
+
+func ledgerDeadlineMillis(ledger: ResourceLedger): Int64 {
+    ledger.budget().deadlineMillis.getOrDefault({ => 0 })
+}
+
 // Trusted host composition supplies this port. A decoded service origin is
 // descriptive data; execution still enters the existing canonical gateway and
 // its actual maintenance Run, source, approval, handoff and Receipt checks.
@@ -15,7 +33,7 @@ public interface HostServiceToolControl {
         capabilities: CapabilitySet,
         call: ToolCall,
         approvalDecision: ?ApprovalDecision,
-        budget: ExecutionBudget,
+        budget: ResourceLedger,
         callerCancellation: ?CancellationToken
     ): Result<ToolInvocationResult>
 }
@@ -24,7 +42,7 @@ public interface HostServiceToolControl {
 public func invokeHostServiceTool(control: HostServiceToolControl,
     sessionId: SessionId, origin: HostServiceOrigin, capabilities: CapabilitySet, call: ToolCall,
     approvalDecision!: ?ApprovalDecision = None,
-    budget!: ExecutionBudget = ExecutionBudget(maxConcurrentTools: 1),
+    budget!: ResourceLedger = hostLedger(maxConcurrentTools: 1),
     callerCancellation!: ?CancellationToken = None): Result<ToolInvocationResult> {
     control.executeCanonicalHostServiceTool(sessionId, origin, capabilities, call,
         approvalDecision, budget, callerCancellation)

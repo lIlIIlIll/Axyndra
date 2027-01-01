@@ -1,8 +1,8 @@
 package tool_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func eventOptionalTurnIdValue204(value: ?TurnId): AgentValue {
     match (value) {

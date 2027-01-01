@@ -5,8 +5,8 @@ import agent_runtime.*
 import std.collection.*
 import std.convert.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is a transaction-local read of the existing Operation graph, never an
 // authority registry or a durable object that can be replayed as a live seal.
@@ -64,7 +64,6 @@ func loadReadonlyDerivedNode(transaction: SqliteTransaction, operation: Operatio
         "JOIN items item ON item.id=o.tool_call_item_id AND item.thread_id=r.thread_id AND item.turn_id=r.turn_id " +
         "JOIN operation_effect_records effect ON effect.operation_id=o.id AND effect.run_id=r.id " +
         "AND effect.tool_call_item_id=item.id AND effect.normalized_plan=o.normalized_plan " +
-        "JOIN operation_state_registers register ON register.operation_id=o.id AND register.state=o.state " +
         "LEFT JOIN derived_operation_admissions a ON a.operation_id=o.id " +
         "WHERE o.id=? AND r.id=? AND item.kind='tool_call' AND r.finished_at_millis IS NULL " +
         "AND r.state IN (" + (if (allowCancelling) { "'running','cancelling'" } else { "'running'" }) + ")",

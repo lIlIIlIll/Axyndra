@@ -4,8 +4,8 @@ import agent_core.*
 import agent_domain.*
 import agent_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class CheckpointReferenceState113 {
     var value: AgentValue

@@ -7,8 +7,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func primitiveMapValue111(catalog:String,list:String,receive:String):AgentValue {
     objectValue([ValueField("catalog",textValue(catalog)),ValueField("services",objectValue([

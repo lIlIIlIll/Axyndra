@@ -2,8 +2,8 @@ package workflow_plugin
 
 import agent_domain.*
 import pure_provider_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func workflowModeSystem(mode: String, planTool: String): String {
         if (mode == "plan") {

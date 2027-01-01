@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.convert.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Called only inside the existing Thread transition transaction. All witnesses
 // are reread here; the caller's in-memory safe-cut assertion is insufficient.
@@ -44,13 +44,9 @@ func commitModelLaneSafeCut(transaction: SqliteTransaction, transition: ThreadTr
                 actual.origin.projectionDigest != contextReadProjectionDigest(change.previousContext().getOrThrow()) ||
                 canonicalAgentValue(actual.link().toValue()) != canonicalAgentValue(link.toValue())) {
                 throw IllegalStateException("context update cannot borrow another Run, parent or projection's read fact") }
-            // The historical fact loader intentionally supports inspection;
-            // new consumption additionally requires its current Run enclosure.
             requireContextReadOriginBinding(transaction, link.operationId, run, link.sourceItemId, false)
         }
     }
-    // The operation table independently fences the cut even when a malformed
-    // or stale continuation omitted its operation debt.
     if (!transaction.query("SELECT o.id FROM operations o LEFT JOIN operation_receipts receipt " +
         "ON receipt.operation_id=o.id WHERE o.run_id=? AND (o.state!='committed' OR receipt.id IS NULL)",
         [SqlParameter.Text(run.value)]).isEmpty()) {
@@ -64,8 +60,6 @@ func commitModelLaneSafeCut(transaction: SqliteTransaction, transition: ThreadTr
             [SqlParameter.Text(run.value)]).isEmpty()) {
         throw IllegalStateException("model lane safe cut cannot replace a pending model request or Decision")
     }
-    // SQL payloads use the canonical store codec; do not infer call identities
-    // from user JSON fields or merely count ToolCall and ToolResult rows.
     let pending = HashSet<String>()
     for (row in transaction.query("SELECT payload FROM items WHERE thread_id=? AND turn_id=? " +
         "AND kind IN ('tool_call','tool_result') ORDER BY ordinal",
@@ -79,17 +73,23 @@ func commitModelLaneSafeCut(transaction: SqliteTransaction, transition: ThreadTr
         }
     }
     if (!pending.isEmpty()) { throw IllegalStateException("model lane safe cut requires terminal canonical ToolResults") }
-    let rows = transaction.query("SELECT revision,payload,digest FROM run_continuations WHERE run_id=?",
-        [SqlParameter.Text(run.value)])
-    if (rows.size != 1) { throw IllegalStateException("safe cut requires one canonical continuation") }
-    let current = decodeDurableRunContinuation(rows[0].required(1))
-    if (current.digest != rows[0].required(2) || current.runId.value != run.value ||
+    let liveRow = match (loadCurrentContinuationRow(transaction, run)) {
+        case None => throw IllegalStateException("safe cut requires one canonical continuation")
+        case Some(value) => value
+    }
+    let (currentRevision, currentPayload, currentDigest, _, _, currentReqDigest, currentReqPayload) = liveRow
+    let current = decodeRunContinuationFact(
+        currentPayload,
+        requestPayload: currentReqPayload,
+        expectedRequestDigest: currentReqDigest
+    )
+    if (current.digest != currentDigest || current.runId.value != run.value ||
         current.turnId.value != turn.value) { throw IllegalStateException("safe cut continuation is inconsistent") }
     let debt = current.workDebt
     if (!debt.activeAttempts.isEmpty() || !debt.uncommittedDecisions.isEmpty() ||
         !debt.unsettledOperations.isEmpty() || !debt.pendingApprovals.isEmpty() ||
-        !debt.waitingExternal.isEmpty() || current.pendingOperationId.isSome() ||
-        current.pendingApprovalId.isSome() || current.waitingExternal.isSome()) {
+        !debt.waitingExternal.isEmpty() || current.pendingOperationId().isSome() ||
+        current.pendingApprovalId().isSome() || current.externalWait().isSome()) {
         throw IllegalStateException("model lane safe cut cannot discard active execution debt")
     }
     match (current.toolBatch) {
@@ -106,7 +106,7 @@ func commitModelLaneSafeCut(transaction: SqliteTransaction, transition: ThreadTr
         }
         case None => ()
     }
-    match (current.attemptId) {
+    match (current.activeAttemptId()) {
         case Some(attempt) => if (transaction.query("SELECT a.id FROM model_attempts a JOIN model_decisions d ON d.attempt_id=a.id " +
             "WHERE a.id=? AND a.run_id=? AND a.lifecycle='completed' AND d.canonical_committed_at_millis IS NOT NULL",
             [SqlParameter.Text(attempt.value), SqlParameter.Text(run.value)]).size != 1) {
@@ -149,68 +149,92 @@ func commitModelLaneSafeCut(transaction: SqliteTransaction, transition: ThreadTr
                 SqlParameter.Int64Value(before.activeEpoch)])
         requireStoreChanged(transaction, "context snapshot CAS failed")
     }
-    var continuation = sealDurableRunContinuation(DurableRunContinuationV1(
-        current.runId, current.laneId, current.turnId, current.stepOrdinal,
-        RunExecutionPhase.ContextCompiling(DurablePhaseState(objectValue([
-            ValueField("reason", textValue(if (contextChange) { "context_snapshot_changed" } else { "tool_catalog_changed" })),
-            ValueField("previous_tool_set_id", textValue(previousLane.toolSet.id)),
-            ValueField("tool_set_id", textValue(nextLane.toolSet.id))]))),
-        composition.id, ModelLaneSnapshotId("model-lane-" + run.value + "-" + suffix),
-        // Child Runs, owned tasks, deferred contexts and unclaimed inputs are
-        // still obligations of this same Run, never erased by a directory cut.
-        workDebt: current.workDebt,
-        recoveryPolicyVersion: current.recoveryPolicyVersion))
-    if (contextChange) {
-        // Preserve the committed data in diagnostic/history projections. A
-        // settled phase does not authorize replay of its old model Attempt.
-        let request = optionalRunRequestSnapshotFromDurableContinuation(current).getOrThrow()
-        let fields = ArrayList<ValueField>()
-        var found = false
-        for (field in request.fields) {
-            if (field.name == "skill_stack") {
-                found = true
-                if (canonicalAgentValue(field.value) != canonicalAgentValue(contextSnapshotValue(change.previousContext().getOrThrow()))) {
-                    throw IllegalStateException("context cut cannot rewrite a divergent historical request projection") }
-                fields.add(ValueField(field.name, contextSnapshotValue(change.nextContext().getOrThrow())))
-            } else { fields.add(field) }
+    let updatedRequest: ?RunRequestSnapshot = if (contextChange) {
+        let req = match (current.request) {
+            case Some(r) => r
+            case None => throw IllegalStateException("context cut requires an existing frozen RunRequestSnapshot")
         }
-        if (!found) { throw IllegalStateException("context cut requires an existing canonical Run request projection") }
-        continuation = withRunRequestSnapshotProjection(continuation, objectValue(fields.toArray()))
+        if (canonicalAgentValue(req.contextSnapshotPayload) !=
+            canonicalAgentValue(contextSnapshotValue(change.previousContext().getOrThrow()))) {
+            throw IllegalStateException("context cut cannot rewrite a divergent historical request projection")
+        }
+        Some(RunRequestSnapshot(
+            req.model, req.prompt, system: req.system, thinking: req.thinking,
+            requestedPolicy: req.requestedPolicy,
+            modelCapabilitiesSnapshot: req.modelCapabilitiesSnapshot,
+            resolverVersion: req.resolverVersion,
+            capabilities: req.capabilities,
+            initialBudget: req.initialBudget,
+            approvalMode: req.approvalMode,
+            autoRetry: req.autoRetry,
+            serviceTier: req.serviceTier,
+            pricing: req.pricing,
+            imageInputs: req.imageInputs,
+            structuredOutput: req.structuredOutput,
+            cachePolicy: req.cachePolicy,
+            cacheKey: req.cacheKey,
+            parallelToolCalls: req.parallelToolCalls,
+            contextSnapshotPayload: contextSnapshotValue(change.nextContext().getOrThrow()),
+            contextWindow: req.contextWindow,
+            providerSafetyMargin: req.providerSafetyMargin,
+            toolContextPayload: req.toolContextPayload,
+            planContextFacts: req.planContextFacts
+        ))
+    } else {
+        current.request
     }
-    match (change.coreBoundary()) { case Some(data) =>
-        continuation = bindCoreContextBoundaryAtCut(transaction, continuation, data, before.thread.id,
-            before.activeEpoch, if (contextChange) { change.nextContext().getOrThrow() } else {
-                contextSnapshotFromValue(decodeStoredValue(ownership[0].required(1))) }, nextLane)
-        case None => () }
-    // Check the complete new durable value before publication; transaction
-    // rollback preserves the old version if the existing codec rejects it.
-    if (contextChange) { let _ = decodeDurableRunContinuation(encodeDurableRunContinuation(continuation)) }
+    var continuation = sealRunContinuation(RunContinuation(
+        current.runId, current.laneId, current.turnId, current.stepOrdinal,
+        RunExecutionPhase.ContextCompiling(ContextCompilingPhaseData(
+            reason: if (contextChange) { "context_snapshot_changed" } else { "tool_catalog_changed" },
+            previousToolSetId: Some(previousLane.toolSet.id),
+            toolSetId: Some(nextLane.toolSet.id)
+        )),
+        composition.id, ModelLaneSnapshotId("model-lane-" + run.value + "-" + suffix),
+        request: updatedRequest,
+        toolLoopState: current.toolLoopState,
+        workDebt: current.workDebt,
+        recoveryPolicyVersion: current.recoveryPolicyVersion
+    ))
+    match (change.coreBoundary()) {
+        case Some(data) =>
+            let state = decodeContextBoundaryState(data)
+            continuation = bindCoreContextBoundaryAtCut(
+                transaction, continuation, state, before.thread.id, before.activeEpoch,
+                if (contextChange) { change.nextContext().getOrThrow() } else {
+                    contextSnapshotFromValue(decodeStoredValue(ownership[0].required(1)))
+                },
+                nextLane
+            )
+        case None => ()
+    }
     if (contextChange) {
         match (validateContextSnapshotUse(change.nextContext().getOrThrow())) {
             case Result.Err(error) => throw IllegalStateException(error.code); case Result.Ok(_) => () }
     }
-    putClaimContinuation(transaction, before.thread.id, continuation,
-        Int64.parse(rows[0].required(0)), change.observedAtMillis)
-    // Both complete immutable lane versions remain explainable after restart.
-    let sequence = Int64.parse(transaction.query("SELECT last_sequence FROM thread_commit_heads WHERE thread_id=?",
-        [SqlParameter.Text(before.thread.id.value)])[0].required(0))
-    transaction.execute("INSERT INTO audit_events(thread_id,run_id,operation_id,kind,payload,created_at_millis,commit_sequence) " +
-        "VALUES (?,?,NULL,?,?,?,?)",
-        [SqlParameter.Text(before.thread.id.value), SqlParameter.Text(run.value),
-            SqlParameter.Text(if (contextChange) { "context_snapshot_safe_cut" } else { "model_lane_safe_cut" }),
-            SqlParameter.Text(encodeStoredValue(objectValue([
-                ValueField("context_read_facts", contextReadFactLinksValue(change.contextFacts())),
-                ValueField("previous_context_digest", if (contextChange) { textValue(contextReadProjectionDigest(change.previousContext().getOrThrow())) } else { nullValue() }),
-                ValueField("next_context_digest", if (contextChange) { textValue(contextReadProjectionDigest(change.nextContext().getOrThrow())) } else { nullValue() }),
-                ValueField("previous_continuation_revision", textValue(rows[0].required(0))),
-                ValueField("previous_continuation_digest", textValue(current.digest)),
-                ValueField("previous", if (contextChange) { nullValue() } else { modelLaneSnapshotValue(previousLane) }),
-                ValueField("next", if (contextChange) { nullValue() } else { modelLaneSnapshotValue(nextLane) }),
-                ValueField("previous_composition", textValue(current.compositionSnapshotId.value)),
-                ValueField("composition", textValue(composition.id.value)),
-                ValueField("epoch", integerValue(before.activeEpoch)),
-                ValueField("thread_revision", integerValue(transition.after.thread.revision))]))),
-            SqlParameter.Int64Value(change.observedAtMillis), SqlParameter.Int64Value(sequence)])
+    let pos = persistContinuation(
+        transaction, before.thread.id, Some(currentRevision), continuation, change.observedAtMillis,
+        allowRequestSnapshotUpdate: contextChange
+    )
+    insertAuditEvent(
+        transaction, Some(before.thread.id), Some(run), None,
+        if (contextChange) { "context_snapshot_safe_cut" } else { "model_lane_safe_cut" },
+        encodeStoredValue(objectValue([
+            ValueField("context_read_facts", contextReadFactLinksValue(change.contextFacts())),
+            ValueField("previous_context_digest", if (contextChange) { textValue(contextReadProjectionDigest(change.previousContext().getOrThrow())) } else { nullValue() }),
+            ValueField("next_context_digest", if (contextChange) { textValue(contextReadProjectionDigest(change.nextContext().getOrThrow())) } else { nullValue() }),
+            ValueField("previous_continuation_revision", textValue(currentRevision.toString())),
+            ValueField("previous_continuation_digest", textValue(current.digest)),
+            ValueField("previous", if (contextChange) { nullValue() } else { modelLaneSnapshotValue(previousLane) }),
+            ValueField("next", if (contextChange) { nullValue() } else { modelLaneSnapshotValue(nextLane) }),
+            ValueField("previous_composition", textValue(current.compositionSnapshotId.value)),
+            ValueField("composition", textValue(composition.id.value)),
+            ValueField("epoch", integerValue(before.activeEpoch)),
+            ValueField("thread_revision", integerValue(transition.after.thread.revision))
+        ])),
+        change.observedAtMillis,
+        pos.commitSequence
+    )
 }
 
 func compositionForToolSetCut(previous: ResolvedAgentCompositionSnapshot,
@@ -224,15 +248,11 @@ func compositionForToolSetCut(previous: ResolvedAgentCompositionSnapshot,
         digest: compositionDigest(value))
 }
 
-func currentModelLaneContinuation(transaction: SqliteTransaction, run: RunId): DurableRunContinuationV1 {
-    let rows = transaction.query("SELECT payload,digest FROM run_continuations WHERE run_id=?",
-        [SqlParameter.Text(run.value)])
-    if (rows.size != 1) { throw IllegalStateException("Context Manifest requires its current Run continuation") }
-    let value = decodeDurableRunContinuation(rows[0].required(0))
-    if (value.runId.value != run.value || value.digest != rows[0].required(1)) {
-        throw IllegalStateException("Context Manifest Run continuation changed")
+func currentModelLaneContinuation(transaction: SqliteTransaction, run: RunId): RunContinuation {
+    match (loadRunContinuation(transaction, run)) {
+        case Some(value) => value
+        case None => throw IllegalStateException("Context Manifest requires its current Run continuation")
     }
-    value
 }
 
 func compositionForContextCut(previous: ResolvedAgentCompositionSnapshot,

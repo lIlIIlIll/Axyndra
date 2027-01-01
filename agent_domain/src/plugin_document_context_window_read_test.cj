@@ -3,8 +3,8 @@ package agent_domain
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func contextWindowTestReplace(value:AgentValue,key:String,next:AgentValue):AgentValue{
     let fields=ArrayList<ValueField>()

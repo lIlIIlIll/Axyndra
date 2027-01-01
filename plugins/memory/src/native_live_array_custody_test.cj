@@ -6,8 +6,8 @@ import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Independent holder fields, never captured mutable local counters. The
 // fixture owns just one original record/body and bounded transport scratch.

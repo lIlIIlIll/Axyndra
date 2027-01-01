@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_extension_runtime.*
 import agent_sdk.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Kernel-side DATA adapter installed by the actual Product composition. IPC
 // cannot implement this interface or create its original prepared invocation.
@@ -179,7 +179,7 @@ func hostInvokeCanonicalDataRecipeFrame193(host: HostJavaScriptPluginHost,
         host.invoke(selected.namespace, selected.localTool, encoded,
             identity: JavaScriptHostInvocationIdentity(threadId: context.sessionId.value, runId: context.runId.value,
                 epoch: context.epoch, operationId: prepared.operationId.value, callId: prepared.call.callId),
-            cancellation: context.cancellation, cwd: context.cwd, processLimits: context.budget.processLimits,
+            cancellation: context.cancellation, cwd: context.cwd, processLimits: context.budget.budget().processLimits,
             expectedInstanceGeneration: selected.generation,
             authorityScope: "data-only:" + selected.namespace + ":" + prepared.operationPlan.implementation.toolVersion + ":" +
                 prepared.operationPlan.implementation.implementationFingerprint, observer: Some(observer))

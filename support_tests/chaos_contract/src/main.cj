@@ -1,8 +1,8 @@
 package chaos_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_runtime.*
 import agent_domain.*
@@ -212,12 +212,12 @@ func sdk(
 
 func runtimeBudget(maxModelRequests!: Int64 = 4): ResourceBudget {
     ResourceBudget(
-        maxInputTokens: 2048,
-        maxOutputTokens: 256,
-        maxModelRequests: maxModelRequests,
-        maxTurns: 4,
-        maxToolCalls: 4,
-        maxWallMillis: 10000,
+        maxRequestInputTokens: 2048,
+        maxRequestOutputTokens: 256,
+        maxModelRequests: Some(maxModelRequests),
+        maxWorkTurns: Some(4),
+        maxToolCalls: Some(4),
+        maxWallMillis: Some(10000),
         maxIdleMillis: 2000,
         maxConcurrentTools: 2
     )

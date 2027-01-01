@@ -7,8 +7,8 @@ import agent_product.*
 import agent_sdk.isPluginViewPlainText
 import std.collection.*
 import std.env.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func printPluginHelp(io!: CliIo180 = consoleCliIo180): Unit {
     io.println("axyndra plugin list [--json]\n" +

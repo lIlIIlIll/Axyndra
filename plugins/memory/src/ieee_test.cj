@@ -5,8 +5,8 @@ import std.collection.*
 import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func memoryIeeeRecord(index: Int64, now: Int64): AgentValue {
     objectValue([ValueField("id", textValue("record-雪-" + index.toString())), ValueField("revision", integerValue(1)),

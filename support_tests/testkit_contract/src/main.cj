@@ -5,8 +5,8 @@ import agent_ports.*
 import agent_runtime.*
 import agent_testkit.*
 import tool_runtime.*
-import yjson.JsonNode
-import yjson_support.*
+import oros.json.JsonNode
+import json_support.*
 
 main(): Int64 {
     scriptedModelContract()
@@ -213,17 +213,23 @@ func memoryPortsContract(): Unit {
         "the same approval decision can be replayed atomically")
     expect(runs.saveContinuation(RunContinuation(
         approvalRun,
-        session,
-        "drifted-model",
-        "fixture prompt",
-        ApprovalRequest(
-            OperationId("next-approval-operation"),
-            "next-approval-call",
-            "fixture-tool",
-            Capability(CapabilityKind.WorkspaceRead),
-            sessionId: session.value,
-            argumentHash: "next-approval-hash"
-        )
+        LaneId("main"),
+        SemanticTurnId("turn-" + approvalRun.value),
+        0,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+            ApprovalId("approval-next-approval-operation"),
+            ApprovalRequest(
+                OperationId("next-approval-operation"),
+                "next-approval-call",
+                "fixture-tool",
+                Capability(CapabilityKind.WorkspaceRead),
+                sessionId: session.value,
+                argumentHash: "next-approval-hash"
+            )
+        )),
+        CompositionSnapshotId("comp-" + approvalRun.value),
+        ModelLaneSnapshotId("lane-" + approvalRun.value),
+        request: Some(RunRequestSnapshot("drifted-model", "fixture prompt"))
     )).isError(), "an approval receipt cannot authorize request drift")
     expect(runs.recordDecision(ApprovalDecisionReceipt(
         approvalOperation,
@@ -317,17 +323,18 @@ func memoryOutputLimitRecoveryCase(mutation: String, shouldAccept: Bool): Unit {
         streamIdleMillis: 30000,
         resolvedPolicy: Some(parentResolved)
     )
-    let parentCheckpoint = RunningModelCheckpoint(
+    let parentCheckpoint = ModelCheckpoint(
         semanticId,
         parentCanonical,
         parentDigest,
         parentWireDigest,
         parentId,
         parentId,
+        ModelDecisionId("decision-" + parentId.value),
+        UsageRecordId("usage-" + parentId.value),
         "memory-recovery-turn",
         stableRequestId,
-        100,
-        modelRequests: 1
+        100
     )
     let parentContinuation = memoryRecoveryContinuation(
         runId, sessionId, model, parentCheckpoint, requested, capabilities
@@ -424,18 +431,18 @@ func memoryOutputLimitRecoveryCase(mutation: String, shouldAccept: Bool): Unit {
         )
     }
     let childPolicyReason = if (wireOnly) { "retry" } else { "output_limit_recovery" }
-    let childCheckpoint = RunningModelCheckpoint(
+    let childCheckpoint = ModelCheckpoint(
         semanticId,
         childCanonical,
         childDigest,
         childWireDigest,
         parentId,
         childId,
+        ModelDecisionId("decision-" + childId.value),
+        UsageRecordId("usage-" + childId.value),
         "memory-recovery-turn",
         stableRequestId + "-retry-1",
-        100,
-        modelRequests: 2,
-        inputTokens: 100
+        100
     )
     let nextCapabilities = if (mutation == "capabilities") {
         memoryRecoveryCapabilities(16384)
@@ -512,8 +519,8 @@ func memoryOutputLimitRecoveryCase(mutation: String, shouldAccept: Bool): Unit {
             case Result.Err(_) => throw IllegalStateException("rejected child lost its parent Attempt")
         }
         expect(result.isError() &&
-            afterContinuation.model == beforeContinuation.model &&
-            afterContinuation.prompt == beforeContinuation.prompt &&
+            afterContinuation.request.getOrThrow().model == beforeContinuation.request.getOrThrow().model &&
+            afterContinuation.request.getOrThrow().prompt == beforeContinuation.request.getOrThrow().prompt &&
             memoryRecoveryCapabilitiesMatch(afterContinuation, beforeContinuation) &&
             memoryRecoveryCheckpointMatches(beforeCheckpoint, afterCheckpoint) &&
             afterEventCount == beforeEventCount &&
@@ -605,24 +612,29 @@ func memoryRecoveryContinuation(
     runId: RunId,
     sessionId: SessionId,
     model: String,
-    checkpoint: RunningModelCheckpoint,
+    checkpoint: ModelCheckpoint,
     requested: RequestedModelPolicy,
     capabilities: ModelExecutionCapabilitiesSnapshot,
     imageInputs!: Array<ModelImage> = [],
     executionLaneId!: LaneId = LaneId("main")
 ): RunContinuation {
+    let _ = sessionId
     RunContinuation(
-        RunContinuationKind.RunningModel,
         runId,
-        sessionId,
-        model,
-        "frozen prompt",
-        checkpoint,
-        requested,
-        capabilities,
-        thinking: ThinkingLevel.Medium,
-        imageInputs: imageInputs,
-        executionLaneId: executionLaneId
+        executionLaneId,
+        SemanticTurnId("turn-" + runId.value),
+        0,
+        RunExecutionPhase.ModelEffectPending(checkpoint),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            model,
+            "frozen prompt",
+            thinking: ThinkingLevel.Medium,
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities),
+            imageInputs: imageInputs
+        ))
     )
 }
 
@@ -643,8 +655,8 @@ func memoryRecoveryReadContinuation(
     }
 }
 
-func memoryRecoveryReadCheckpoint(value: RunContinuation): RunningModelCheckpoint {
-    match (value.runningModel) {
+func memoryRecoveryReadCheckpoint(value: RunContinuation): ModelCheckpoint {
+    match (value.modelCheckpoint()) {
         case Some(checkpoint) => checkpoint
         case None => throw IllegalStateException("memory recovery continuation has no checkpoint")
     }
@@ -654,7 +666,7 @@ func memoryRecoveryCapabilitiesMatch(
     left: RunContinuation,
     right: RunContinuation
 ): Bool {
-    match ((left.modelCapabilitiesSnapshot, right.modelCapabilitiesSnapshot)) {
+    match ((left.request.getOrThrow().modelCapabilitiesSnapshot, right.request.getOrThrow().modelCapabilitiesSnapshot)) {
         case (Some(a), Some(b)) =>
             a.snapshotSchemaVersion == b.snapshotSchemaVersion &&
                 a.modelId == b.modelId &&
@@ -671,14 +683,9 @@ func memoryRecoveryEventCount(runs: MemoryRunRepository, runId: RunId): Int64 {
 }
 
 func memoryRecoveryCheckpointMatches(
-    left: RunningModelCheckpoint,
-    right: RunningModelCheckpoint
+    left: ModelCheckpoint,
+    right: ModelCheckpoint
 ): Bool {
-    let costsMatch = match ((left.costMicros, right.costMicros)) {
-        case (None, None) => true
-        case (Some(a), Some(b)) => a == b
-        case _ => false
-    }
     left.semanticRequestId.value == right.semanticRequestId.value &&
         canonicalAgentValue(left.canonicalRequest) == canonicalAgentValue(right.canonicalRequest) &&
         left.semanticRequestDigest == right.semanticRequestDigest &&
@@ -687,24 +694,7 @@ func memoryRecoveryCheckpointMatches(
         left.activeAttemptId.value == right.activeAttemptId.value &&
         left.stableTurnId == right.stableTurnId &&
         left.stableRequestId == right.stableRequestId &&
-        left.requestStartedAtMillis == right.requestStartedAtMillis &&
-        left.modelRequests == right.modelRequests &&
-        left.workModelRequests == right.workModelRequests &&
-        left.drainModelRequests == right.drainModelRequests &&
-        left.requestBudgetClass == right.requestBudgetClass &&
-        left.inputTokens == right.inputTokens &&
-        left.outputTokens == right.outputTokens &&
-        left.reasoningTokens == right.reasoningTokens &&
-        left.cacheReadTokens == right.cacheReadTokens &&
-        left.cacheWriteTokens == right.cacheWriteTokens &&
-        costsMatch &&
-        left.lastInputTokens == right.lastInputTokens &&
-        left.lastOutputTokens == right.lastOutputTokens &&
-        left.lastRequestDurationMillis == right.lastRequestDurationMillis &&
-        left.toolCalls == right.toolCalls &&
-        left.turns == right.turns &&
-        left.consecutiveCapabilityDenials == right.consecutiveCapabilityDenials &&
-        left.lastCapabilityDeniedTool == right.lastCapabilityDeniedTool
+        left.requestStartedAtMillis == right.requestStartedAtMillis
 }
 
 func continuation(
@@ -716,17 +706,23 @@ func continuation(
 ): RunContinuation {
     RunContinuation(
         runId,
-        sessionId,
-        "fixture-model",
-        "fixture prompt",
-        ApprovalRequest(
-            operationId,
-            callId,
-            "fixture-tool",
-            Capability(CapabilityKind.WorkspaceRead),
-            sessionId: sessionId.value,
-            argumentHash: argumentHash
-        )
+        LaneId("main"),
+        SemanticTurnId("turn-" + runId.value),
+        0,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+            ApprovalId("approval-" + operationId.value),
+            ApprovalRequest(
+                operationId,
+                callId,
+                "fixture-tool",
+                Capability(CapabilityKind.WorkspaceRead),
+                sessionId: sessionId.value,
+                argumentHash: argumentHash
+            )
+        )),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot("fixture-model", "fixture prompt"))
     )
 }
 

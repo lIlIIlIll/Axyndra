@@ -3,8 +3,8 @@ package agent_runtime
 import agent_domain.*
 import std.collection.*
 import std.overflow.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // DATA only: exactly the original contextSourceDigest framing. This writer
 // retains only scalar counters; each complete Item remains in its real loan.

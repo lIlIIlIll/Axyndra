@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func downloadSlot287(slot:String,offset:Int64):AgentValue{
     objectValue([ValueField("slot",textValue(slot)),ValueField("offset",integerValue(offset)),

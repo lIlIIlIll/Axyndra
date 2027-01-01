@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The logical result limit remains semantic. Only an actual ModelAttempt
 // owner may select this small, fixed allowance for provider SSE envelopes.

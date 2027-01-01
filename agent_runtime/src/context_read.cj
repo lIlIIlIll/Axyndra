@@ -1,8 +1,8 @@
 package agent_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Read preparation retains only immutable Run identity and prompt projection.
 // It never carries a ModelLane/catalog graph or a model-view ownership share.

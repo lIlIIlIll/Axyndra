@@ -33,7 +33,7 @@ EXTENSION_FORBIDDEN = SDK_FORBIDDEN | {
     "agent_domain", "agent_extensions", "agent_extension_runtime",
 }
 REQUIRED = {
-    "yjson_support", "jsonrpc4cj", "process4cj", "mcp4cj", "sandbox4cj",
+    "json_support", "jsonrpc4cj", "process4cj", "mcp4cj", "sandbox4cj",
     "lsp4cj", "dap4cj", "skill_runtime",
 }
 IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
@@ -97,7 +97,7 @@ if not PUBLIC_TESTKIT.is_dir():
 else:
     testkit_manifest = tomllib.loads((PUBLIC_TESTKIT / "cjpm.toml").read_text(encoding="utf-8"))
     testkit_dependencies = set(testkit_manifest.get("dependencies", {}))
-    if testkit_dependencies != {"agent_sdk", "yjson", "yjson_support"}:
+    if testkit_dependencies != {"agent_sdk", "oros", "json_support"}:
         errors.append(
             "axyndra_agent_testkit dependency surface drifted; got "
             + ", ".join(sorted(testkit_dependencies))
@@ -138,7 +138,7 @@ else:
     consumer_manifest = tomllib.loads((consumer_root / "cjpm.toml").read_text(encoding="utf-8"))
     consumer_dependencies = set(consumer_manifest.get("dependencies", {}))
     expected_consumer_dependencies = {
-        "agent_sdk", "yjson", "yjson_support", "axyndra_agent_testkit"
+        "agent_sdk", "oros", "json_support", "axyndra_agent_testkit"
     }
     if consumer_dependencies != expected_consumer_dependencies:
         errors.append(
@@ -178,7 +178,7 @@ if not runtime_root.is_dir():
 else:
     runtime_manifest = tomllib.loads((runtime_root / "cjpm.toml").read_text(encoding="utf-8"))
     runtime_dependencies = set(runtime_manifest.get("dependencies", {}))
-    if runtime_dependencies != {"agent_domain", "agent_sdk", "process4cj", "yjson", "yjson_support"}:
+    if runtime_dependencies != {"agent_domain", "agent_sdk", "process4cj", "oros", "json_support"}:
         errors.append(
             "agent_extension_runtime dependency surface drifted; got "
             + ", ".join(sorted(runtime_dependencies))
@@ -235,6 +235,8 @@ for source in sorted(ROOT.glob("**/*.cj")):
     for match in DECLARATION.finditer(source.read_text(encoding="utf-8")):
         name = match.group(1) or match.group(2)
         if name in {"JsonValue", "JsonParser", "JsonEncoder", "parseJson", "encodeJson"}:
+            if relative.parts[:6] == ("vendor", "oros", "src", "core", "src", "json"):
+                continue
             errors.append(f"legacy in-tree JSON declaration {name}: {relative}")
         elif not canonical_process:
             errors.append(f"duplicate canonical process/framing declaration {name}: {relative}")

@@ -1,7 +1,11 @@
 # Native plugin compatibility
 
-The supported author-source packages `agent_sdk` and `axyndra_agent_testkit`
-are version **3.0.0**. This is an explicit breaking migration from the cooperative
+The supported author-source packages `agent_sdk` (**5.0.0**) and
+`axyndra_agent_testkit` (**4.0.0**) use the **native-authoring-v4** contract
+backed by Oros JSON (`oros.json.*` and `json_support.*`). This is an explicit
+breaking migration from `yjson`: same-name `JsonNode` types from `yjson` and
+`oros.json` are incompatible, with no compatibility layer. The earlier v3
+contract was an explicit breaking migration from the cooperative
 business SDK: Extension/ExtensionTool, workspace-search/write intent dispatch,
 HostOperationIntent, compiled providers and the Installer/runtime adapter are
 not production author APIs. Full historical v2 oracles remain test-only in
@@ -30,12 +34,12 @@ Run persistence or trusted execution. Approval of one frozen effect cannot
 authorize another. Signatures and isolated-package validation remain on their
 original Native paths, with no new executor authority in the public SDK.
 
-The current source baselines are `compat/agent-sdk-native-v3.api.json` and
-`compat/axyndra-agent-testkit-native-v3.api.json`. Original v2 baselines remain
-unchanged historical evidence. The offline checker verifies the actual v3
-package version and native-authoring-v3 contract, rejects stable removal,
-signature change, enum-case changes or demotion without an explicit major
-release, and keeps all existing negative diff-policy self-tests.
+The current source baselines are `compat/agent-sdk-native-v4.api.json` and
+`compat/axyndra-agent-testkit-native-v4.api.json`. Original v2 and v3 baselines
+remain unchanged historical evidence. The offline checker verifies the
+`native-authoring-v4` contract and the package that provides `JsonNode` in
+public signatures. Changing that type, removing stable symbols, changing
+signatures or exhaustive enum cases, or demoting stable APIs requires a major release.
 
 ```text
 python3 scripts/check_sdk_compatibility.py
@@ -269,12 +273,19 @@ acknowledge its result. Roll back a custom scheduler and Host library together.
 
 ## Persisted state and inspection
 
-The current SQLite format is **schema v29**. It is independent of the Native
-wire SDK version and author-source package versions above. Migration v28 moves
-nonempty legacy Todo/Goal bytes into namespaced `plugin_documents` in the same
-transaction as the schema version change; unsupported historical payloads
-remain data, not executable plugin configuration or authorization. The old
-metadata columns are a read-only archive, not a second write owner.
+The current SQLite format is **schema v31**. It is independent of the Native
+wire SDK version and author-source package versions above. Schema v31 is a clean
+development-stage baseline with no automatic in-place migration from pre-v31
+databases (`PRAGMA user_version` must be `0` for a fresh database or `31`;
+opening any older or newer schema version in writable mode fails closed without
+mutating user data). Schema v31 removes `operation_state_registers`,
+`legacy_run_continuation_imports`, `app_event_outbox`, and `runs.continuation`,
+normalizes Operation state to `operations.state`/`operations.revision`,
+normalizes immutable `RunRequestSnapshot` payloads into `run_request_snapshots`
+(`S + R × P` storage), enforces composite cross-Run ownership foreign keys, and
+stores the active continuation as a foreign-key pointer register in
+`run_continuations` referencing immutable facts in `run_continuation_facts`
+using the unified `RunContinuation` (`schema_version = 3`) codec.
 
 Plugin lock rows use schema v1; known unversioned rows remain readable without
 rewriting them merely for inspection. Public enable/disable, update, rollback
@@ -285,11 +296,11 @@ lock bytes; they are not reported as an unimported plugin or silently normalized
 The existing writer fence still reloads and checks current state before every
 publication. This preflight is metadata validation, not a grant or execution pin.
 
-Schema migrations are forward-only. Stop other writers and back up the database
-and every referenced artifact blob before upgrading. Rolling back an executable
-or a plugin does not downgrade the database; restore the matching complete
-pre-upgrade database-and-blob backup for an older executable. The incremental
-migration and recovery boundaries are documented in [architecture](architecture.md).
+Schema baselines are forward-only. Stop other writers and back up the database
+and every referenced artifact blob before replacing a state root. Rolling back
+an executable or a plugin does not downgrade the database; restore the matching
+complete database-and-blob backup for an older executable. The schema v31
+baseline and recovery boundaries are documented in [architecture](architecture.md).
 These format rules do not establish completion of the current migration's
 runtime acceptance; see [the draft status](issue-45-draft-status.md).
 

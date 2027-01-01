@@ -2,8 +2,8 @@ package program_plugin
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The host offer is only transport capability. The actual profile comes from
 // this invocation; no plugin frame can raise it. All messages use the shared

@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_embed.*
 import process4cj.{writeFdUtf8Checked182, writeFdUtf8LineChecked122}
 import std.env.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is the concrete synchronous stdout consumer used by --output json.
 // It holds the complete original event only inside its paid borrow; the fixed

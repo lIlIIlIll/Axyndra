@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Independent live-family validation. None of these checks enters the old
 // frozen-document ParentIntent, derived admission or retry branches.
@@ -271,7 +271,6 @@ func requireLivePolicyImmutableEffect(tx:SqliteTransaction,operation:OperationId
     // All parameters are derived from the actual retained normalized plan.
     // Its caller owns the complete encoder/capability/resource/replay payment.
     livePolicyRequireOne(tx,"SELECT 1 FROM operations o JOIN operation_effect_records e ON e.operation_id=o.id "+
-        "JOIN operation_state_registers s ON s.operation_id=o.id AND s.state=o.state "+
         "WHERE o.id=? AND o.run_id=? AND o.tool_call_item_id=? AND e.run_id=o.run_id AND e.tool_call_item_id=o.tool_call_item_id "+
         "AND CAST(o.normalized_plan AS BLOB)=CAST(? AS BLOB) AND CAST(e.normalized_plan AS BLOB)=CAST(o.normalized_plan AS BLOB) "+
         "AND e.tool_id=? AND e.tool_version=? AND e.implementation_fingerprint=? AND e.schema_digest=? "+
@@ -477,10 +476,9 @@ func preparePluginLivePolicyInvocationInTransaction(tx:SqliteTransaction,root:Op
                         SqlParameter.Text(payload),SqlParameter.Int64Value(agentUtcMillis())])
             }finally{auditOwner.close()}
             match(approval){case Some(_)=>
-                tx.execute("UPDATE operations SET state='waiting_approval',revision=revision+1 WHERE id=? AND state='prepared'",
-                    [SqlParameter.Text(child.value)])
+                tx.execute("UPDATE operations SET state='waiting_approval',revision=revision+1 WHERE id=? AND run_id=? AND state='prepared'",
+                    [SqlParameter.Text(child.value),SqlParameter.Text(run.value)])
                 requireStoreChanged(tx,"live waiting preparation lost its operation owner")
-                mirrorOperationState(tx,child,"waiting_approval")
                 case None=>()}
         })
         // Any guard/Source/config/input-fence failure rolls back ALL of the
@@ -511,7 +509,6 @@ func requirePluginLivePolicyPendingInTransaction(tx:SqliteTransaction,root:Opera
         livePolicyRequireOne(tx,"SELECT 1 FROM derived_operation_admissions a JOIN operations o ON o.id=a.operation_id "+
             "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.tool_call_item_id=o.tool_call_item_id "+
             "AND CAST(e.normalized_plan AS BLOB)=CAST(o.normalized_plan AS BLOB) "+
-            "JOIN operation_state_registers s ON s.operation_id=o.id AND s.state=o.state "+
             "WHERE o.id=? AND o.run_id=? AND o.tool_call_item_id=? AND o.state='waiting_approval' "+
             "AND a.parent_operation_id=? AND a.root_operation_id=? AND a.depth=1 AND a.call_sequence=? "+
             "AND a.request_key=? AND a.request_digest=? AND a.child_call_id=? AND CAST(o.normalized_plan AS BLOB)=CAST(? AS BLOB) "+

@@ -6,8 +6,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Mounted only for an explicit current per-contribution primitive selection.
 // This resolver uses the ordinary canonical ContextRead and actual same-Run

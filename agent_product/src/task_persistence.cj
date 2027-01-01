@@ -1,8 +1,8 @@
 package agent_product
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_store.*
@@ -75,10 +75,10 @@ class ProductTaskPersistence {
         try {
             let valid=database.transaction{tx:SqliteTransaction=>
                 let rows=tx.query("SELECT r.id FROM operation_receipts r JOIN operations o ON o.id=r.operation_id " +
-                    "JOIN operation_effect_records e ON e.operation_id=o.id JOIN operation_state_registers s ON s.operation_id=o.id " +
+                    "JOIN operation_effect_records e ON e.operation_id=o.id " +
                     "JOIN runs n ON n.id=o.run_id JOIN items i ON i.id=e.reserved_result_item_id " +
                     "WHERE o.id=? AND o.run_id=? AND e.run_id=o.run_id AND n.thread_id=? AND n.epoch=? " +
-                    "AND r.id=? AND r.id=e.reserved_receipt_id AND r.outcome='completed' AND o.state='committed' AND s.state=o.state " +
+                    "AND r.id=? AND r.id=e.reserved_receipt_id AND r.outcome='completed' AND o.state='committed' " +
                     "AND o.normalized_plan=e.normalized_plan AND i.kind='tool_result' AND i.thread_id=n.thread_id AND i.turn_id=n.turn_id LIMIT 2",
                     [SqlParameter.Text(parent.value),SqlParameter.Text(run.value),SqlParameter.Text(thread.value),
                         SqlParameter.Int64Value(epoch),SqlParameter.Text(receipt)])

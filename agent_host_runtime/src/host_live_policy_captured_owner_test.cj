@@ -6,8 +6,8 @@ import agent_store.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func metadata274Require<T>(result:Result<T>):T{
     match(result){case Result.Ok(value)=>value;case Result.Err(error)=>throw IllegalStateException(error.code)}

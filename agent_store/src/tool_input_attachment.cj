@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The existing exact readonly-root proof is reused without an admission,
 // budget charge, child Operation, parent grant or new Source constructor.

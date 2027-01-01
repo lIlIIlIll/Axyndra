@@ -2,8 +2,8 @@ package mcp_client_plugin
 
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 foreign func axyndra_layer_running_image(path: CString): Int32
 

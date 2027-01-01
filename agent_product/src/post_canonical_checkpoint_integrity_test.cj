@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_store.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Every control enters the actual installed Native executor. The mutation is
 // AFTER the disposable checkpoint INSERT in its actual SQL transaction. No

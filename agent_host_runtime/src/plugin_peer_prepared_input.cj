@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import agent_store.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Private data custody, not a Source. Its immutable original input and all
 // escaping descriptor/continuation copies stay on the mounted configuration's

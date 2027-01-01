@@ -6,8 +6,8 @@ import agent_extension_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func liveInputRequire<T>(value:Result<T>):T{
     match(value){case Result.Ok(actual)=>actual;case Result.Err(error)=>throw IllegalStateException(error.code)}
@@ -367,7 +367,6 @@ class PluginLivePolicyFirstParentPinIntegrityTests117 {
                             f.active.epoch,plan,Option<ApprovalRequest>.None,{=>f.current()}).isError(),true)
                         @Expect(f.database.query("SELECT 1 FROM operations WHERE id=?",original).size,0)
                         @Expect(f.database.query("SELECT 1 FROM operation_effect_records WHERE operation_id=?",original).size,0)
-                        @Expect(f.database.query("SELECT 1 FROM operation_state_registers WHERE operation_id=?",original).size,0)
                         @Expect(f.database.query("SELECT 1 FROM approvals WHERE operation_id=?",original).size,0)
                         @Expect(f.database.query("SELECT 1 FROM operation_receipts WHERE operation_id=?",original).size,0)
                         @Expect(f.database.query("SELECT 1 FROM audit_events WHERE operation_id=? AND kind='plugin_live_parent_prepared_v1'",original).size,0)

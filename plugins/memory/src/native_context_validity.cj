@@ -3,8 +3,8 @@ package memory_plugin
 import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This ceiling can only invalidate content sooner. It grants no read,
 // scope, owner, clock, Root, or current-generation authority to the worker.

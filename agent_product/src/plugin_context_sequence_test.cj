@@ -9,8 +9,8 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func sequenceHeaderResource(source: String, path: String): AgentValue {
     objectValue([ValueField("source", textValue(source)), ValueField("path", textValue(path)),

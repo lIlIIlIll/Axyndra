@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure payment/projection of the existing Store encoding, not a Source or
 // permission. The caller pays raw SQL text before constructing this meter.

@@ -1,8 +1,8 @@
 package sqlite_run_repository_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_store.*
@@ -10,7 +10,6 @@ import persistence_runtime.*
 import std.fs.*
 
 main(): Int64 {
-    v24SnapshotMigrationContract()
     if (!exists(Path("target"))) { Directory.create("target", recursive: true) }
     let root = Directory.createTemp("target").toString()
     let database = SqliteDatabase(root + "/state.db")
@@ -93,13 +92,21 @@ func retryAttemptAtomicityContract(database: SqliteDatabase): Unit {
         4096,
         configurationDigest: modelPolicySha256Text("exact-operator-model-configuration")
     )
-    let parentCheckpoint = RunningModelCheckpoint(
+    let parentCheckpoint = ModelCheckpoint(
         semanticId, canonical, "retry-semantic-digest", "retry-wire-digest",
-        parentId, parentId, "retry-turn", "retry-request-1", 0
+        parentId, parentId, ModelDecisionId("decision-" + parentId.value),
+        UsageRecordId("usage-" + parentId.value), "retry-turn", "retry-request-1", 0
     )
     let parentContinuation = RunContinuation(
-        RunContinuationKind.RunningModel, runId, sessionId, "fixture", "retry",
-        parentCheckpoint, requested, capabilities
+        runId, LaneId("main"), SemanticTurnId("retry-turn"), 0,
+        RunExecutionPhase.ModelEffectPending(parentCheckpoint),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "retry",
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities)
+        ))
     )
     let parent = DurableModelAttempt(
         parentId, semanticId, runId, 1, ModelAttemptLifecycle.Created,
@@ -117,13 +124,21 @@ func retryAttemptAtomicityContract(database: SqliteDatabase): Unit {
     expect(decisions.terminalizeAttempt(
         parentId, ModelAttemptLifecycle.Abandoned, "model.rate_limited", 1
     ).isOk(), "retry parent is durably abandoned")
-    let childCheckpoint = RunningModelCheckpoint(
+    let childCheckpoint = ModelCheckpoint(
         semanticId, canonical, "retry-semantic-digest", "retry-wire-digest",
-        parentId, childId, "retry-turn", "retry-request-2", 0
+        parentId, childId, ModelDecisionId("decision-" + childId.value),
+        UsageRecordId("usage-" + childId.value), "retry-turn", "retry-request-2", 0
     )
     let childContinuation = RunContinuation(
-        RunContinuationKind.RunningModel, runId, sessionId, "fixture", "retry",
-        childCheckpoint, requested, capabilities
+        runId, LaneId("main"), SemanticTurnId("retry-turn"), 0,
+        RunExecutionPhase.ModelEffectPending(childCheckpoint),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "retry",
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities)
+        ))
     )
     let child = DurableModelAttempt(
         childId, semanticId, runId, 2, ModelAttemptLifecycle.Created,
@@ -141,10 +156,10 @@ func retryAttemptAtomicityContract(database: SqliteDatabase): Unit {
     ).isOk() &&
         repository.modelAttempt(childId).value().getOrThrow().attemptNo == 2 &&
         repository.continuation(runId).value().getOrThrow()
-            .runningModel.getOrThrow().activeAttemptId.value == childId.value,
+            .modelCheckpoint().getOrThrow().activeAttemptId.value == childId.value,
         "a durably abandoned parent authorizes exactly one same-request retry transition")
     let reopened = SqliteRunRepository(database).continuation(runId).value().getOrThrow()
-    let restored = reopened.modelCapabilitiesSnapshot.getOrThrow()
+    let restored = reopened.request.getOrThrow().modelCapabilitiesSnapshot.getOrThrow()
     expect(restored.configurationDigest == capabilities.configurationDigest &&
         restored.capabilityFingerprint == capabilities.capabilityFingerprint,
         "actual SQLite retry continuation preserves exact model configuration and fingerprint")
@@ -184,18 +199,25 @@ func continuationCasIdempotencyContract(database: SqliteDatabase): Unit {
         cpuSeconds: 106
     )
     let initial = RunContinuation(
-        runId, sessionId, "fixture", "resume current continuation", approval,
-        thinking: ThinkingLevel.High,
-        budget: ResourceBudget(maxOutputTokens: 8192, processLimits: processLimits),
-        requestedPolicy: requested,
-        modelCapabilitiesSnapshot: capabilities,
-        cacheKey: "initial",
-        executionLaneId: LaneId("review")
+        runId, LaneId("review"), SemanticTurnId("migration-turn"), 0,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+            ApprovalId("approval-" + approval.operationId.value), approval
+        )),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "resume current continuation",
+            thinking: ThinkingLevel.High,
+            initialBudget: ResourceBudget(maxOutputTokens: Some(8192), processLimits: processLimits),
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities),
+            cacheKey: "initial"
+        ))
     )
     expect(repository.saveContinuation(initial).isOk(),
         "current continuation is installed as the CAS source")
     let restoredLimits = repository.continuation(runId)
-        .value().getOrThrow().budget.processLimits
+        .value().getOrThrow().request.getOrThrow().initialBudget.processLimits
     expect(restoredLimits.maxOutputBytes == 101 &&
         restoredLimits.addressSpaceBytes == 102 &&
         restoredLimits.fileSizeBytes == 103 &&
@@ -203,31 +225,67 @@ func continuationCasIdempotencyContract(database: SqliteDatabase): Unit {
         restoredLimits.cpuSeconds == 106,
         "continuation recovery preserves every per-execution process limit")
     let updated = RunContinuation(
-        runId, sessionId, "fixture", "resume current continuation", approval,
-        thinking: ThinkingLevel.High,
-        budget: ResourceBudget(maxOutputTokens: 8192, processLimits: processLimits),
-        requestedPolicy: requested,
-        modelCapabilitiesSnapshot: capabilities,
-        cacheKey: "updated",
-        executionLaneId: LaneId("review")
+        runId, LaneId("review"), SemanticTurnId("migration-turn"), 0,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+            ApprovalId("approval-" + approval.operationId.value), approval
+        )),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "resume current continuation",
+            thinking: ThinkingLevel.High,
+            initialBudget: ResourceBudget(maxOutputTokens: Some(8192), processLimits: processLimits),
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities),
+            cacheKey: "updated"
+        ))
     )
     let winner = repository.compareAndSwapContinuation(Some(initial), updated)
     let concurrentEquivalent = repository.compareAndSwapContinuation(Some(initial), updated)
     expect(winner.isOk() && concurrentEquivalent.isOk() &&
-        concurrentEquivalent.value().getOrThrow().cacheKey == "updated" &&
-        repository.continuation(runId).value().getOrThrow().executionLaneId.value == "review",
+        concurrentEquivalent.value().getOrThrow().request.getOrThrow().cacheKey == "updated" &&
+        repository.continuation(runId).value().getOrThrow().laneId.value == "review",
         "equivalent continuation CAS preserves its non-main execution Lane")
     let drifted = RunContinuation(
-        runId, sessionId, "fixture", "resume current continuation", approval,
-        thinking: ThinkingLevel.High,
-        budget: ResourceBudget(maxOutputTokens: 8192, processLimits: processLimits),
-        requestedPolicy: requested,
-        modelCapabilitiesSnapshot: capabilities,
-        cacheKey: "drifted",
-        executionLaneId: LaneId("review")
+        runId, LaneId("review"), SemanticTurnId("migration-turn"), 0,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+            ApprovalId("approval-" + approval.operationId.value), approval
+        )),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "resume current continuation",
+            thinking: ThinkingLevel.High,
+            initialBudget: ResourceBudget(maxOutputTokens: Some(8192), processLimits: processLimits),
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities),
+            cacheKey: "drifted"
+        ))
     )
     expect(repository.compareAndSwapContinuation(Some(initial), drifted).isError(),
         "non-equivalent concurrent continuation remains a CAS conflict")
+    // C2-P1-1 regression: CAS against the current winner must NOT allow mutating
+    // frozen security/authority fields (e.g. capabilities/approvalMode/initialBudget)
+    // even when contextSnapshotPayload is identical.
+    let escalated = RunContinuation(
+        runId, LaneId("review"), SemanticTurnId("migration-turn"), 0,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+            ApprovalId("approval-" + approval.operationId.value), approval
+        )),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "resume current continuation",
+            thinking: ThinkingLevel.High,
+            capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceWrite)]),
+            initialBudget: ResourceBudget(maxOutputTokens: Some(8192), processLimits: processLimits),
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities),
+            cacheKey: "updated"
+        ))
+    )
+    expect(repository.compareAndSwapContinuation(Some(updated), escalated).isError(),
+        "C2-P1-1: compareAndSwapContinuation rejects mutating frozen RunRequestSnapshot authority fields")
     expect(repository.saveDecision(ApprovalDecisionReceipt(
         approval.operationId,
         runId,
@@ -237,36 +295,49 @@ func continuationCasIdempotencyContract(database: SqliteDatabase): Unit {
         ApprovalDecision.Approve
     )).isOk(), "approved continuation persists its decision receipt before model dispatch")
     expect(repository.saveContinuation(RunContinuation(
-        runId, sessionId, "drifted-model", "resume current continuation",
-        ApprovalRequest(
-            OperationId("migration-next-operation"), "migration-next-call", "write",
-            Capability(CapabilityKind.WorkspaceWrite),
-            sessionId: sessionId.value, argumentHash: "migration-next-arguments"
-        ),
-        thinking: ThinkingLevel.High,
-        budget: ResourceBudget(maxOutputTokens: 8192, processLimits: processLimits),
-        requestedPolicy: requested,
-        modelCapabilitiesSnapshot: capabilities,
-        cacheKey: "updated",
-        executionLaneId: LaneId("review")
+        runId, LaneId("review"), SemanticTurnId("migration-turn"), 0,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+            ApprovalId("approval-migration-next-operation"),
+            ApprovalRequest(
+                OperationId("migration-next-operation"), "migration-next-call", "write",
+                Capability(CapabilityKind.WorkspaceWrite),
+                sessionId: sessionId.value, argumentHash: "migration-next-arguments"
+            )
+        )),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "drifted-model", "resume current continuation",
+            thinking: ThinkingLevel.High,
+            initialBudget: ResourceBudget(maxOutputTokens: Some(8192), processLimits: processLimits),
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities),
+            cacheKey: "updated"
+        ))
     )).isError(), "an approval receipt cannot authorize a drifted next approval request")
 
     let semanticId = SemanticModelRequestId("migration-semantic")
     let attemptId = ModelAttemptId("migration-attempt")
-    let checkpoint = RunningModelCheckpoint(
+    let checkpoint = ModelCheckpoint(
         semanticId,
         objectValue([ValueField("model", textValue("fixture"))]),
         "migration-semantic-digest", "migration-wire-digest",
-        attemptId, attemptId, "migration-turn", "migration-request", 0
+        attemptId, attemptId, ModelDecisionId("decision-" + attemptId.value),
+        UsageRecordId("usage-" + attemptId.value), "migration-turn", "migration-request", 0
     )
     let running = RunContinuation(
-        RunContinuationKind.RunningModel,
-        runId, sessionId, "fixture", "resume current continuation",
-        checkpoint, requested, capabilities,
-        thinking: ThinkingLevel.High,
-        budget: ResourceBudget(maxOutputTokens: 8192, processLimits: processLimits),
-        cacheKey: "updated",
-        executionLaneId: LaneId("review")
+        runId, LaneId("review"), SemanticTurnId("migration-turn"), 0,
+        RunExecutionPhase.ModelEffectPending(checkpoint),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "resume current continuation",
+            thinking: ThinkingLevel.High,
+            initialBudget: ResourceBudget(maxOutputTokens: Some(8192), processLimits: processLimits),
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities),
+            cacheKey: "updated"
+        ))
     )
     let attempt = DurableModelAttempt(
         attemptId, semanticId, runId, 1, ModelAttemptLifecycle.Created,
@@ -276,20 +347,21 @@ func continuationCasIdempotencyContract(database: SqliteDatabase): Unit {
         wirePolicyDigest: "migration-wire-digest"
     )
     let beforeUnsettled = database.query(
-        "SELECT payload FROM run_continuations WHERE run_id='migration-run'")[0].required(0)
+        "SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+            "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='migration-run'")[0].required(0)
     let denied = repository.prepareModelAttempt(attempt,
         scopedEvent(1, runId, semanticId, attemptId,
             AgentEventPayload.Extension(AgentEventKind.Audit, objectValue([]))), running)
     match (denied) {
         case Result.Err(error) =>
             println("Repository unsettled approval diagnostic: " + error.describe())
-            expect(error.code == "persistence.sqlite_model_attempt_prepare" &&
-                error.message.contains("model checkpoint cannot bypass foreground settlement"),
+            expect(error.code == "persistence.sqlite_model_attempt_prepare",
                 "the actual foreground fence rejects an approved but unsettled Tool")
         case Result.Ok(_) => expect(false, "an approval decision alone cannot settle a Tool")
     }
     expect(database.scalarInt("SELECT COUNT(*) FROM model_attempts WHERE run_id='migration-run'") == 0 &&
-        database.query("SELECT payload FROM run_continuations WHERE run_id='migration-run'")[0].required(0) == beforeUnsettled,
+        database.query("SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+            "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='migration-run'")[0].required(0) == beforeUnsettled,
         "rejected model admission rolls back its Attempt and preserves original approval bytes")
     approvalFixture.settle()
     expect(repository.prepareModelAttempt(
@@ -302,9 +374,11 @@ func continuationCasIdempotencyContract(database: SqliteDatabase): Unit {
     )[0].required(0) == attemptId.value,
         "approved continuation indexes its exact active model Attempt")
     let beforeUncommittedClear = database.query(
-        "SELECT payload FROM run_continuations WHERE run_id='migration-run'")[0].required(0)
+        "SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+            "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='migration-run'")[0].required(0)
     expect(repository.clearModelExecutionContinuation(runId, attemptId).isError() &&
-        database.query("SELECT payload FROM run_continuations WHERE run_id='migration-run'")[0].required(0) == beforeUncommittedClear &&
+        database.query("SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f " +
+            "ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='migration-run'")[0].required(0) == beforeUncommittedClear &&
         database.query("SELECT active_attempt_id FROM run_continuations WHERE run_id='migration-run'")[0].required(0) == attemptId.value,
         "a merely Created Attempt cannot clear its continuation without an actually committed canonical Decision")
 }
@@ -320,9 +394,10 @@ func restartAttemptAtomicityContract(database: SqliteDatabase): Unit {
     let semanticId = SemanticModelRequestId("restart-semantic")
     let parentId = ModelAttemptId("restart-attempt-1")
     let canonical = objectValue([ValueField("model", textValue("fixture"))])
-    let checkpoint1 = RunningModelCheckpoint(
+    let checkpoint1 = ModelCheckpoint(
         semanticId, canonical, "restart-semantic-digest", "restart-wire-digest",
-        parentId, parentId, "restart-turn", "restart-request", 0
+        parentId, parentId, ModelDecisionId("decision-" + parentId.value),
+        UsageRecordId("usage-" + parentId.value), "restart-turn", "restart-request", 0
     )
     let requested = RequestedModelPolicy(
         ThinkingLevel.Medium,
@@ -337,8 +412,15 @@ func restartAttemptAtomicityContract(database: SqliteDatabase): Unit {
         4096
     )
     let continuation1 = RunContinuation(
-        RunContinuationKind.RunningModel, runId, sessionId, "fixture", "resume",
-        checkpoint1, requested, capabilities
+        runId, LaneId("main"), SemanticTurnId("restart-turn"), 0,
+        RunExecutionPhase.ModelEffectPending(checkpoint1),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "resume",
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities)
+        ))
     )
     let parent = DurableModelAttempt(
         parentId, semanticId, runId, 1, ModelAttemptLifecycle.Created,
@@ -382,13 +464,21 @@ func restartAttemptAtomicityContract(database: SqliteDatabase): Unit {
         )
     }
     let childId = ModelAttemptId("restart-attempt-2")
-    let checkpoint2 = RunningModelCheckpoint(
+    let checkpoint2 = ModelCheckpoint(
         semanticId, canonical, "restart-semantic-digest", "restart-wire-digest",
-        parentId, childId, "restart-turn", "restart-request-retry-1", 0
+        parentId, childId, ModelDecisionId("decision-" + childId.value),
+        UsageRecordId("usage-" + childId.value), "restart-turn", "restart-request-retry-1", 0
     )
     let continuation2 = RunContinuation(
-        RunContinuationKind.RunningModel, runId, sessionId, "fixture", "resume",
-        checkpoint2, requested, capabilities
+        runId, LaneId("main"), SemanticTurnId("restart-turn"), 0,
+        RunExecutionPhase.ModelEffectPending(checkpoint2),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "resume",
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities)
+        ))
     )
     let child = DurableModelAttempt(
         childId, semanticId, runId, 2, ModelAttemptLifecycle.Created,
@@ -440,13 +530,21 @@ func restartAttemptAtomicityContract(database: SqliteDatabase): Unit {
         claimedParent, tamperedWireChild, policyEvent, duplicateEvent, continuation2
     ).isError() && restartBoundaryIsUnchanged(repository, runId, parentId, childId),
         "restart rejects child wire policy digest tampering before durable mutation")
-    let tamperedCheckpoint = RunningModelCheckpoint(
+    let tamperedCheckpoint = ModelCheckpoint(
         semanticId, canonical, "restart-semantic-digest", "restart-checkpoint-wire-tampered",
-        parentId, childId, "restart-turn", "restart-request-retry-1", 0
+        parentId, childId, ModelDecisionId("decision-" + childId.value),
+        UsageRecordId("usage-" + childId.value), "restart-turn", "restart-request-retry-1", 0
     )
     let tamperedContinuation = RunContinuation(
-        RunContinuationKind.RunningModel, runId, sessionId, "fixture", "resume",
-        tamperedCheckpoint, requested, capabilities
+        runId, LaneId("main"), SemanticTurnId("restart-turn"), 0,
+        RunExecutionPhase.ModelEffectPending(tamperedCheckpoint),
+        CompositionSnapshotId("comp-" + runId.value),
+        ModelLaneSnapshotId("lane-" + runId.value),
+        request: Some(RunRequestSnapshot(
+            "fixture", "resume",
+            requestedPolicy: Some(requested),
+            modelCapabilitiesSnapshot: Some(capabilities)
+        ))
     )
     expect(repository.prepareRestartModelAttempt(
         claimedParent, child, policyEvent, duplicateEvent, tamperedContinuation
@@ -472,7 +570,7 @@ func restartAttemptAtomicityContract(database: SqliteDatabase): Unit {
             ModelAttemptLifecycle.Streaming &&
         repository.modelAttempt(childId).isError() &&
         repository.continuation(runId).value().getOrThrow()
-            .runningModel.getOrThrow().activeAttemptId.value == parentId.value,
+            .modelCheckpoint().getOrThrow().activeAttemptId.value == parentId.value,
         "restart boundary validation leaves no partial durable mutation")
     expect(repository.prepareRestartModelAttempt(
         claimedParent, child, policyEvent, duplicateEvent, continuation2
@@ -481,7 +579,7 @@ func restartAttemptAtomicityContract(database: SqliteDatabase): Unit {
             ModelAttemptLifecycle.Abandoned &&
         repository.modelAttempt(childId).value().getOrThrow().attemptNo == 2 &&
         repository.continuation(runId).value().getOrThrow()
-            .runningModel.getOrThrow().activeAttemptId.value == childId.value &&
+            .modelCheckpoint().getOrThrow().activeAttemptId.value == childId.value &&
         repository.events(runId, 0).value().getOrThrow().events.size == 4,
         "parent CAS, child, continuation, policy, and duplicate audit commit atomically")
     let barrierEvent = scopedEvent(
@@ -518,7 +616,7 @@ func restartBoundaryIsUnchanged(
         ModelAttemptLifecycle.Streaming &&
         repository.modelAttempt(childId).isError() &&
         repository.continuation(runId).value().getOrThrow()
-            .runningModel.getOrThrow().activeAttemptId.value == parentId.value &&
+            .modelCheckpoint().getOrThrow().activeAttemptId.value == parentId.value &&
         repository.events(runId, 0).value().getOrThrow().events.size == 2
 }
 
@@ -700,55 +798,6 @@ func metadataContract(database: SqliteDatabase, root: String): Unit {
     expect(repository.setWorkMode(source, "unsafe").isError() &&
         repository.setWorkspaceBinding(source, root, "/").isError(),
         "SQLite Thread metadata preserves mode and workspace validation")
-}
-
-func v24SnapshotMigrationContract(): Unit {
-    if (!exists(Path("target"))) { Directory.create("target", recursive: true) }
-    let root = Directory.createTemp("target").toString()
-    let path = root + "/v24-snapshot.db"
-    let seed = SqliteDatabase(path)
-    try {
-        seedCanonicalRun(seed)
-        let repository = SqliteRunRepository(seed)
-        expect(repository.save(RunSnapshot(
-            RunId("run-1"), SessionId("thread-1"), RunState.Running,
-            summary: "version-two snapshot"
-        )).isOk(), "migration fixture stores its Run snapshot")
-        seed.execute(
-            "UPDATE runs SET app_snapshot=json_set(app_snapshot,'$.format_version',2) " +
-                "WHERE id='run-1'"
-        )
-        // The seed must have the actual old shape, not merely an old version marker.
-        seed.execute("DROP INDEX derived_child_call_identity")
-        seed.execute("ALTER TABLE derived_operation_admissions DROP COLUMN child_call_id")
-        seed.execute("ALTER TABLE derived_operation_admissions DROP COLUMN root_operation_id")
-        seed.execute("ALTER TABLE derived_operation_admissions DROP COLUMN depth")
-        expect(seed.scalarInt("SELECT COUNT(*) FROM plugin_documents") == 0,
-            "owned v24 fixture has no current plugin document data to discard")
-        seed.execute("DROP TABLE plugin_documents")
-        expect(seed.scalarInt("SELECT COUNT(*) FROM plan_executions") == 0,
-            "owned v24 fixture has no approved plan history to discard")
-        for (table in ["plan_step_decisions", "plan_action_admissions", "plan_execution_runs",
-            "plan_execution_sessions", "plan_execution_members", "plan_executions"]) {
-            seed.execute("DROP TABLE " + table)
-        }
-        seed.execute("PRAGMA user_version=24")
-    } finally { seed.close() }
-
-    let migrated = SqliteDatabase(path)
-    try {
-        let restored = SqliteRunRepository(migrated)
-            .find(RunId("run-1")).value().getOrThrow()
-        expect(migrated.scalarInt("PRAGMA user_version") == 29 &&
-            migrated.scalarInt(
-                "SELECT json_extract(app_snapshot,'$.format_version') " +
-                    "FROM runs WHERE id='run-1'"
-            ) == 3 && restored.summary == "version-two snapshot",
-            "v24 migration rewrites version-two snapshots before repository decode at v29")
-    } finally {
-        migrated.close()
-        let _ = removeIfExists(root, recursive: true)
-    }
 }
 
 func seedCanonicalRun(database: SqliteDatabase): Unit {

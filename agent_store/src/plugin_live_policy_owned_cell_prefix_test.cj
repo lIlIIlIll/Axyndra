@@ -5,8 +5,8 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real SQLite cells and pool controls only. No Source, Root, successful
 // Receipt or Host fixed-file proof is seeded or claimed by these controls.

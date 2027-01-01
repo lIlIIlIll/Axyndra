@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Native business only. These observations and proposals carry no Source,
 // child identity, budget lease, database handle or permission. The generic

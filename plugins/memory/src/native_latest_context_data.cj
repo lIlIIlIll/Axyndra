@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let MEMORY_LATEST_CONTEXT_QUERY="axyndra.memory-latest-context-data/v3"
 let MEMORY_LATEST_CONTEXT_PREPARATION="axyndra.context-journal-preparation-query/v3"

@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Exercise the pinned production encoder's escaping and the existing whole
 // structural bound. These are memory primitives, not fabricated Host custody,

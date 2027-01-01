@@ -5,8 +5,8 @@ import agent_runtime.*
 import std.collection.*
 import std.sync.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class LiveMemoryObservedRecord304 {
     var record:?LiveMemorySemanticRecord297=None<LiveMemorySemanticRecord297>

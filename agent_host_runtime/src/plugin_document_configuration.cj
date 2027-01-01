@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 foreign func axyndra_read_view_equal(source:CString,witness:CString,frozen:CPointer<UInt8>,length:Int64):Int32
 

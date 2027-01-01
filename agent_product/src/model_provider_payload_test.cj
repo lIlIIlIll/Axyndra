@@ -9,8 +9,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func modelPayloadTestHex(bytes: Array<Byte>): String {
     let alphabet = "0123456789abcdef".toArray(); let result = ArrayList<Byte>()

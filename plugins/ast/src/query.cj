@@ -7,8 +7,8 @@ import std.collection.*
 import std.convert.*
 import std.fs.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class AstMatch {
     let path: String

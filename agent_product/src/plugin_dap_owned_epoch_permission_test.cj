@@ -10,8 +10,8 @@ import std.convert.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Snapshot only actual canonical facts. This helper admits no operation,
 // manufactures no Prepared/Root/context and never changes a saved receipt.
@@ -54,7 +54,7 @@ class PluginDapOwnedEpochPermissionTests {
                 // permission scope must reject before any derived dispatch.
                 // No copied binding or fabricated child context is supplied.
                 let denied=managedCompleted(f.actual.product.vnext.executeCanonicalTool(SessionId(thread),changed,ToolCall(id,f.name(),input),
-                    budget:ExecutionBudget(maxToolCalls:32,maxConcurrentTools:1)))
+                    budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(32),maxConcurrentTools:1))))
                 // Preserve the ORIGINAL normal Direct preparation contract:
                 // the Host commits a real UserDirect call, then Store settles
                 // an unexecuted canonical rejected Completed, with its full

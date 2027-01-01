@@ -10,8 +10,8 @@ import std.collection.*
 import std.convert.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func prepareProductContextRead(host: ProductJavaScriptPluginHost, context: ToolInvocationContext,
     call: ToolCall): Result<AgentValue> {

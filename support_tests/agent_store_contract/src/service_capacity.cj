@@ -3,8 +3,8 @@ package agent_store_contract
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func capacityStoreProfile(): AgentValue {
     objectValue([ValueField("max_frame_bytes", integerValue(4194304)), ValueField("max_input_bytes", integerValue(1048576)),

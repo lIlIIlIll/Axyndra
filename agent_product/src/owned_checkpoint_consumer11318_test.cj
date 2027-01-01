@@ -13,8 +13,8 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The fixture proposes one call. Core/Direct and the real SQLite stores alone
 // create its Source, operation, canonical ToolResult and completed Receipt.

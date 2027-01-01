@@ -7,8 +7,8 @@ import agent_sdk.isPluginViewPlainText
 import process4cj as view_process
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ProductPluginViewSourceError <: Exception {
     init() { super("View refers to no actual Host primary source") }

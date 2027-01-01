@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Called inside the existing executing ContextRead transaction, after the
 // complete Source, normalized plan, state register and handoff validation.

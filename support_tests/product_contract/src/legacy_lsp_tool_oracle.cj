@@ -8,8 +8,8 @@ package product_contract
 
 import agent_product.*
 import workspace_legacy_oracle.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_domain.*
 import tool_runtime.*
 import std.collection.*

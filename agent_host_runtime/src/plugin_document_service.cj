@@ -8,8 +8,8 @@ import agent_runtime.*
 import tool_runtime.*
 import agent_extension_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func hostRegisterPluginDocumentService(catalog: ToolCatalog): Result<Unit> {
     catalog.register(ToolDescriptor(ModelToolDefinition(HOST_PLUGIN_DOCUMENT_TOOL,
@@ -107,7 +107,7 @@ private func hostExecutePluginDocumentChildFrame159(catalog: ToolCatalog, pipeli
             case Result.Ok(_) => return hostFailDocumentChild(operations, context, root, child,
                 AgentError(AgentErrorKind.PermissionDenied, "plugin.document_child_denied", "document child did not execute")) }
         try {
-        let receipt = VNextOperationReceipt("receipt-" + child.operationId.value, child.operationId,
+        let receipt = OperationReceipt("receipt-" + child.operationId.value, child.operationId,
             OperationOutcome.Completed, output.output, objectValue([
                 ValueField("request_key", textValue(key)), ValueField("parent_operation_id", textValue(root.operationId.value)),
                 ValueField("invocation_id", textValue(invocationId)), ValueField("request_id", textValue(requestId)),
@@ -133,7 +133,7 @@ public func hostFailDocumentChild(operations: OperationRuntimePort, context: Too
     let state = match (operations.loadDerivedOperationState(child.operationId, context.runId)) {
         case Result.Err(stateError) => return hostPluginServiceAgentError(stateError); case Result.Ok(value) => value }
     let outcome = if (state == "prepared" || state == "waiting_approval") { OperationOutcome.Rejected } else { OperationOutcome.Unknown }
-    let receipt = VNextOperationReceipt("receipt-" + child.operationId.value, child.operationId, outcome,
+    let receipt = OperationReceipt("receipt-" + child.operationId.value, child.operationId, outcome,
         objectValue([ValueField("error_code", textValue(error.code))]), objectValue([]), agentUtcMillis())
     match (child.withReceiptBinding(false, { binding =>
             operations.settleDerivedOperation(context.runId, root.operationId, receipt, binding) })) {

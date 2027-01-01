@@ -1,7 +1,7 @@
 package lsp_plugin
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Representation only. The caller explicitly selects the controlled Host API.
 // Hex remains the default codec, with its original exact shape and 16 KiB bound.

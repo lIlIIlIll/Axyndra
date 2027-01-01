@@ -9,8 +9,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func registryPeerDisable(settings:String,workspace:String,name:String):Unit {
         let _registryOwners = ProductRegistryTestOwners()
@@ -42,7 +42,7 @@ class PluginRegistryExecutionTests {
             finally{lifecycleTestRequire(first.close())}
             registryPeerDisable(f.files.settings,f.files.workspace,productRegistryCopyText83(f.record.descriptor.copyText(PluginDescriptorText.Namespace)))
             let next=f.product.invokeShellTool(SessionId("registry-native-revoked"),f.input("printf must-not-run"),readOnly:true,
-                budget:ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1))
+                budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(2),maxConcurrentTools:1)))
             var refused=false
             match(next){case Result.Err(_)=>refused=true
                 case Result.Ok(value)=>try{refused=value.output().isError()}finally{lifecycleTestRequire(value.close())}}

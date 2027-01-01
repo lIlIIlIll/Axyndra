@@ -3,8 +3,8 @@ package workflow_plugin
 import agent_domain.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func todoPhasesToMarkdown(phases: Array<TodoPhase>): String {
     if (phases.isEmpty()) { return "# Todos\n" }

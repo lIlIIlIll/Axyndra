@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hostCanonicalizePeerResume111(host:HostJavaScriptPluginHost,operations:OperationRuntimePort,
     configuration:HostPrimitiveConfiguration111,generation:UInt64,local:String,

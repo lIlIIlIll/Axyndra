@@ -6,8 +6,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_store.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Operator-selected Native phase names are DATA. This helper validates only
 // the bounded transport contract; it grants no Source, cut or durable effect.

@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The original Hub parser and renderer run only in this installed package.
 // Other business routes remain closed until their true primitives are wired.

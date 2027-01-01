@@ -1,8 +1,8 @@
 package agent_app
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_product.*
 import std.collection.*
 import std.unittest.*

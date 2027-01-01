@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Operator-only opt-in. This freezes a proposal ceiling and two actual
 // provider names; it never constructs a Source or grants a child capability.

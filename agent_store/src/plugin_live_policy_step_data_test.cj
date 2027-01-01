@@ -5,8 +5,8 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class LiveStepMetadataCounter{var value:Int64=0}
 private func liveStepTestPayload():PluginDocumentPayloadReference{

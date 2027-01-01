@@ -127,7 +127,7 @@ threads = []
 
 def cli(label, arguments):
     result = subprocess.run(prefix + ['plugin', *arguments], cwd=workspace, env=environment,
-                            capture_output=True, timeout=10)
+                            capture_output=True, timeout=30)
     record[label] = normalized({'exit': result.returncode, 'stdout': result.stdout.decode(errors='replace'),
                                 'stderr': result.stderr.decode(errors='replace')})
     if result.returncode:

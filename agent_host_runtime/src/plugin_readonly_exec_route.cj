@@ -6,8 +6,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Trusted distribution composition only. This selects an existing published
 // catalog contribution; it cannot launch, admit, settle or mint a source.

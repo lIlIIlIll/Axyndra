@@ -3,7 +3,7 @@ package native_sdk_fixture
 import agent_sdk.*
 import pure_provider_runtime.*
 import sdk_fixture_extension.*
-import yjson.*
+import oros.json.*
 
 main(): Int64 {
     let plugin = ThirdPartyFixturePlugin()

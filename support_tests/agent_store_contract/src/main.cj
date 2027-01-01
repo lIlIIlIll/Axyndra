@@ -1,8 +1,8 @@
 package agent_store_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.fs.*
 import std.env.*
@@ -16,7 +16,7 @@ import agent_ports.*
 import agent_store.*
 
 func settleFixtureDerived(store: OperationRuntimePort, child: OperationId, frozen: NormalizedOperationPlan,
-    run: RunId, parent: OperationId, receipt: VNextOperationReceipt): Result<Unit> {
+    run: RunId, parent: OperationId, receipt: OperationReceipt): Result<Unit> {
     withDerivedReceiptBinding(child, frozen.bindingDigest, false, { binding =>
         store.settleDerivedOperation(run, parent, receipt, binding) })
 }
@@ -32,7 +32,7 @@ func verifyMemoryDerivedReceiptBinding(source: CommittedToolCallRef, run: RunId,
     store.prepareDerivedOperation(child, parent, run, source, "memory-request", childPlan).value().getOrThrow()
     store.markExecuting(child, run, childPlan, 5, false).value().getOrThrow()
     store.markExecutionHandoff(child, run, thread, 6).value().getOrThrow()
-    let receipt = VNextOperationReceipt("receipt-memory-binding", child, OperationOutcome.Completed,
+    let receipt = OperationReceipt("receipt-memory-binding", child, OperationOutcome.Completed,
         objectValue([]), objectValue([ValueField("source", textValue("fixture"))]), 7)
     let settle = { binding: DerivedReceiptBinding => store.settleDerivedOperation(run, parent, receipt, binding) }
     expect(withDerivedReceiptBinding(child, "wrong-binding", true, settle).isError() &&
@@ -53,6 +53,11 @@ main(): Int64 {
             arguments[2], arguments[3], arguments[4]
         )
     }
+    if (arguments.size == 6 && arguments[1] == "--sigkill-recovery-window") {
+        return sigkillRecoveryWindowWorker(
+            arguments[2], arguments[3], arguments[4], arguments[5]
+        )
+    }
     runStoreContractPhase("readonlyDerivedTreeContracts", { => readonlyDerivedTreeContracts() })
     runStoreContractPhase("cancellationUnpreparedSettlementContracts", { => cancellationUnpreparedSettlementContracts() })
     runStoreContractPhase("approvalContinuationSettlementContracts", { => approvalContinuationSettlementContracts() })
@@ -65,15 +70,16 @@ main(): Int64 {
     runStoreContractPhase("planDerivedAdmissionContract", { => planDerivedAdmissionContract() })
     runStoreContractPhase("threadCodecContract", { => threadCodecContract() })
     runStoreContractPhase("runRequestSnapshotProjectionContract", { => runRequestSnapshotProjectionContract() })
-    runStoreContractPhase("v19ToV20ContinuationColumnContract", { => v19ToV20ContinuationColumnContract() })
-    runStoreContractPhase("v23ToV24AdmissionMigrationContract", { => v23ToV24AdmissionMigrationContract() })
-    runStoreContractPhase("v25ToV26TranscriptMigrationContract", { => v25ToV26TranscriptMigrationContract() })
     runStoreContractPhase("futureSchemaVersionContract", { => futureSchemaVersionContract() })
     let root = Directory.createTemp(getVariable("TMPDIR").getOrDefault({ => "/tmp" })).toString()
     let path = root + "/state.db"
     let database = SqliteDatabase(path)
     try {
-        expect(database.scalarInt("PRAGMA user_version") == 29, "schema is migrated")
+        expect(database.scalarInt("PRAGMA user_version") == 31, "schema is clean v31")
+        expect(database.scalarInt(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (" +
+                "'operation_state_registers','legacy_run_continuation_imports','app_event_outbox')"
+        ) == 0, "obsolete dual-write, legacy import, and unused outbox tables are absent")
         expect(database.query("PRAGMA journal_mode")[0].required(0).toAsciiLower() == "wal",
             "WAL mode is durable configuration")
         expect(database.scalarInt("PRAGMA foreign_keys") == 1, "foreign keys are enabled")
@@ -107,7 +113,7 @@ main(): Int64 {
             )[0].required(0) ==
                 "CREATE UNIQUE INDEX derived_child_call_identity ON " +
                     "derived_operation_admissions(parent_operation_id,child_call_id) WHERE child_call_id <> ''",
-            "schema27 enforces exact nonempty child identity per parent while retaining legacy empty identities")
+            "schema v31 enforces exact nonempty child identity per parent via derived_child_call_identity partial index")
 
         database.execute(
             "INSERT INTO threads VALUES ('thread',0,'workspace','open',1,NULL)"
@@ -203,8 +209,7 @@ main(): Int64 {
     runStoreContractPhase("readViewParentIntentContract", { => readViewParentIntentContract() })
     runStoreContractPhase("derivedCallIdentityContract", { => derivedCallIdentityContract() })
     runStoreContractPhase("totalContinuationCrashContract", { => totalContinuationCrashContract() })
-    runStoreContractPhase("v6ToV16MigrationContract", { => v6ToV16MigrationContract() })
-    runStoreContractPhase("v7ToV16MigrationContract", { => v7ToV16MigrationContract() })
+    runStoreContractPhase("refactorArchitectureVerificationContract", { => refactorArchitectureVerificationContract() })
     runStoreContractPhase("sqliteAppendRestoreBenchmark", { => sqliteAppendRestoreBenchmark() })
     println("agent store contract passed")
     0
@@ -230,7 +235,7 @@ func databaseBackupRestoreContract(database: SqliteDatabase, root: String): Unit
     let restored = SqliteDatabase(backupPath)
     try {
         let thread = SqliteThreadCommitSink(restored).loadThread(ThreadId("durable-thread"))
-        expect(restored.scalarInt("PRAGMA user_version") == 29 &&
+        expect(restored.scalarInt("PRAGMA user_version") == 31 &&
             restored.query("PRAGMA integrity_check")[0].required(0) == "ok" &&
             thread.thread.revision == 5 && thread.items.size == 4 &&
             restored.scalarInt("SELECT COUNT(*) FROM runs WHERE id='durable-run'") == 1 &&
@@ -250,37 +255,71 @@ func databaseBackupRestoreContract(database: SqliteDatabase, root: String): Unit
 }
 
 func runRequestSnapshotProjectionContract(): Unit {
-    let base = sealDurableRunContinuation(DurableRunContinuationV1(
+    let base = sealRunContinuation(RunContinuation(
         RunId("snapshot-run"), LaneId("main"), SemanticTurnId("snapshot-turn"), 0,
-        RunExecutionPhase.Accepted(DurablePhaseState(objectValue([]))),
+        RunExecutionPhase.Accepted(AcceptedPhaseData()),
         CompositionSnapshotId("snapshot-composition"),
-        ModelLaneSnapshotId("snapshot-model-lane")
+        ModelLaneSnapshotId("snapshot-model-lane"),
+        request: Some(RunRequestSnapshot(
+            "fixture-model",
+            "stable prompt",
+            system: "stable system",
+            cacheKey: "cache-1"
+        ))
     ))
-    let snapshot = objectValue([
-        ValueField("version", integerValue(4)),
-        ValueField("marker", textValue("stable"))
-    ])
-    let projected = withRunRequestSnapshotProjection(base, snapshot)
-    expect(optionalRunRequestSnapshotFromDurableContinuation(projected).isSome() &&
-        optionalLegacyPayloadFromDurableContinuation(projected).isNone(),
-        "new Run continuation projections are structured canonical snapshots")
-    snapshot.put("marker", textValue("tampered"))
+    let (encoded, reqPayload, reqDigest) = encodeRunContinuationFact(base)
+    let decoded = decodeRunContinuationFact(
+        encoded,
+        requestPayload: reqPayload,
+        expectedRequestDigest: reqDigest
+    )
+    expect(decoded.digest == base.digest &&
+        decoded.request.getOrThrow().model == "fixture-model" &&
+        decoded.request.getOrThrow().prompt == "stable prompt" &&
+        decoded.request.getOrThrow().system == "stable system" &&
+        decoded.request.getOrThrow().cacheKey == "cache-1",
+        "unified RunContinuation preserves typed RunRequestSnapshot directly without legacy projection")
+
+    // Tampering with encoded snapshot or fact JSON fails closed on digest verification.
+    let tamperedReq = reqPayload.getOrThrow().replace("stable prompt", "tampered prompt")
     var rejected = false
     try {
-        let _ = optionalRunRequestSnapshotFromDurableContinuation(projected)
+        let _ = decodeRunContinuationFact(
+            encoded,
+            requestPayload: Some(tamperedReq),
+            expectedRequestDigest: reqDigest
+        )
     } catch (_: Exception) { rejected = true }
-    expect(rejected, "Run request snapshot digest rejects in-memory payload tampering")
+    expect(rejected, "RunContinuation digest rejects persisted RunRequestSnapshot tampering")
 
-    let largeSnapshot = objectValue([
-        ValueField("version", integerValue(4)),
-        ValueField("marker", textValue(String.fromUtf8(
-            Array<Byte>(32768, repeat: b'x')
-        )))
-    ])
-    let largeProjected = withRunRequestSnapshotProjection(base, largeSnapshot)
-    let encodedLarge = encodeDurableRunContinuation(largeProjected)
-    expect(decodeDurableRunContinuation(encodedLarge).digest == largeProjected.digest,
-        "large structured Run snapshots preserve exact canonical decoding")
+    let tamperedFact = encoded.replace("snapshot-turn", "tampered-turn")
+    var rejectedFact = false
+    try {
+        let _ = decodeRunContinuationFact(
+            tamperedFact,
+            requestPayload: reqPayload,
+            expectedRequestDigest: reqDigest
+        )
+    } catch (_: Exception) { rejectedFact = true }
+    expect(rejectedFact, "RunContinuation digest rejects persisted fact payload tampering")
+
+    let largePrompt = String.fromUtf8(Array<Byte>(32768, repeat: b'x'))
+    let largeProjected = sealRunContinuation(RunContinuation(
+        RunId("snapshot-run"), LaneId("main"), SemanticTurnId("snapshot-turn"), 0,
+        RunExecutionPhase.Accepted(AcceptedPhaseData()),
+        CompositionSnapshotId("snapshot-composition"),
+        ModelLaneSnapshotId("snapshot-model-lane"),
+        request: Some(RunRequestSnapshot("fixture-model", largePrompt))
+    ))
+    let (encodedLarge, largeReqPayload, largeReqDigest) = encodeRunContinuationFact(largeProjected)
+    let decodedLarge = decodeRunContinuationFact(
+        encodedLarge,
+        requestPayload: largeReqPayload,
+        expectedRequestDigest: largeReqDigest
+    )
+    expect(decodedLarge.digest == largeProjected.digest &&
+        decodedLarge.request.getOrThrow().prompt == largePrompt,
+        "large structured RunRequestSnapshot preserves exact canonical decoding")
 }
 
 func typedParameterContract(database: SqliteDatabase): Unit {
@@ -379,180 +418,45 @@ func sqliteAppendRestoreBenchmark(): Unit {
         appendMillis.toString() + " restore_ms=" + restoreMillis.toString())
 }
 
-func v19ToV20ContinuationColumnContract(): Unit {
-    let root = Directory.createTemp(getVariable("TMPDIR").getOrDefault({ => "/tmp" })).toString()
-    let path = root + "/v19.db"
-    let seed = SqliteDatabase(path)
-    try {
-        seed.execute("ALTER TABLE runs ADD COLUMN continuation TEXT")
-        seed.execute("ALTER TABLE run_continuations DROP COLUMN active_attempt_id")
-        seed.execute("DROP TABLE legacy_run_continuation_imports")
-        seed.execute(
-            "INSERT INTO threads VALUES ('v19-thread',0,'workspace','open',1,'v19-turn')"
-        )
-        seed.execute("ALTER TABLE model_attempts DROP COLUMN transcript_snapshot")
-        seed.execute(
-            "INSERT INTO turns VALUES ('v19-turn','v19-thread',1,'active','v19-user','v19-run')"
-        )
-        seed.execute(
-            "INSERT INTO runs(id,thread_id,turn_id,epoch,state,lane_snapshot,skill_snapshot," +
-                "budget,usage,started_at_millis,continuation) VALUES(" +
-                "'v19-run','v19-thread','v19-turn',1,'waiting_approval','{}','{}','{}','{}'," +
-                "1,'legacy-v19-payload')"
-        )
-        seed.execute("DROP TABLE derived_operation_admissions")
-        removePlanExecutionSchema(seed)
-        dropSchema28HistoricalFixtureTable(seed)
-        seed.execute("PRAGMA user_version=19")
-    } finally { seed.close() }
-
-    let migrated = SqliteDatabase(path)
-    try {
-        expect(migrated.scalarInt("PRAGMA user_version") == 29,
-            "v19 database migrates through schema v29")
-        expect(migrated.scalarInt(
-            "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name='continuation'"
-        ) == 0, "v20 removes the legacy continuation column from canonical Runs")
-        expect(migrated.query(
-            "SELECT payload FROM legacy_run_continuation_imports WHERE run_id='v19-run'"
-        )[0].required(0) == "legacy-v19-payload",
-            "v20 preserves the legacy payload in its explicit one-shot import table")
-        expect(migrated.query("PRAGMA foreign_key_check").isEmpty(),
-            "v19 to v20 migration preserves foreign-key integrity")
-    } finally { migrated.close() }
-}
-
-func v25ToV26TranscriptMigrationContract(): Unit {
-    let root = Directory.createTemp(getVariable("TMPDIR").getOrDefault({ => "/tmp" })).toString()
-    let path = root + "/v25-transcript.db"
-    let seed = SqliteDatabase(path)
-    try {
-        seed.execute(
-            "INSERT INTO threads VALUES ('legacy-transcript-thread',0,'workspace','open',1," +
-                "'legacy-transcript-turn')"
-        )
-        seed.execute(
-            "INSERT INTO turns VALUES ('legacy-transcript-turn','legacy-transcript-thread',1," +
-                "'active','legacy-transcript-user','legacy-transcript-run')"
-        )
-        seed.execute(
-            "INSERT INTO runs(id,thread_id,turn_id,epoch,state,lane_snapshot,skill_snapshot," +
-                "budget,usage,started_at_millis,app_snapshot) VALUES(" +
-                "'legacy-transcript-run','legacy-transcript-thread','legacy-transcript-turn'," +
-                "1,'running','{}','{}','{}','{}',1," +
-                "json_object('format_version',3,'status','running'))"
-        )
-        seed.execute(
-            "INSERT INTO model_attempts(id,semantic_request_id,run_id,parent_attempt_id," +
-                "attempt_no,lifecycle,policy,policy_reason,started_at_millis," +
-                "last_activity_at_millis,completed_at_millis,provider_request_id," +
-                "provider_response_id,failure_kind,semantic_request_digest,wire_policy_digest," +
-                "dispatch_state,replay_barrier,transcript_snapshot) VALUES(" +
-                "'legacy-transcript-attempt','legacy-transcript-request'," +
-                "'legacy-transcript-run',NULL,1,'created','{}','initial',1,1,NULL," +
-                "'legacy-provider-request','','','legacy-semantic-digest','legacy-wire-digest'," +
-                "'prepared','none','')"
-        )
-        seed.execute(
-            "INSERT INTO run_continuations(run_id,schema_version,revision,phase,payload,digest," +
-                "updated_commit_sequence,active_attempt_id) VALUES(" +
-                "'legacy-transcript-run',1,1,'model_effect_pending','legacy','digest',1," +
-                "'legacy-transcript-attempt')"
-        )
-        // The seed must have the actual old shape, not merely an old version marker.
-        seed.execute("DROP INDEX derived_child_call_identity")
-        seed.execute("ALTER TABLE derived_operation_admissions DROP COLUMN child_call_id")
-        seed.execute("ALTER TABLE derived_operation_admissions DROP COLUMN root_operation_id")
-        seed.execute("ALTER TABLE derived_operation_admissions DROP COLUMN depth")
-        removePlanExecutionSchema(seed)
-        dropSchema28HistoricalFixtureTable(seed)
-        seed.execute("PRAGMA user_version=25")
-    } finally { seed.close() }
-
-    let migrated = SqliteDatabase(path)
-    try {
-        let row = migrated.query(
-            "SELECT state,json_extract(app_snapshot,'$.status')," +
-                "json_extract(app_snapshot,'$.error.code') FROM runs " +
-                "WHERE id='legacy-transcript-run'"
-        )[0]
-        expect(migrated.scalarInt("PRAGMA user_version") == 29 &&
-            row.required(0) == "recovery_required" &&
-            row.required(1) == "recovery_required" &&
-            row.required(2) == "model.attempt_replay_binding_missing",
-            "v26 quarantines an active legacy Attempt without a transcript snapshot")
-    } finally { migrated.close() }
-}
-
 func futureSchemaVersionContract(): Unit {
     let root = Directory.createTemp(getVariable("TMPDIR").getOrDefault({ => "/tmp" })).toString()
-    let path = root + "/future-schema.db"
-    let seed = SqliteDatabase(path)
+    let futurePath = root + "/future-schema.db"
+    let seed = SqliteDatabase(futurePath)
     try {
-        seed.execute("PRAGMA user_version=30")
+        seed.execute("PRAGMA user_version=32")
+        seed.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     } finally { seed.close() }
+    let futureBytesBefore = File.readFrom(Path(futurePath))
 
-    var rejected = false
+    var rejectedFuture = false
     try {
-        let unsupported = SqliteDatabase(path)
+        let unsupported = SqliteDatabase(futurePath)
         unsupported.close()
     } catch (error: IllegalStateException) {
-        rejected = error.message.contains("Unsupported SQLite schema version 30")
+        rejectedFuture = error.message.contains("Unsupported SQLite schema version 32")
     }
-    expect(rejected, "a newer database schema is rejected before use")
-}
+    let futureBytesAfter = File.readFrom(Path(futurePath))
+    expect(rejectedFuture && futureBytesBefore == futureBytesAfter,
+        "a newer database schema is rejected before use without mutating bytes")
 
-func v23ToV24AdmissionMigrationContract(): Unit {
-    let root = Directory.createTemp(getVariable("TMPDIR").getOrDefault({ => "/tmp" })).toString()
-    let path = root + "/v23-admission.db"
-    let seed = SqliteDatabase(path)
+    let oldPath = root + "/old-schema.db"
+    let oldSeed = SqliteDatabase(oldPath)
     try {
-        let sink = SqliteThreadCommitSink(seed)
-        let threadId = ThreadId("legacy-v23-thread")
-        let turnId = SemanticTurnId("legacy-v23-turn")
-        let runId = RunId("legacy-v23-run")
-        let coordinator = ThreadCoordinator(sink.createThread(threadId, "workspace"), sink)
-        let active = coordinator.startTurn(
-            turnId, runId, ItemId("legacy-v23-user"),
-            ThreadItemContent.UserMessage(textMessageParts("migration")),
-            createdAtMillis: 1
-        ).value().getOrThrow()
-        let arguments = objectValue([ValueField("path", textValue("legacy.txt"))])
-        let rootCall = commitDurableToolCall(
-            seed, coordinator, threadId, turnId, runId, active.activeEpoch, 1,
-            ItemId("legacy-v23-call"), "legacy-v23-provider-call", "read", arguments, 2
-        )
-        let legacyPlan = NormalizedOperationPlan(
-            "read", arguments, [Capability(CapabilityKind.WorkspaceRead)],
-            OperationEffectClass.ReadOnly, OperationRetryDisposition.Never,
-            "legacy-v23-plan"
-        )
-        let legacyOperation = OperationId("legacy-v23-program-operation")
-        expect(DurableOperationStore(seed).prepareTrustedControlOperation(
-            legacyOperation, runId, rootCall.canonicalItemId, legacyPlan
-        ).isOk(), "legacy Program Operation exists before admission migration")
-        seed.execute("DROP TABLE derived_operation_admissions")
-        removePlanExecutionSchema(seed)
-        dropSchema28HistoricalFixtureTable(seed)
-        seed.execute("PRAGMA user_version=23")
-    } finally { seed.close() }
+        oldSeed.execute("PRAGMA user_version=30")
+        oldSeed.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    } finally { oldSeed.close() }
+    let oldBytesBefore = File.readFrom(Path(oldPath))
 
-    let migrated = SqliteDatabase(path)
+    var rejectedOld = false
     try {
-        expect(migrated.scalarInt("PRAGMA user_version") == 29 &&
-            migrated.scalarInt(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' " +
-                    "AND name='derived_operation_admissions'"
-            ) == 1, "v23 migration creates the derived admission relation")
-        expect(migrated.scalarInt(
-            "SELECT COUNT(*) FROM operations WHERE id='legacy-v23-program-operation' " +
-                "AND state='prepared'"
-        ) == 1 && migrated.scalarInt(
-            "SELECT COUNT(*) FROM derived_operation_admissions"
-        ) == 0, "legacy Program Operation is retained without inferred admission")
-        expect(migrated.query("PRAGMA foreign_key_check").isEmpty(),
-            "v23 to v24 migration preserves foreign-key integrity")
-    } finally { migrated.close() }
+        let unsupported = SqliteDatabase(oldPath)
+        unsupported.close()
+    } catch (error: IllegalStateException) {
+        rejectedOld = error.message.contains("Unsupported SQLite schema version 30")
+    }
+    let oldBytesAfter = File.readFrom(Path(oldPath))
+    expect(rejectedOld && oldBytesBefore == oldBytesAfter,
+        "an older pre-v31 database schema is rejected cleanly without legacy migration or byte mutation")
 }
 
 func derivedOperationAdmissionContract(): Unit {
@@ -771,7 +675,7 @@ func derivedOperationAdmissionContract(): Unit {
         ) == 3, "rolled-back admission leaves its identity and sequence available for retry")
         expect(store.markExecuting(
             firstOperation, runId, childPlan, 5, false
-        ).isOk() && settleFixtureDerived(store, firstOperation, childPlan, runId, parentOperation, VNextOperationReceipt(
+        ).isOk() && settleFixtureDerived(store, firstOperation, childPlan, runId, parentOperation, OperationReceipt(
                 "receipt-derived-child-1", firstOperation, OperationOutcome.Completed,
                 objectValue([ValueField("content", textValue("ok"))]), objectValue([]), 6
             )
@@ -784,91 +688,6 @@ func derivedOperationAdmissionContract(): Unit {
         ) == beforeRevision && database.query("PRAGMA foreign_key_check").isEmpty(),
             "derived admission preserves conversation history and database integrity")
     } finally { database.close() }
-}
-
-func v6ToV16MigrationContract(): Unit {
-    let root = Directory.createTemp(getVariable("TMPDIR").getOrDefault({ => "/tmp" })).toString()
-    let path = root + "/v6.db"
-    let seed = SqliteDatabase(path)
-    try {
-        removePlanExecutionSchema(seed)
-        removeV10Schema(seed)
-        // Build an exact pre-v7 shape from the preceding schema: the fresh
-        // database already contains every v1-v6 object, so remove only v7's
-        // additive tables and set the historical version marker.
-        seed.execute("DROP TABLE decision_operations")
-        seed.execute("DROP TABLE canonical_decision_items")
-        seed.execute("DROP TABLE model_decision_usage")
-        seed.execute("DROP TABLE model_decision_blocks")
-        seed.execute("DROP TABLE model_decisions")
-        seed.execute("DROP TABLE model_attempts")
-        seed.execute("DROP TABLE app_run_event_heads")
-        seed.execute("ALTER TABLE app_run_events RENAME TO app_run_events_v8")
-        seed.execute(
-            "CREATE TABLE app_run_events (run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE," +
-                "sequence INTEGER NOT NULL,payload TEXT NOT NULL,accounting INTEGER NOT NULL," +
-                "created_at_millis INTEGER NOT NULL,PRIMARY KEY(run_id,sequence))"
-        )
-        seed.execute("DROP TABLE app_run_events_v8")
-        dropSchema28HistoricalFixtureTable(seed)
-        seed.execute("PRAGMA user_version=6")
-    } finally { seed.close() }
-
-    let migrated = SqliteDatabase(path)
-    try {
-        expect(migrated.scalarInt("PRAGMA user_version") == 29,
-            "v6 database migrates through schema v7 to v29")
-        expect(migrated.scalarInt(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (" +
-                "'model_attempts','model_decisions','model_decision_blocks'," +
-                "'model_decision_usage','canonical_decision_items','decision_operations')"
-        ) == 6, "v6 to v8 creates every Model Attempt Runtime table")
-        expect(migrated.query("PRAGMA foreign_key_check").isEmpty(),
-            "v6 to v8 migration passes foreign-key validation")
-    } finally { migrated.close() }
-}
-
-func v7ToV16MigrationContract(): Unit {
-    let root = Directory.createTemp(getVariable("TMPDIR").getOrDefault({ => "/tmp" })).toString()
-    let path = root + "/v7.db"
-    let seed = SqliteDatabase(path)
-    try {
-        removePlanExecutionSchema(seed)
-        removeV10Schema(seed)
-        seed.execute("DROP TABLE app_run_event_heads")
-        seed.execute("ALTER TABLE app_run_events RENAME TO app_run_events_v8")
-        seed.execute(
-            "CREATE TABLE app_run_events (run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE," +
-                "sequence INTEGER NOT NULL,payload TEXT NOT NULL,accounting INTEGER NOT NULL," +
-                "created_at_millis INTEGER NOT NULL,PRIMARY KEY(run_id,sequence))"
-        )
-        seed.execute("DROP TABLE app_run_events_v8")
-        seed.execute("ALTER TABLE model_attempts DROP COLUMN provider_terminal_at_millis")
-        seed.execute("ALTER TABLE model_attempts DROP COLUMN dispatch_started_at_millis")
-        seed.execute("ALTER TABLE model_attempts DROP COLUMN replay_barrier")
-        seed.execute("ALTER TABLE model_attempts DROP COLUMN dispatch_state")
-        seed.execute("ALTER TABLE model_attempts DROP COLUMN wire_policy_digest")
-        seed.execute("ALTER TABLE model_attempts DROP COLUMN semantic_request_digest")
-        seed.execute("ALTER TABLE model_attempts DROP COLUMN transcript_snapshot")
-        dropSchema28HistoricalFixtureTable(seed)
-        seed.execute("PRAGMA user_version=7")
-    } finally { seed.close() }
-    let migrated = SqliteDatabase(path)
-    try {
-        expect(migrated.scalarInt("PRAGMA user_version") == 29,
-            "v7 database migrates through schema v8 to v29")
-        expect(migrated.scalarInt(
-            "SELECT COUNT(*) FROM pragma_table_info('app_run_events') WHERE name IN (" +
-                "'sequence_start','sequence_end','event_class','stream_key','delta_count','char_count')"
-        ) == 6, "v7 to v8 adds stream retention metadata")
-        expect(migrated.scalarInt(
-            "SELECT COUNT(*) FROM pragma_table_info('model_attempts') WHERE name IN (" +
-                "'semantic_request_digest','wire_policy_digest','dispatch_state','replay_barrier'," +
-                "'dispatch_started_at_millis','provider_terminal_at_millis','transcript_snapshot')"
-        ) == 7, "v7 to v29 adds model attempt dispatch, replay and transcript metadata")
-        expect(migrated.query("PRAGMA foreign_key_check").isEmpty(),
-            "v7 to v8 migration passes foreign-key validation")
-    } finally { migrated.close() }
 }
 
 func modelDecisionDurabilityContract(): Unit {
@@ -1040,20 +859,20 @@ func modelDecisionDurabilityContract(): Unit {
             immutablePlan.required(3) == "receipt-decision-operation-1" &&
             immutablePlan.required(4) == "result-decision-operation-1" &&
             database.query(
-                "SELECT state,revision FROM operation_state_registers " +
-                    "WHERE operation_id='decision-operation-1'"
+                "SELECT state,revision FROM operations " +
+                    "WHERE id='decision-operation-1'"
             )[0].required(0) == "prepared",
             "Operation effect record freezes implementation and reserved result identities")
         expect(operation.waitForApproval(
             operationId, RunId("decision-run")
         ).isOk() && database.query(
-            "SELECT state FROM operation_state_registers " +
-                "WHERE operation_id='decision-operation-1'"
+            "SELECT state FROM operations " +
+                "WHERE id='decision-operation-1'"
         )[0].required(0) == "waiting_approval" && database.query(
             "SELECT normalized_plan FROM operation_effect_records " +
                 "WHERE operation_id='decision-operation-1'"
         )[0].required(0) == immutablePlan.required(0),
-            "Operation state advances in a separate register without mutating its fact")
+            "Operation state advances directly on operations without mutating its immutable effect record")
 
         let abandoned = DurableModelAttempt(
             ModelAttemptId("attempt-abandoned"), SemanticModelRequestId("request-abandoned"),
@@ -1661,39 +1480,36 @@ func recoveryPlannerContract(database: SqliteDatabase): Unit {
         RecoveryActionKind.RequestApprovalOnce,
         "C2 prepared Operation requests approval exactly once"
     )
-    let pendingApprovalId = ApprovalId("legacy-approval-recovery-operation")
-    let approvalBoundary = withLegacyRunContinuationProjection(
-        sealDurableRunContinuation(DurableRunContinuationV1(
-            RunId("recovery-run"), LaneId("main"), SemanticTurnId("recovery-turn"), 1,
-            RunExecutionPhase.WaitingApproval(DurablePhaseState(objectValue([]))),
-            CompositionSnapshotId("recovery-composition"),
-            ModelLaneSnapshotId("recovery-model-lane"),
-            pendingOperationId: Some(operationId),
-            pendingApprovalId: Some(pendingApprovalId),
-            workDebt: WorkDebtSnapshot(
-                unsettledOperations: [operationId],
-                pendingApprovals: [pendingApprovalId]
+    let pendingApprovalId = ApprovalId("approval-recovery-operation")
+    let approvalBoundary = sealRunContinuation(RunContinuation(
+        RunId("recovery-run"), LaneId("main"), SemanticTurnId("recovery-turn"), 1,
+        RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+            pendingApprovalId,
+            ApprovalRequest(
+                operationId,
+                "recovery-call",
+                "mutate",
+                Capability(CapabilityKind.WorkspaceWrite, resource: "/workspace"),
+                sessionId: "recovery-thread",
+                argumentHash: plan.bindingDigest
             )
         )),
-        "{\"fixture\":\"waiting-approval\"}"
-    )
-    database.execute(
-        "INSERT INTO run_continuations(" +
-            "run_id,schema_version,revision,phase,payload,digest,updated_commit_sequence" +
-            ") VALUES (?,?,?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET " +
-            "schema_version=excluded.schema_version,revision=excluded.revision," +
-            "phase=excluded.phase,payload=excluded.payload,digest=excluded.digest," +
-            "updated_commit_sequence=excluded.updated_commit_sequence",
-        [
-            SqlParameter.Text("recovery-run"), SqlParameter.Int64Value(1),
-            SqlParameter.Int64Value(1), SqlParameter.Text("waiting_approval"),
-            SqlParameter.Text(encodeDurableRunContinuation(approvalBoundary)),
-            SqlParameter.Text(approvalBoundary.digest), SqlParameter.Int64Value(1)
-        ]
-    )
+        CompositionSnapshotId("recovery-composition"),
+        ModelLaneSnapshotId("recovery-model-lane"),
+        request: Some(RunRequestSnapshot("recovery-model", "recover"))
+    ))
+    database.transaction { transaction =>
+        let _ = persistContinuation(
+            transaction, ThreadId("recovery-thread"), Some(1), approvalBoundary, 22
+        )
+    }
     expect(planner.inspect(ThreadId("recovery-thread")).isEmpty(),
         "canonical WaitingApproval register is a stable recovery boundary")
-    database.execute("DELETE FROM run_continuations WHERE run_id='recovery-run'")
+    database.transaction { transaction =>
+        let _ = removeContinuation(
+            transaction, ThreadId("recovery-thread"), RunId("recovery-run"), Some(2), 23
+        )
+    }
     operationStore.recordApproval(
         "rejected-approval", operationId, RunId("recovery-run"), plan,
         CapabilitySet(), false, "user"
@@ -2011,11 +1827,10 @@ func durableThreadCoordinatorContract(database: SqliteDatabase): Unit {
                 createdAtMillis: 13
             )
         ),
-        VNextOperationReceipt(
+        OperationReceipt(
             "durable-receipt", operationId, OperationOutcome.Completed,
             objectValue([ValueField("ok", boolValue(true))]), objectValue([]), 13
-        ),
-        "running"
+        )
     )
     match (toolResult) {
         case SemanticCommitDecision.Rejected(error) => println("STORE_ORDINARY_RECEIPT_DIAGNOSTIC " + error.describe())
@@ -2028,7 +1843,7 @@ func durableThreadCoordinatorContract(database: SqliteDatabase): Unit {
         "INSERT INTO operations VALUES ('unknown-operation','durable-run','durable-call'," +
             sqliteText(durableCoordinatorEncodedPlan(true)) + ",'capability','resource','external_mutation','never',NULL,'executing',1)"
     )
-    let unknownReceipt = VNextOperationReceipt(
+    let unknownReceipt = OperationReceipt(
         "unknown-receipt", OperationId("unknown-operation"),
         OperationOutcome.Unknown,
         objectValue([ValueField("cause", textValue("transport lost"))]),
@@ -2063,6 +1878,13 @@ func durableThreadCoordinatorContract(database: SqliteDatabase): Unit {
 func isStoreCommitted(decision: SemanticCommitDecision): Bool {
     match (decision) {
         case SemanticCommitDecision.Committed(_, _) => true
+        case _ => false
+    }
+}
+
+func isStoreResolutionCommitted(outcome: OperationResolutionOutcome): Bool {
+    match (outcome) {
+        case OperationResolutionOutcome.Committed(_, _, _) => true
         case _ => false
     }
 }
@@ -2111,65 +1933,130 @@ func threadCodecContract(): Unit {
 }
 
 func operationCommitContract(database: SqliteDatabase): Unit {
-    database.transaction { transaction =>
-        transaction.execute(
-            "INSERT INTO threads VALUES ('operation-thread',7,'workspace','open',3,'turn')"
+    let sink = SqliteThreadCommitSink(database)
+    let threadId = ThreadId("operation-thread")
+    let turnId = SemanticTurnId("op-commit-turn")
+    let runId = RunId("op-commit-run")
+    let coordinator = ThreadCoordinator(sink.createThread(threadId, "workspace"), sink)
+    let active = coordinator.startTurn(
+        turnId, runId, ItemId("op-commit-user"),
+        ThreadItemContent.UserMessage(textMessageParts("commit atomicity")),
+        createdAtMillis: 1
+    ).value().getOrThrow()
+    let callCommitted = coordinator.commit(ResultEnvelope(
+        threadId, turnId, runId, active.activeEpoch, 1,
+        ThreadItemDraft(
+            ItemId("op-commit-call"),
+            ThreadItemContent.ToolCall(
+                CanonicalToolCallId("op-commit-call"), "write", objectValue([])
+            ),
+            ItemProvenance("model", runId: Some(runId)),
+            createdAtMillis: 2
         )
-        transaction.execute(
-            "INSERT INTO turns VALUES ('turn','operation-thread',1,'active','user','run')"
+    ))
+    expect(isStoreCommitted(callCommitted), "operation commit contract commits ToolCall")
+    database.execute(
+        "INSERT INTO operations VALUES ('op-commit-operation','op-commit-run','op-commit-call'," +
+            sqliteText(durableCoordinatorEncodedPlan(false)) + ",'capability','resource','read_only','safe',NULL,'executing',1)"
+    )
+    let revisionBefore = database.scalarInt(
+        "SELECT revision FROM threads WHERE id='operation-thread'"
+    )
+    let opId = OperationId("op-commit-operation")
+    let conflicting = coordinator.commitOperationResult(
+        ResultEnvelope(
+            threadId, turnId, runId, active.activeEpoch, 2,
+            ThreadItemDraft(
+                ItemId("op-commit-call"),
+                ThreadItemContent.ToolResult(
+                    CanonicalToolCallId("op-commit-call"), opId,
+                    "receipt-conflict", objectValue([ValueField("result", textValue("done"))]), false
+                ),
+                ItemProvenance("operation", runId: Some(runId), operationId: Some(opId)),
+                createdAtMillis: 3
+            )
+        ),
+        OperationReceipt(
+            "receipt-conflict", opId, OperationOutcome.Completed,
+            objectValue([ValueField("result", textValue("done"))]), objectValue([]), 3
         )
-        transaction.execute(
-            "INSERT INTO items VALUES ('user','operation-thread','turn',1,'user_message','{}','{}',0)"
-        )
-        transaction.execute(
-            "INSERT INTO items VALUES ('call','operation-thread','turn',2,'tool_call','{}','{}',0)"
-        )
-        transaction.execute(
-            "INSERT INTO runs(id,thread_id,turn_id,epoch,state,lane_snapshot,skill_snapshot,budget,usage," +
-                "started_at_millis,finished_at_millis,cancellation_reason) VALUES " +
-                "('run','operation-thread','turn',1,'running','{}','{}','{}','{}',0,NULL,NULL)"
-        )
-        transaction.execute(
-            "INSERT INTO operations VALUES ('operation','run','call','{}','{}','{}','workspace_mutation','never',NULL,'executing',1)"
-        )
-    }
-    let store = AgentStore(database)
-    let conflicting = operationCommit("call", "receipt-conflict")
-    var failed = false
-    try { store.commitOperationResult(conflicting) } catch (_: Exception) { failed = true }
-    expect(failed, "conflicting canonical item injects a post-receipt failure")
+    )
+    expect(!isStoreCommitted(conflicting), "conflicting canonical item rejects through production commit path")
     expect(database.scalarInt(
-        "SELECT COUNT(*) FROM operation_receipts WHERE operation_id='operation'"
+        "SELECT COUNT(*) FROM operation_receipts WHERE operation_id='op-commit-operation'"
     ) == 0, "receipt insertion rolls back with later semantic failure")
     expect(database.query(
-        "SELECT state FROM operations WHERE id='operation'"
+        "SELECT state FROM operations WHERE id='op-commit-operation'"
     )[0].required(0) == "executing", "operation transition rolls back with receipt")
     expect(database.scalarInt(
         "SELECT revision FROM threads WHERE id='operation-thread'"
-    ) == 7, "thread revision is unchanged after atomic failure")
+    ) == revisionBefore, "thread revision is unchanged after atomic failure")
 
-    store.commitOperationResult(operationCommit("result", "receipt"))
+    // Genuine SQLite-level post-receipt rollback atomicity: use a fresh ItemId that passes
+    // ThreadCoordinator's in-memory checks and enters SqliteThreadCommitSink, then fail on
+    // INSERT INTO items so insertOperationReceipt + updateOperationState roll back atomically!
+    database.execute("CREATE TRIGGER op_commit_block_item BEFORE INSERT ON items WHEN NEW.id='op-commit-db-fail-result' BEGIN SELECT RAISE(ABORT,'injected_item_insert_failure'); END")
+    let dbFailed = coordinator.commitOperationResult(
+        ResultEnvelope(
+            threadId, turnId, runId, active.activeEpoch, 2,
+            ThreadItemDraft(
+                ItemId("op-commit-db-fail-result"),
+                ThreadItemContent.ToolResult(
+                    CanonicalToolCallId("op-commit-call"), opId,
+                    "receipt-db-rollback", objectValue([ValueField("result", textValue("rollback"))]), false
+                ),
+                ItemProvenance("operation", runId: Some(runId), operationId: Some(opId)),
+                createdAtMillis: 3
+            )
+        ),
+        OperationReceipt(
+            "receipt-db-rollback", opId, OperationOutcome.Completed,
+            objectValue([ValueField("result", textValue("rollback"))]), objectValue([]), 3
+        )
+    )
+    database.execute("DROP TRIGGER op_commit_block_item")
+    expect(!isStoreCommitted(dbFailed), "SQLite-level failure rejects commitOperationResult")
     expect(database.scalarInt(
-        "SELECT COUNT(*) FROM operation_receipts WHERE operation_id='operation'"
+        "SELECT COUNT(*) FROM operation_receipts WHERE operation_id='op-commit-operation'"
+    ) == 0, "SQLite trigger failure rolls back inserted OperationReceipt atomically")
+    expect(database.query(
+        "SELECT state FROM operations WHERE id='op-commit-operation'"
+    )[0].required(0) == "executing", "SQLite trigger failure rolls back Operation state atomically")
+    expect(database.scalarInt(
+        "SELECT revision FROM threads WHERE id='operation-thread'"
+    ) == revisionBefore, "SQLite trigger failure leaves thread revision unchanged")
+
+    let committed = coordinator.commitOperationResult(
+        ResultEnvelope(
+            threadId, turnId, runId, active.activeEpoch, 2,
+            ThreadItemDraft(
+                ItemId("op-commit-result"),
+                ThreadItemContent.ToolResult(
+                    CanonicalToolCallId("op-commit-call"), opId,
+                    "op-commit-receipt", objectValue([ValueField("result", textValue("done"))]), false
+                ),
+                ItemProvenance("operation", runId: Some(runId), operationId: Some(opId)),
+                createdAtMillis: 4
+            )
+        ),
+        OperationReceipt(
+            "op-commit-receipt", opId, OperationOutcome.Completed,
+            objectValue([ValueField("result", textValue("done"))]), objectValue([]), 4
+        )
+    )
+    expect(isStoreCommitted(committed), "production commit path commits receipt, operation, ToolResult, and revision")
+    expect(database.scalarInt(
+        "SELECT COUNT(*) FROM operation_receipts WHERE operation_id='op-commit-operation'"
     ) == 1, "receipt commits exactly once")
     expect(database.query(
-        "SELECT state FROM operations WHERE id='operation'"
+        "SELECT state FROM operations WHERE id='op-commit-operation'"
     )[0].required(0) == "committed", "operation and receipt commit together")
     expect(database.query(
-        "SELECT kind FROM items WHERE id='result'"
+        "SELECT kind FROM items WHERE id='op-commit-result'"
     )[0].required(0) == "tool_result", "canonical ToolResult commits with receipt")
     expect(database.scalarInt(
         "SELECT revision FROM threads WHERE id='operation-thread'"
-    ) == 8, "Thread revision advances in the same transaction")
-}
-
-func operationCommit(itemId: String, receiptId: String): OperationSemanticCommit {
-    OperationSemanticCommit(
-        "operation", "run", receiptId, OperationOutcome.Completed,
-        "done", "verified", itemId, "operation-thread", "turn", 3,
-        "{\"result\":\"done\"}", "{\"operationId\":\"operation\"}",
-        1, 7, "running"
-    )
+    ) == revisionBefore + 1, "Thread revision advances in the same transaction")
 }
 
 func semanticStoreContract(database: SqliteDatabase): Unit {
@@ -2190,114 +2077,87 @@ func semanticStoreContract(database: SqliteDatabase): Unit {
                 "('semantic-run','semantic-thread','semantic-turn',1,'running','{}','{}','{}','{}',1,NULL,NULL)"
         )
     }
-    let store = SqliteSemanticStore(database)
-    let first = sealDurableRunContinuation(semanticContinuation(
-        RunExecutionPhase.Accepted(DurablePhaseState(objectValue([
-            ValueField("input_claim", textValue("semantic-user"))
-        ])))
-    ))
-    let committed = store.transact(
-        TransactionPreconditions(
-            ThreadId("semantic-thread"), 0, RunId("semantic-run"), 0
-        ),
-        DurableWriteSet(
-            continuation: Some(first),
-            auditEntries: [SemanticAuditEntry(
-                "run.accepted", objectValue([ValueField("source", textValue("contract"))]), 10
-            )],
-            appEvents: [
-                SemanticAppEvent(
-                    "semantic-event-1", "run.accepted",
-                    objectValue([ValueField("run_id", textValue("semantic-run"))]), 10
-                ),
-                SemanticAppEvent(
-                    "semantic-event-2", "run.phase_changed",
-                    objectValue([ValueField("phase", textValue("accepted"))]), 11
-                )
-            ]
+    let threadId = ThreadId("semantic-thread")
+    let runId = RunId("semantic-run")
+    let first = sealRunContinuation(semanticContinuation(RunExecutionPhase.Accepted(AcceptedPhaseData())))
+    let pos1 = database.transaction { transaction =>
+        let pos = persistContinuation(transaction, threadId, Some(0), first, 10)
+        insertAuditEvent(
+            transaction, Some(threadId), Some(runId), None, "run.accepted",
+            encodeStoredValue(objectValue([ValueField("source", textValue("contract"))])), 10,
+            pos.commitSequence
         )
-    )
-    expect(committed.isOk(), "semantic transaction commits")
-    let receipt = committed.value().getOrThrow()
-    expect(receipt.commitSequence == 1 && receipt.continuationRevision == 1,
-        "semantic transaction allocates first sequence and continuation revision")
+        pos
+    }
+    expect(pos1.commitSequence == 1 && pos1.revision == 1,
+        "unified persistContinuation allocates first sequence and continuation revision")
     expect(database.scalarInt(
         "SELECT COUNT(*) FROM run_continuation_facts WHERE run_id='semantic-run'"
     ) == 1 && database.scalarInt(
+        "SELECT COUNT(*) FROM run_continuations WHERE run_id='semantic-run' AND revision=1"
+    ) == 1 && database.scalarInt(
         "SELECT COUNT(*) FROM audit_events WHERE thread_id='semantic-thread' AND commit_sequence=1"
     ) == 1 && database.scalarInt(
-        "SELECT COUNT(*) FROM app_event_outbox WHERE thread_id='semantic-thread' AND commit_sequence=1"
-    ) == 2, "fact, register, audit and outbox commit atomically")
-    let restored = store.continuation(RunId("semantic-run"))
-    expect(restored.isOk() && restored.value().getOrThrow().digest == first.digest,
-        "sealed continuation round-trips canonically")
-    let stale = store.transact(
-        TransactionPreconditions(ThreadId("semantic-thread"), 0, RunId("semantic-run"), 1),
-        DurableWriteSet(auditEntries: [SemanticAuditEntry(
-            "stale", objectValue([]), 12
-        )])
-    )
-    expect(stale.isError() && stale.error().getOrThrow().kind == AgentErrorKind.Conflict,
-        "stale Thread revision is rejected as a conflict")
-    expect(database.scalarInt(
-        "SELECT COUNT(*) FROM audit_events WHERE thread_id='semantic-thread'"
-    ) == 1, "conflicting transaction leaves no partial audit write")
-
-    let second = sealDurableRunContinuation(semanticContinuation(
-        RunExecutionPhase.ContextCompiling(DurablePhaseState(objectValue([
-            ValueField("manifest_reservation", textValue("manifest-1"))
-        ])))
-    ))
-    let advanced = store.transact(
-        TransactionPreconditions(ThreadId("semantic-thread"), 1, RunId("semantic-run"), 1),
-        DurableWriteSet(
-            continuation: Some(second),
-            appEvents: [SemanticAppEvent(
-                "semantic-event-3", "run.phase_changed",
-                objectValue([ValueField("phase", textValue("context_compiling"))]), 13
-            )]
-        )
-    )
-    expect(advanced.isOk() && advanced.value().getOrThrow().commitSequence == 2,
-        "per-Thread commit sequence is strictly increasing")
-    let pending = store.pendingOutbox(ThreadId("semantic-thread"), 0)
-    expect(pending.isOk() && pending.value().getOrThrow().size == 3 &&
-        pending.value().getOrThrow()[0].event.eventId == "semantic-event-1" &&
-        pending.value().getOrThrow()[2].event.eventId == "semantic-event-3",
-        "outbox preserves transaction and ordinal order")
-    let duplicate = store.transact(
-        TransactionPreconditions(ThreadId("semantic-thread"), 2, RunId("semantic-run"), 2),
-        DurableWriteSet(appEvents: [SemanticAppEvent(
-            "semantic-event-3", "duplicate", objectValue([]), 14
-        )])
-    )
-    expect(duplicate.isError() && database.scalarInt(
         "SELECT revision FROM threads WHERE id='semantic-thread'"
-    ) == 2, "duplicate App event rolls back without advancing Thread revision")
-    expect(store.acknowledgeOutbox(ThreadId("semantic-thread"), 1).isOk(),
-        "outbox delivery acknowledgement succeeds")
-    expect(store.pendingOutbox(ThreadId("semantic-thread"), 0).value().getOrThrow().size == 1,
-        "acknowledged outbox rows are derived delivery state only")
+    ) == 0, "fact, pointer register, and audit commit atomically without mutating thread revision")
+    let restored = database.transaction { tx => loadRunContinuation(tx, runId) }
+    expect(restored.isSome() && restored.getOrThrow().digest == first.digest,
+        "sealed continuation round-trips canonically through Option B pointer JOIN")
 
-    let canonical = encodeDurableRunContinuation(second)
+    var staleRejected = false
+    try {
+        database.transaction { transaction =>
+            let _ = persistContinuation(transaction, threadId, Some(0), first, 12)
+        }
+    } catch (_: Exception) { staleRejected = true }
+    expect(staleRejected && database.scalarInt(
+        "SELECT COUNT(*) FROM run_continuation_facts WHERE run_id='semantic-run'"
+    ) == 1, "stale continuation revision is rejected atomically")
+
+    let second = sealRunContinuation(semanticContinuation(
+        RunExecutionPhase.ContextCompiling(ContextCompilingPhaseData(reason: "initial"))
+    ))
+    let pos2 = database.transaction { transaction =>
+        persistContinuation(transaction, threadId, Some(1), second, 13)
+    }
+    expect(pos2.commitSequence == 2 && pos2.revision == 2,
+        "per-Thread commit sequence and continuation revision advance monotonically")
+
+    // Tombstone removal deletes live pointer register but preserves monotonic revision on recreate.
+    let removedPos = database.transaction { transaction =>
+        removeContinuation(transaction, threadId, runId, Some(2), 14)
+    }
+    expect(removedPos.revision == 3 && removedPos.commitSequence == 3 &&
+        database.scalarInt("SELECT COUNT(*) FROM run_continuations WHERE run_id='semantic-run'") == 0 &&
+        database.scalarInt("SELECT COUNT(*) FROM run_continuation_facts WHERE run_id='semantic-run'") == 3,
+        "removeContinuation appends tombstone fact and clears live pointer register")
+    let recreated = database.transaction { transaction =>
+        persistContinuation(transaction, threadId, Some(3), second, 15)
+    }
+    expect(recreated.revision == 4 && recreated.commitSequence == 4,
+        "recreating continuation after tombstone never resets revision")
+
+    let canonical = encodeRunContinuation(second)
     database.execute(
-        "UPDATE run_continuations SET payload='corrupt' WHERE run_id='semantic-run'"
+        "UPDATE run_continuation_facts SET payload='corrupt' WHERE run_id='semantic-run' AND revision=4"
     )
-    let corrupt = store.continuation(RunId("semantic-run"))
-    expect(corrupt.isError() &&
-        corrupt.error().getOrThrow().kind == AgentErrorKind.RecoveryRequired,
-        "corrupt continuation fails closed as RecoveryRequired")
+    var corruptRejected = false
+    try {
+        let _ = database.transaction { tx => loadRunContinuation(tx, runId) }
+    } catch (_: Exception) { corruptRejected = true }
+    expect(corruptRejected, "corrupt continuation fact fails closed on load")
     database.execute(
-        "UPDATE run_continuations SET payload=? WHERE run_id='semantic-run'",
+        "UPDATE run_continuation_facts SET payload=? WHERE run_id='semantic-run' AND revision=4",
         [SqlParameter.Text(canonical)]
     )
 }
 
-func semanticContinuation(phase: RunExecutionPhase): DurableRunContinuationV1 {
-    DurableRunContinuationV1(
+func semanticContinuation(phase: RunExecutionPhase): RunContinuation {
+    RunContinuation(
         RunId("semantic-run"), LaneId("main"), SemanticTurnId("semantic-turn"),
         0, phase, CompositionSnapshotId("composition-1"),
-        ModelLaneSnapshotId("model-lane-1")
+        ModelLaneSnapshotId("model-lane-1"),
+        request: Some(RunRequestSnapshot("semantic-model", "semantic prompt"))
     )
 }
 
@@ -2336,60 +2196,34 @@ func inboxStepContract(database: SqliteDatabase): Unit {
         InboxEntryId("unknown-lane-entry"), ThreadId("inbox-thread"), LaneId("missing"),
         InboxEntryKind.Steering, objectValue([])
     )).isError(), "Inbox enqueue rejects an unknown Lane before persistence")
-    let continuation = sealDurableRunContinuation(DurableRunContinuationV1(
+    database.transaction { transaction =>
+        transaction.execute(
+            "INSERT INTO items(id,thread_id,turn_id,ordinal,kind,payload,provenance,created_at_millis) " +
+                "VALUES ('inbox-accepted','inbox-thread','inbox-turn',1,'user_message',?,?,3)",
+            [
+                SqlParameter.Text(encodeStoredThreadContent(
+                    ThreadItemContent.UserMessage(textMessageParts("first prompt"))
+                )),
+                SqlParameter.Text(encodeStoredProvenance(ItemProvenance("user")))
+            ]
+        )
+        transaction.execute("UPDATE threads SET revision=1,next_item_ordinal=2 WHERE id='inbox-thread'")
+    }
+    expect(SqliteContextManifestStore(database).ensureModelStep(
+        RunId("inbox-run"), ThreadId("inbox-thread"), LaneId("main"),
+        SemanticTurnId("inbox-turn"), StepId("inbox-step-1"), 0,
+        None, None, 3
+    ).isOk(), "initial model Step persists cleanly")
+    let initialCont = sealRunContinuation(RunContinuation(
         RunId("inbox-run"), LaneId("main"), SemanticTurnId("inbox-turn"), 0,
-        RunExecutionPhase.Accepted(DurablePhaseState(objectValue([
-            ValueField("claimed_entry_id", textValue("inbox-entry-1")),
-            ValueField("accepted_item_id", textValue("inbox-accepted"))
-        ]))),
+        RunExecutionPhase.Accepted(AcceptedPhaseData()),
         CompositionSnapshotId("inbox-composition"),
-        ModelLaneSnapshotId("inbox-model-lane")
+        ModelLaneSnapshotId("inbox-model-lane"),
+        request: Some(RunRequestSnapshot("recovery-model", "first prompt"))
     ))
-    let request = InboxClaimRequest(
-        first.id, StepId("inbox-step-1"), RunId("inbox-run"),
-        SemanticTurnId("inbox-turn"), ItemId("inbox-accepted"),
-        0, 0, continuation, 3
-    )
-    let claimed = store.claim(request)
-    expect(claimed.isOk() && store.claim(request).isOk() &&
-        database.query(
-            "SELECT status,claimed_step_id FROM lane_inbox_entries WHERE id='inbox-entry-1'"
-        )[0].required(0) == "claimed" &&
-        database.scalarInt("SELECT COUNT(*) FROM step_records WHERE id='inbox-step-1'") == 1 &&
-        database.scalarInt("SELECT COUNT(*) FROM items WHERE id='inbox-accepted'") == 1 &&
-        database.scalarInt("SELECT COUNT(*) FROM run_continuation_facts WHERE run_id='inbox-run'") == 1 &&
-        database.scalarInt("SELECT revision FROM threads WHERE id='inbox-thread'") == 1,
-        "Inbox claim atomically creates Step, accepted Item and continuation exactly once")
-
-    let secondContinuation = sealDurableRunContinuation(DurableRunContinuationV1(
-        RunId("inbox-run"), LaneId("main"), SemanticTurnId("inbox-turn"), 1,
-        RunExecutionPhase.Accepted(DurablePhaseState(objectValue([
-            ValueField("claimed_entry_id", textValue("inbox-entry-2"))
-        ]))),
-        CompositionSnapshotId("inbox-composition"),
-        ModelLaneSnapshotId("inbox-model-lane")
-    ))
-    let failed = store.claim(InboxClaimRequest(
-        steering.id, StepId("inbox-step-2"), RunId("inbox-run"),
-        SemanticTurnId("inbox-turn"), ItemId("inbox-accepted"),
-        1, 1, secondContinuation, 4
-    ))
-    expect(failed.isError() && database.query(
-        "SELECT status FROM lane_inbox_entries WHERE id='inbox-entry-2'"
-    )[0].required(0) == "queued" &&
-        database.scalarInt("SELECT COUNT(*) FROM step_records WHERE run_id='inbox-run'") == 1 &&
-        database.scalarInt("SELECT COUNT(*) FROM run_continuation_facts WHERE run_id='inbox-run'") == 1,
-        "failed claim rolls back Inbox, Step, Item and continuation together")
-    expect(store.settle(
-        StepId("inbox-step-1"), 1, StepStatus.Completed, 5
-    ).isOk() && database.query(
-        "SELECT status FROM lane_inbox_entries WHERE id='inbox-entry-1'"
-    )[0].required(0) == "applied" && database.query(
-        "SELECT status FROM step_records WHERE id='inbox-step-1'"
-    )[0].required(0) == "completed",
-        "Step settlement encloses the claimed Inbox entry")
-    expect(store.enqueue(first).value().getOrThrow() == InboxEnqueueOutcome.AlreadyApplied,
-        "terminal Inbox replay returns its explicit terminal state")
+    database.transaction { transaction =>
+        let _ = persistContinuation(transaction, ThreadId("inbox-thread"), Some(0), initialCont, 3)
+    }
     laneTreeContract(database)
     inboxLaneIsolationContract(database)
     compositionGraphContract(database)
@@ -2406,20 +2240,6 @@ func inboxLaneIsolationContract(database: SqliteDatabase): Unit {
         createdAtMillis: 8
     )
     expect(store.enqueue(reviewEntry).isOk(), "known child Lane accepts durable input")
-    let reviewContinuation = sealDurableRunContinuation(DurableRunContinuationV1(
-        RunId("inbox-run"), LaneId("review"), SemanticTurnId("inbox-turn"), 1,
-        RunExecutionPhase.Accepted(DurablePhaseState(objectValue([]))),
-        CompositionSnapshotId("inbox-composition"),
-        ModelLaneSnapshotId("inbox-model-lane")
-    ))
-    expect(store.claim(InboxClaimRequest(
-        reviewEntry.id, StepId("review-lane-step"), RunId("inbox-run"),
-        SemanticTurnId("inbox-turn"), ItemId("review-lane-accepted"),
-        1, 1, reviewContinuation, 9
-    )).isError() && database.query(
-        "SELECT status FROM lane_inbox_entries WHERE id='review-lane-entry'"
-    )[0].required(0) == "queued",
-        "Inbox claim rejects a Run bound to another Lane without consuming input")
 
     database.execute(
         "INSERT INTO threads(id,revision,workspace_id,status,next_item_ordinal,active_turn_id) " +
@@ -2753,9 +2573,8 @@ func contextManifestContract(database: SqliteDatabase): Unit {
     let recordedContext = store.recordContextReady(
         RunId("inbox-run"), secondManifest, 11
     )
-    expect(recordedContext.isOk() && decodeDurableRunContinuation(database.query(
-        "SELECT payload FROM run_continuations WHERE run_id='inbox-run'"
-    )[0].required(0)).stepOrdinal == 2,
+    let reloadedInbox = database.transaction { tx => loadRunContinuation(tx, RunId("inbox-run")) }
+    expect(recordedContext.isOk() && reloadedInbox.isSome() && reloadedInbox.getOrThrow().stepOrdinal == 2,
         "ContextReady recovery preserves a nonzero canonical Step ordinal" +
         if (recordedContext.isError()) { ": " + recordedContext.error().getOrThrow().describe() } else { "" })
     let canonical = database.query(
@@ -2772,43 +2591,12 @@ func contextManifestContract(database: SqliteDatabase): Unit {
     )
 }
 
-func removeV10Schema(database: SqliteDatabase): Unit {
-    database.execute("DROP TABLE derived_operation_admissions")
-    database.execute("ALTER TABLE run_continuations DROP COLUMN active_attempt_id")
-    database.execute("DROP TABLE legacy_run_continuation_imports")
-    database.execute("ALTER TABLE runs ADD COLUMN continuation TEXT")
-    database.execute("DROP TABLE lane_run_admissions")
-    database.execute("DROP TABLE team_messages")
-    database.execute("DROP TABLE team_tasks")
-    database.execute("DROP TABLE team_members")
-    database.execute("DROP TABLE teams")
-    database.execute("DROP TABLE run_composition_bindings")
-    database.execute("DROP TABLE composition_snapshots")
-    database.execute("DROP TRIGGER runs_bind_main_lane")
-    database.execute("DROP TRIGGER items_create_main_edge")
-    database.execute("DROP TRIGGER threads_create_main_lane")
-    database.execute("DROP TABLE run_lane_bindings")
-    database.execute("DROP TABLE item_tree_edges")
-    database.execute("DROP TABLE lanes")
-    database.execute("DROP TABLE context_manifests")
-    database.execute("DROP TABLE prompt_contribution_artifacts")
-    database.execute("DROP TABLE step_records")
-    database.execute("DROP TABLE lane_inbox_entries")
-    database.execute("DROP TABLE operation_state_registers")
-    database.execute("DROP TABLE operation_effect_records")
-    database.execute("DROP TABLE app_event_outbox")
-    database.execute("DROP TABLE run_continuation_facts")
-    database.execute("DROP TABLE run_continuations")
-    database.execute("DROP TABLE thread_commit_heads")
-    database.execute("ALTER TABLE audit_events DROP COLUMN commit_sequence")
-}
-
 func totalContinuationCrashContract(): Unit {
     let names = [
-        "accepted", "context_compiling", "context_ready", "model_ready",
+        "accepted", "context_compiling", "context_ready",
         "model_effect_pending", "model_settling", "decision_ready", "tool_batch_ready",
         "waiting_approval", "tool_effect_pending", "tool_settling", "waiting_external",
-        "checkpoint", "terminalizing"
+        "checkpoint", "suspended", "terminalizing"
     ]
     var index: Int64 = 0
     for (name in names) {
@@ -2821,52 +2609,44 @@ func totalContinuationCrashContract(): Unit {
         // Deterministic crash immediately before the transaction: reopening
         // observes neither a register nor an immutable partial fact.
         let before = SqliteDatabase(path)
-        expect(SqliteSemanticStore(before).continuation(
-            RunId("crash-run-" + name)
-        ).isError() && before.scalarInt(
+        let beforeLoaded = before.transaction { tx => loadRunContinuation(tx, RunId("crash-run-" + name)) }
+        expect(beforeLoaded.isNone() && before.scalarInt(
             "SELECT COUNT(*) FROM run_continuation_facts"
         ) == 0, "crash before " + name + " transaction exposes no partial phase")
         let continuation = crashContinuation(name)
         expect(interpretRunContinuation(continuation).isOk(),
             "phase interpreter handles " + name + " exhaustively")
-        let committed = SqliteSemanticStore(before).transact(
-            TransactionPreconditions(
-                ThreadId("crash-thread-" + name), 0,
-                RunId("crash-run-" + name), 0
-            ),
-            DurableWriteSet(
-                continuation: Some(continuation),
-                appEvents: [SemanticAppEvent(
-                    "crash-event-" + name, "run.phase_changed",
-                    objectValue([ValueField("phase", textValue(name))]), index
-                )]
-            )
-        )
-        expect(committed.isOk(), "phase transaction commits for " + name)
+        let ts = index
+        let committedPos = before.transaction { tx =>
+            persistContinuation(tx, ThreadId("crash-thread-" + name), Some(0), continuation, ts)
+        }
+        expect(committedPos.revision == 1 && committedPos.commitSequence == 1,
+            "phase transaction commits for " + name)
         before.close()
 
         // Deterministic crash immediately after COMMIT: reopening sees one
-        // exact sealed phase, one fact and one outbox record, never duplicates.
+        // exact sealed phase and one fact, never duplicates.
         let after = SqliteDatabase(path)
-        let recovered = SqliteSemanticStore(after).continuation(
-            RunId("crash-run-" + name)
-        )
-        expect(recovered.isOk() &&
-            runExecutionPhaseName(recovered.value().getOrThrow().phase) == name &&
-            recovered.value().getOrThrow().digest == continuation.digest &&
+        let recovered = after.transaction { tx => loadRunContinuation(tx, RunId("crash-run-" + name)) }
+        expect(recovered.isSome() &&
+            runExecutionPhaseName(recovered.getOrThrow().phase) == name &&
+            recovered.getOrThrow().digest == continuation.digest &&
             after.scalarInt("SELECT COUNT(*) FROM run_continuation_facts") == 1 &&
-            after.scalarInt("SELECT COUNT(*) FROM app_event_outbox") == 1,
+            after.scalarInt("SELECT COUNT(*) FROM run_continuations") == 1,
             "crash after " + name + " transaction restores exactly one phase")
         after.close()
         index += 1
     }
-    let invalidTerminal = sealDurableRunContinuation(phaseContinuation(
-        "invalid-terminal",
-        RunExecutionPhase.Terminalizing(DurablePhaseState(objectValue([]))),
-        workDebt: WorkDebtSnapshot(ownedTasks: [OwnedTaskId("unfinished")])
-    ))
-    expect(interpretRunContinuation(invalidTerminal).isError(),
-        "terminal phase is rejected until all WorkDebt converges")
+    var invalidTerminalRejected = false
+    try {
+        let _ = sealRunContinuation(phaseContinuation(
+            "invalid-terminal",
+            RunExecutionPhase.Terminalizing,
+            workDebt: WorkDebtSnapshot(ownedTasks: [OwnedTaskId("unfinished")])
+        ))
+    } catch (_: Exception) { invalidTerminalRejected = true }
+    expect(invalidTerminalRejected,
+        "terminal phase cannot even be constructed with remaining WorkDebt")
 }
 
 func seedContinuationRun(database: SqliteDatabase, name: String): Unit {
@@ -2905,122 +2685,136 @@ func seedContinuationRun(database: SqliteDatabase, name: String): Unit {
                 SqlParameter.Text("crash-turn-" + name)
             ]
         )
+        if (name == "model_effect_pending" || name == "model_settling") {
+            transaction.execute(
+                "INSERT INTO model_attempts(id,semantic_request_id,run_id,parent_attempt_id,attempt_no," +
+                    "lifecycle,policy,policy_reason,started_at_millis,last_activity_at_millis,completed_at_millis," +
+                    "provider_request_id,provider_response_id,failure_kind,semantic_request_digest,wire_policy_digest," +
+                    "dispatch_state,replay_barrier) VALUES (?,?,?,NULL,1,'created','{}','initial',100,100,NULL," +
+                    "'','','',?,?,'prepared','no_barrier')",
+                [
+                    SqlParameter.Text("attempt-" + name),
+                    SqlParameter.Text("request-" + name),
+                    SqlParameter.Text("crash-run-" + name),
+                    SqlParameter.Text("semantic-digest-" + name),
+                    SqlParameter.Text("wire-digest-" + name)
+                ]
+            )
+        }
     }
 }
 
-func crashContinuation(name: String): DurableRunContinuationV1 {
-    let state = DurablePhaseState(objectValue([
-        ValueField("self_contained_phase", textValue(name))
-    ]))
+func crashContinuation(name: String): RunContinuation {
     let value = match (name) {
-        case "accepted" => phaseContinuation(name, RunExecutionPhase.Accepted(state))
-        case "context_compiling" => phaseContinuation(name, RunExecutionPhase.ContextCompiling(state))
-        case "context_ready" => phaseContinuation(name, RunExecutionPhase.ContextReady(state))
-        case "model_ready" => phaseContinuation(name, RunExecutionPhase.ModelReady(state))
-        case "model_effect_pending" => phaseContinuation(
-            name, RunExecutionPhase.ModelEffectPending(state),
-            semanticRequestId: Some(SemanticModelRequestId("request-" + name)),
-            attemptId: Some(ModelAttemptId("attempt-" + name)),
-            decisionId: Some(ModelDecisionId("decision-" + name)),
-            usageId: Some(UsageRecordId("usage-" + name)),
-            workDebt: WorkDebtSnapshot(activeAttempts: [ModelAttemptId("attempt-" + name)])
+        case "accepted" => phaseContinuation(name, RunExecutionPhase.Accepted(AcceptedPhaseData()))
+        case "context_compiling" => phaseContinuation(
+            name, RunExecutionPhase.ContextCompiling(ContextCompilingPhaseData(reason: name))
         )
-        case "model_settling" => phaseContinuation(
-            name, RunExecutionPhase.ModelSettling(state),
-            attemptId: Some(ModelAttemptId("attempt-" + name)),
-            decisionId: Some(ModelDecisionId("decision-" + name)),
-            usageId: Some(UsageRecordId("usage-" + name)),
-            workDebt: WorkDebtSnapshot(activeAttempts: [ModelAttemptId("attempt-" + name)])
+        case "context_ready" => phaseContinuation(
+            name, RunExecutionPhase.ContextReady(ContextManifestId("manifest-" + name), None),
+            contextManifestId: Some(ContextManifestId("manifest-" + name))
         )
+        case "model_effect_pending" =>
+            let attemptId = ModelAttemptId("attempt-" + name)
+            let checkpoint = ModelCheckpoint(
+                SemanticModelRequestId("request-" + name),
+                objectValue([ValueField("model", textValue("crash-model"))]),
+                "semantic-digest-" + name,
+                "wire-digest-" + name,
+                attemptId,
+                attemptId,
+                ModelDecisionId("decision-" + name),
+                UsageRecordId("usage-" + name),
+                "crash-turn-" + name,
+                "stable-req-" + name,
+                100
+            )
+            phaseContinuation(name, RunExecutionPhase.ModelEffectPending(checkpoint))
+        case "model_settling" =>
+            let attemptId = ModelAttemptId("attempt-" + name)
+            let checkpoint = ModelCheckpoint(
+                SemanticModelRequestId("request-" + name),
+                objectValue([ValueField("model", textValue("crash-model"))]),
+                "semantic-digest-" + name,
+                "wire-digest-" + name,
+                attemptId,
+                attemptId,
+                ModelDecisionId("decision-" + name),
+                UsageRecordId("usage-" + name),
+                "crash-turn-" + name,
+                "stable-req-" + name,
+                100
+            )
+            phaseContinuation(name, RunExecutionPhase.ModelSettling(checkpoint))
         case "decision_ready" => phaseContinuation(
-            name, RunExecutionPhase.DecisionReady(state),
-            decisionId: Some(ModelDecisionId("decision-" + name))
+            name, RunExecutionPhase.DecisionReady(ModelDecisionId("decision-" + name), [])
         )
-        case "tool_batch_ready" => phaseContinuation(
-            name, RunExecutionPhase.ToolBatchReady(state),
-            toolBatch: Some(ToolBatchContinuation(
+        case "tool_batch_ready" =>
+            let batch = ToolBatchContinuation(
                 ToolBatchId("batch-" + name), 0, [OperationId("operation-" + name)]
-            ))
-        )
+            )
+            phaseContinuation(
+                name, RunExecutionPhase.ToolBatchReady(batch),
+                toolBatch: Some(batch)
+            )
         case "waiting_approval" =>
             let operation = OperationId("operation-" + name)
             let approval = ApprovalId("approval-" + name)
             phaseContinuation(
-                name, RunExecutionPhase.WaitingApproval(state),
-                operationId: Some(operation), approvalId: Some(approval),
-                workDebt: WorkDebtSnapshot(
-                    unsettledOperations: [operation], pendingApprovals: [approval]
-                )
+                name, RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+                    approval,
+                    ApprovalRequest(
+                        operation, "call-" + name, "write",
+                        Capability(CapabilityKind.WorkspaceWrite),
+                        sessionId: "crash-thread-" + name,
+                        argumentHash: "hash-" + name
+                    )
+                ))
             )
         case "tool_effect_pending" =>
-            let operation = OperationId("operation-" + name)
-            phaseContinuation(
-                name, RunExecutionPhase.ToolEffectPending(state),
-                operationId: Some(operation),
-                workDebt: WorkDebtSnapshot(unsettledOperations: [operation])
-            )
+            phaseContinuation(name, RunExecutionPhase.ToolEffectPending(OperationId("operation-" + name)))
         case "tool_settling" =>
-            let operation = OperationId("operation-" + name)
-            phaseContinuation(
-                name, RunExecutionPhase.ToolSettling(state),
-                operationId: Some(operation),
-                workDebt: WorkDebtSnapshot(unsettledOperations: [operation])
-            )
+            phaseContinuation(name, RunExecutionPhase.ToolSettling(OperationId("operation-" + name)))
         case "waiting_external" =>
             let handle = ExternalHandleId("external-" + name)
             phaseContinuation(
-                name, RunExecutionPhase.WaitingExternal(state),
-                external: Some(ExternalWaitState(handle, "remote_job", objectValue([
-                    ValueField("remote_id", textValue("remote-1"))
-                ]))),
-                workDebt: WorkDebtSnapshot(waitingExternal: [handle])
+                name, RunExecutionPhase.WaitingExternal(ExternalWaitState(
+                    handle, "remote_job", objectValue([
+                        ValueField("remote_id", textValue("remote-1"))
+                    ])
+                ))
             )
-        case "checkpoint" => phaseContinuation(name, RunExecutionPhase.Checkpoint(state))
-        case "terminalizing" => phaseContinuation(name, RunExecutionPhase.Terminalizing(state))
+        case "checkpoint" => phaseContinuation(name, RunExecutionPhase.Checkpoint(CheckpointPhaseData()))
+        case "suspended" => phaseContinuation(
+            name, RunExecutionPhase.Suspended(SuspensionReason.BudgetExceeded(
+                BudgetViolation(BudgetDimension.WorkTurns, 10, 10, "work turn limit reached")
+            ))
+        )
+        case "terminalizing" => phaseContinuation(name, RunExecutionPhase.Terminalizing)
         case _ => throw IllegalStateException("unknown crash continuation phase")
     }
-    sealDurableRunContinuation(value)
+    sealRunContinuation(value)
 }
 
 func phaseContinuation(
     name: String,
     phase: RunExecutionPhase,
-    semanticRequestId!: ?SemanticModelRequestId = None,
-    attemptId!: ?ModelAttemptId = None,
-    decisionId!: ?ModelDecisionId = None,
-    usageId!: ?UsageRecordId = None,
+    contextManifestId!: ?ContextManifestId = None,
     toolBatch!: ?ToolBatchContinuation = None,
-    operationId!: ?OperationId = None,
-    approvalId!: ?ApprovalId = None,
-    external!: ?ExternalWaitState = None,
     workDebt!: WorkDebtSnapshot = WorkDebtSnapshot()
-): DurableRunContinuationV1 {
-    DurableRunContinuationV1(
+): RunContinuation {
+    RunContinuation(
         RunId("crash-run-" + name), LaneId("main"),
         SemanticTurnId("crash-turn-" + name), 0, phase,
         CompositionSnapshotId("composition-" + name),
         ModelLaneSnapshotId("model-lane-" + name),
-        semanticRequestId: semanticRequestId,
-        attemptId: attemptId,
-        reservedDecisionId: decisionId,
-        reservedUsageId: usageId,
+        request: Some(RunRequestSnapshot("crash-model", "crash prompt")),
+        contextManifestId: contextManifestId,
         toolBatch: toolBatch,
-        pendingOperationId: operationId,
-        pendingApprovalId: approvalId,
-        waitingExternal: external,
         workDebt: workDebt
     )
 }
 
 func expect(condition: Bool, message: String): Unit {
     if (!condition) { throw IllegalStateException(message) }
-}
-
-// These historical fixtures start from a fresh current database and then
-// project the older schema. Its v28 destination table must be absent before
-// replaying the original v28 migration; canonical/legacy source rows remain.
-func dropSchema28HistoricalFixtureTable(seed: SqliteDatabase): Unit {
-    expect(seed.scalarInt("SELECT COUNT(*) FROM plugin_documents") == 0,
-        "owned historical migration fixture has no current plugin document rows to discard")
-    seed.execute("DROP TABLE plugin_documents")
 }

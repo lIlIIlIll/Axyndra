@@ -100,7 +100,8 @@ public class SqliteThreadRuntimeRegistry <: ThreadRuntimeRegistry {
                 threadId,
                 projector,
                 nowMillis,
-                continuationVerifier: continuationVerifier
+                continuationVerifier: continuationVerifier,
+                knownParentAllocation: knownParentAllocation
             )) {
                 case Result.Ok(value) => value
                 case Result.Err(error) => return Result.Err(error)
@@ -275,6 +276,7 @@ public class SqliteThreadRuntimeRegistry <: ThreadRuntimeRegistry {
                     if (entries[index].runtime.hasRetainedQueuedInputCache113()) {
                         return Result<Bool>.Err(AgentError(AgentErrorKind.RecoveryRequired,
                             "thread.registry_queued_cache_retained", "actual cached input aliases still require their retained owner")) }
+                    entries[index].runtime.releasePendingSuspendedLane()
                     entries.remove(at: index)
                     return Result.Ok(true)
                 }

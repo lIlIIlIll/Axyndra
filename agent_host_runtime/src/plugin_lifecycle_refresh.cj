@@ -5,8 +5,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_PLUGIN_LIFECYCLE_REFRESH_TOOL = "host.plugin.lifecycle.refresh"
 
@@ -68,7 +68,7 @@ class HostPluginLifecycleRefreshControl <: ToolExecutor {
 
     func refresh(control: HostServiceToolControl, service: HostPluginManagedService,
         targetContext: ToolInvocationContext, approval: ApprovalDecision,
-        budget: ExecutionBudget): Result<ToolInvocationResult> {
+        budget: ResourceLedger): Result<ToolInvocationResult> {
         let maintenance = match (service.refreshMaintenanceThread()) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value
         }

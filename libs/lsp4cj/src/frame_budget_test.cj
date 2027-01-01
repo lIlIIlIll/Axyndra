@@ -5,8 +5,8 @@ import std.io.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ObservedLspFrameBudget <: ProtocolFrameBudget {
     let active = AtomicInt64(0)

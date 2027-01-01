@@ -2,8 +2,8 @@ package logical_json_payload
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let ORDINARY_TOOL_PAYLOAD_SCHEMA = "axyndra.ordinary-tool-payload/v1"
 public let ORDINARY_TOOL_PAYLOAD_INPUT_MAX: Int64 = 2097152

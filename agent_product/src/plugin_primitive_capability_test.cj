@@ -8,8 +8,8 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func primitiveCapabilitySelection111(f:WorkflowChildFixture111,hub:AgentValue,
     task!:String="extension.invoke",digest!:String=""):AgentValue {

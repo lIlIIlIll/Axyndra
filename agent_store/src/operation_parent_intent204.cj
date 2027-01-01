@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One original canonical ParentIntent validator, shared by Operation and plan
 // admission inside the caller's existing transaction. Allocation is DATA-only;
@@ -174,7 +174,6 @@ func exactParentIntentEvidenceInTransaction204(
         let completed = transaction.query("SELECT receipt.id FROM operations child " +
             "JOIN operation_effect_records effect ON effect.operation_id=child.id AND effect.run_id=child.run_id " +
             "AND effect.tool_call_item_id=child.tool_call_item_id AND effect.normalized_plan=child.normalized_plan " +
-            "JOIN operation_state_registers state ON state.operation_id=child.id AND state.state='committed' " +
             "JOIN operation_receipts receipt ON receipt.operation_id=child.id AND receipt.id=effect.reserved_receipt_id " +
             "WHERE child.id=? AND child.run_id=? AND child.state='committed' AND child.normalized_plan=? " +
             "AND receipt.outcome='completed' AND receipt.detail=? LIMIT 2",
@@ -195,9 +194,7 @@ func exactParentIntentEvidenceInTransaction204(
             "JOIN runs ON runs.id=parent.run_id JOIN threads ON threads.id=runs.thread_id " +
             "JOIN items ON items.id=parent.tool_call_item_id " +
             "JOIN operation_effect_records pe ON pe.operation_id=parent.id " +
-            "JOIN operation_state_registers ps ON ps.operation_id=parent.id " +
             "JOIN operation_effect_records ce ON ce.operation_id=child.id " +
-            "JOIN operation_state_registers cs ON cs.operation_id=child.id " +
             "JOIN audit_events handoff ON handoff.operation_id=parent.id " +
             " AND handoff.run_id=runs.id AND handoff.thread_id=runs.thread_id " +
             " AND handoff.kind='operation_execution_handoff' " +
@@ -206,11 +203,11 @@ func exactParentIntentEvidenceInTransaction204(
             "AND runs.state IN (" + (if (allowCancellingSettlement) { "'running','cancelling'" }
                 else { "'running'" }) + ") AND threads.active_turn_id=runs.turn_id " +
             "AND items.thread_id=runs.thread_id AND items.turn_id=runs.turn_id " +
-            "AND items.kind='tool_call' AND parent.state='executing' AND ps.state='executing' " +
+            "AND items.kind='tool_call' AND parent.state='executing' " +
             "AND pe.run_id=runs.id AND pe.tool_call_item_id=items.id " +
             "AND pe.normalized_plan=parent.normalized_plan " +
             "AND ce.run_id=runs.id AND ce.tool_call_item_id=items.id " +
-            "AND ce.normalized_plan=child.normalized_plan AND cs.state=child.state " +
+            "AND ce.normalized_plan=child.normalized_plan " +
             "AND child.normalized_plan=? AND a.request_digest=? " +
             "AND NOT EXISTS (SELECT 1 FROM derived_operation_admissions nested " +
             "WHERE nested.operation_id=parent.id)",

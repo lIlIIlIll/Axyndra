@@ -7,8 +7,8 @@ import agent_domain.*
 import agent_extension_runtime.*
 import tool_runtime.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One logical data query borrows one actual pure Provider connection. The
 // caller supplies its original monotonic deadline and source-current checks;

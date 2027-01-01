@@ -1,8 +1,8 @@
 package thread_scale_vnext_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.time.*
 import std.fs.*

@@ -2,10 +2,10 @@ package agent_core
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
+import oros.json.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 private func planRequestCopiesFrame204(owner: PlanExecutionReadOwner204,
     consumer: PlanExecutionReadConsumer204): PreparedModelRequest {

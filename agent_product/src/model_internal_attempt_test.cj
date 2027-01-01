@@ -11,8 +11,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class InternalClaimMutationState {
     var auditId = ""
@@ -90,7 +90,7 @@ class InternalModelFixture {
         control.executeInternal(request(), InternalModelCallOptions(parent: Some(parent), purpose: Some(purpose),
             timeoutMillis: 10000, maxAttempts: 1, standaloneAccounting: purpose == InternalModelPurpose.ContextCompaction))
     }
-    func continuation(): String { provider.database.query("SELECT payload FROM run_continuations WHERE run_id='internal-owned-run'")[0].required(0) }
+    func continuation(): String { provider.database.query("SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision WHERE c.run_id='internal-owned-run'")[0].required(0) }
     func close(): Unit { let _ = core.cancel(parent.runId); provider.close() }
 }
 
@@ -221,7 +221,7 @@ class InternalModelAttemptTests {
             fixture.provider.factory.beforeOpen = { actual =>
                 let reopened = SqliteRunRepository(db)
                 let continuation = reopened.continuation(fixture.parent.runId).value().getOrThrow()
-                let approval = continuation.approval
+                let approval = continuation.approvalCheckpoint().getOrThrow().request
                 let decision = ApprovalDecisionReceipt(approval.operationId, fixture.parent.runId, fixture.parent.sessionId,
                     approval.callId, approval.argumentHash, ApprovalDecision.Approve)
                 @Expect(reopened.recordDecision(decision).isError())

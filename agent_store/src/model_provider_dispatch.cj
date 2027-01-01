@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Descriptive durable facts, not a network/credential grant or a Runtime seal.
 public class ModelProviderDispatchFacts {
@@ -96,14 +96,16 @@ public class SqliteModelProviderDispatchReader {
                 modelRequestWirePolicyDigest(request) != wire) {
                 throw IllegalStateException("provider input changed after observation")
             }
-            database.transaction<Result<ModelProviderDispatchFacts>>({ transaction =>
+            database.readTransaction<Result<ModelProviderDispatchFacts>>({ transaction =>
                 let rows = transaction.query(
                     "SELECT a.id,a.run_id,r.thread_id,t.workspace_id,r.epoch,a.semantic_request_digest," +
                     "a.wire_policy_digest,CAST(a.transcript_snapshot AS BLOB)=CAST(? AS BLOB)," +
-                    "COALESCE(CAST(c.payload AS BLOB)=CAST(? AS BLOB),0),c.digest,c.active_attempt_id,a.replay_barrier,a.policy_reason,r.state " +
+                    "COALESCE(CAST(f.payload AS BLOB)=CAST(? AS BLOB),0),c.digest,c.active_attempt_id,a.replay_barrier,a.policy_reason,r.state " +
                     "FROM model_attempts a JOIN runs r ON r.id=a.run_id JOIN threads t ON t.id=r.thread_id " +
                     "JOIN turns turn ON turn.id=r.turn_id AND turn.thread_id=r.thread_id " +
-                    "JOIN run_continuations c ON c.run_id=r.id WHERE a.provider_request_id=? " +
+                    "JOIN run_continuations c ON c.run_id=r.id " +
+                    "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+                    "WHERE a.provider_request_id=? AND a.provider_request_id<>'' " +
                     "AND r.state IN ('running','waiting_approval') AND t.active_turn_id=r.turn_id AND turn.active_run_id=r.id " +
                     "AND a.lifecycle='streaming' AND a.dispatch_state='dispatch_claimed' " +
                     "AND a.dispatch_started_at_millis IS NOT NULL AND a.completed_at_millis IS NULL " +
@@ -136,32 +138,34 @@ public class SqliteModelProviderDispatchReader {
                 }
                 if (row.required(8) != "1" || witness.digest != row.required(9) ||
                     witness.runId != row.required(1) || witness.attemptId != row.required(0)) {
-                    // Same-transaction exact byte comparison above controls
-                    // copying; any changed proof is decoded and sealed again.
                     let payloadRows = transaction.query(
-                        "SELECT payload FROM run_continuations WHERE run_id=?",
+                        "SELECT f.payload,f.request_snapshot_digest,s.payload FROM run_continuations c " +
+                            "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+                            "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+                            "WHERE c.run_id=?",
                         [SqlParameter.Text(row.required(1))])
                     if (payloadRows.size != 1) {
                         throw IllegalStateException("provider continuation disappeared")
                     }
                     let payload = payloadRows[0].required(0)
-                    let current = decodeDurableRunContinuation(payload)
-                    if (current.digest != row.required(9) || current.runId.value != row.required(1) ||
-                        current.attemptId.isNone() || current.attemptId.getOrThrow().value != row.required(0)) {
+                    let current = decodeRunContinuationFact(
+                        payload,
+                        requestPayload: payloadRows[0][2],
+                        expectedRequestDigest: payloadRows[0][1]
+                    )
+                    if (current.digest != row.required(9) || current.runId.value != row.required(1)) {
                         throw IllegalStateException("provider Attempt continuation changed")
                     }
-                    match (current.phase) {
-                        case RunExecutionPhase.ModelEffectPending(_) | RunExecutionPhase.ModelSettling(_) => ()
+                    let checkpoint = match (current.phase) {
+                        case RunExecutionPhase.ModelEffectPending(cp) => cp
+                        case RunExecutionPhase.ModelSettling(cp) => cp
                         case _ => throw IllegalStateException("provider Attempt has no current model effect")
                     }
-                    let projection = optionalRunRequestSnapshotFromDurableContinuation(current).getOrThrow()
-                    let checkpoint = projection.field("running_model").getOrThrow()
-                    if (checkpoint.unifiedKind != ValueKind.Object ||
-                        checkpoint.field("active_attempt_id").getOrThrow().text != row.required(0) ||
-                        checkpoint.field("stable_request_id").getOrThrow().text != request.requestId ||
-                        checkpoint.field("semantic_request_digest").getOrThrow().text != semantic ||
-                        checkpoint.field("wire_policy_digest").getOrThrow().text != row.required(6) ||
-                        !canonicalAgentValueMatches(checkpoint.field("canonical_request").getOrThrow(), canonical)) {
+                    if (checkpoint.activeAttemptId.value != row.required(0) ||
+                        checkpoint.stableRequestId != request.requestId ||
+                        checkpoint.semanticRequestDigest != semantic ||
+                        checkpoint.wirePolicyDigest != row.required(6) ||
+                        !canonicalAgentValueMatches(checkpoint.canonicalRequest, canonical)) {
                         throw IllegalStateException("provider durable neutral input proof changed")
                     }
                     witness.payload = Some(payload); witness.digest = row.required(9)

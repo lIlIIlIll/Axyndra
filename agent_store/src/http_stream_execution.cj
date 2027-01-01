@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Read-only reconstruction of an existing canonical execution. Neither this
 // query nor an old startup Receipt reserves a new operation or grants I/O.
@@ -24,7 +24,6 @@ func requireHttpStreamInvocationRoot(
         "JOIN items item ON item.id=o.tool_call_item_id AND item.thread_id=r.thread_id AND item.turn_id=r.turn_id " +
         "JOIN operation_effect_records effect ON effect.operation_id=o.id AND effect.run_id=o.run_id " +
         "AND effect.tool_call_item_id=o.tool_call_item_id AND effect.normalized_plan=o.normalized_plan " +
-        "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state " +
         "JOIN audit_events handoff ON handoff.operation_id=o.id AND handoff.run_id=r.id AND handoff.thread_id=r.thread_id " +
         "AND handoff.kind='operation_execution_handoff' " +
         "WHERE o.id=? AND o.run_id=? AND o.normalized_plan=? AND o.state='executing' " +

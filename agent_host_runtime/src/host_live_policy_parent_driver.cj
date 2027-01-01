@@ -6,8 +6,8 @@ import agent_extension_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This work in progress is the actual Catalog executor's driver. It contains
 // no alternate operation registry or Source reconstruction from a payload.
@@ -222,7 +222,7 @@ private class HostLiveParentCustody312 <: LiveToolExecutionCustody {
     }
     func local(context:ToolInvocationContext):Result<Unit>{
         if(revoked.load() || context.cancellation.isCancelled() ||
-            (context.budget.deadlineMillis>0 && agentUtcMillis()>=context.budget.deadlineMillis) ||
+            (ledgerDeadlineMillis(context.budget)>0 && agentUtcMillis()>=ledgerDeadlineMillis(context.budget)) ||
             !context.capabilities.allows(CapabilityKind.ExtensionInvoke,resource:namespace)){
             return hostPluginResourceError("plugin.live_owned_cancelled","actual retained parent was cancelled, expired or revoked")}
         configuration.validateTransferWitness()

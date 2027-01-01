@@ -11,8 +11,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Installed native endpoint, packaged Python backend, real Bash, bwrap and
 // SQLite. The existing fixture model only supplies Committed tool selections.
@@ -96,13 +96,13 @@ class ShellServiceProductFixture {
     func input(command: String): AgentValue { objectValue([ValueField("command", textValue(command))]) }
     func start(thread: String): Result<ToolInvocationResult> {
         product.startPluginService(SessionId(thread), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), "stdio", "session",
-            approvalDecision: ApprovalDecision.Approve, budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            approvalDecision: ApprovalDecision.Approve, budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
     }
     func call(thread: String, callId: String, input: AgentValue,
         capabilities!: CapabilitySet = productCapabilities()): Result<ToolInvocationResult> {
         shellDiagnosticTool(this, "service-call",
             product.vnext.executeCanonicalTool(SessionId(thread), capabilities, ToolCall(callId, name, input),
-                budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1)))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1))))
     }
     func childReceipts(): Int64 {
         database.query("SELECT receipt.id FROM operation_receipts receipt JOIN operation_effect_records effect " +

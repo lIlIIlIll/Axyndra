@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let MEMORY_JOURNAL_KEY = "journal"
 let MEMORY_NATIVE_TOOLS = ["retain","recall","reflect","memory_edit","learn","manage_skill","memory_context"]

@@ -1,7 +1,7 @@
 package operation_domain_vnext_contract
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_domain.*
 
 func planExecutionDomainContract(): Unit {
@@ -51,11 +51,11 @@ func planExecutionDomainContract(): Unit {
         [PlanAction("bad", ["command_probe"], ["denied"], OperationEffectClass.ReadOnly,
             objectValue([]), 0, toolIdentities: planContractPin())])])
     expect(validatePlanContract(zeroBudget).isError(), "zero attempt budget fails validation")
-    let completed = VNextOperationReceipt("receipt", OperationId("op"), OperationOutcome.Completed,
+    let completed = OperationReceipt("receipt", OperationId("op"), OperationOutcome.Completed,
         objectValue([ValueField("exit_code", integerValue(0)), ValueField("timed_out", boolValue(false))]),
         objectValue([]), 1)
     expect(planReceiptEvidence(action, completed), "structured command completion is valid exit-zero evidence")
-    let forged = VNextOperationReceipt("receipt", OperationId("op"), OperationOutcome.Completed,
+    let forged = OperationReceipt("receipt", OperationId("op"), OperationOutcome.Completed,
         objectValue([ValueField("stdout", textValue("exit_code=0 timed_out=false"))]), objectValue([]), 1)
     expect(!planReceiptEvidence(action, forged), "stdout cannot masquerade as structured probe evidence")
     let memberProjection = PlanContract(["/workspace"], [

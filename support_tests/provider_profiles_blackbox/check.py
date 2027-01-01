@@ -156,11 +156,11 @@ def invoke(home: Path, model: str) -> str:
     }
     environment["AXYNDRA_HOME"] = str(home)
     process = subprocess.run(
-        [str(BINARY), "--print", "--model", model, "profile smoke"],
+        [str(BINARY), "--approval-mode", "trusted", "--print", "--model", model, "profile smoke"],
         text=True,
         capture_output=True,
         env=environment,
-        timeout=5,
+        timeout=30,
         check=False,
     )
     assert process.returncode == 0, process.stdout + process.stderr

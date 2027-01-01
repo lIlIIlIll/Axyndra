@@ -7,8 +7,8 @@ import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class TaskScopeCountingInspector <: HostReadTargetInspector {
     private let root: String

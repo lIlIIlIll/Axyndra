@@ -8,8 +8,8 @@ import std.env.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class WorkflowChildFixture111 {
     let root: String
@@ -50,7 +50,7 @@ class WorkflowChildFixture111 {
         ToolCall(thread+"-call","plugin."+namespace+"."+localTool,objectValue([
             ValueField("agent",textValue("scout")),ValueField("task",textValue("Summarize this bounded child observation."))]))
     }
-    func budget():ExecutionBudget{ExecutionBudget(maxToolCalls:12,maxConcurrentTools:1,maxChildren:1,maxConcurrentChildren:1,maxDepth:4)}
+    func budget():ResourceLedger{ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(12),maxConcurrentTools:1,maxChildren:1,maxConcurrentChildren:1,maxDepth:4))}
     func close():Unit{let _=product.close();database.close();remove(root,recursive:true)}
 }
 

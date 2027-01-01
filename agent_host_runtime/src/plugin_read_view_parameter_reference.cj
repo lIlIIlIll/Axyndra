@@ -5,8 +5,8 @@ import agent_extension_runtime.*
 import agent_plugin_registry.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let READ_VIEW_PARAMETER_SCHEMA = "axyndra.read-view-parameter-input/v1"
 let READ_VIEW_PARAMETER_METADATA_BYTES: Int64 = 16384
@@ -116,7 +116,7 @@ func hostPrepareReferencedReadViewInvocation(host: HostJavaScriptPluginHost, des
         let identity = JavaScriptHostInvocationIdentity(threadId: context.sessionId.value, runId: context.runId.value,
             epoch: context.epoch, operationId: "", callId: call.callId, kind: "prepare")
         let result = match (host.invoke(namespace, tool, encoded, identity: identity,
-            cancellation: context.cancellation, processLimits: context.budget.processLimits, timeoutMillis: 5000,
+            cancellation: context.cancellation, processLimits: context.budget.budget().processLimits, timeoutMillis: 5000,
             expectedInstanceGeneration: generation, authorityScope: "pure-read-view:" + configuration.digest, toolPayloadLimits: payload)) {
             case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
         match (payloadOwner) { case Some(value) => value.capture(result); case None => () }

@@ -1,8 +1,8 @@
 package tool_runtime
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_runtime.*
@@ -414,6 +414,7 @@ public class ToolDescriptor {
     }
 
     func nameForData204(): String { definitionValue.name }
+    func descriptionForData204(): String { definitionValue.description }
     func estimateTokensForData204(scratch: ?ToolTokenScratch204): Int64 {
         estimateToolTokensData204(definitionValue.name, definitionValue.description,
             definitionValue.inputSchema, scratch: scratch)
@@ -1871,6 +1872,70 @@ public class ToolCatalog {
         }
     }
 
+    public func withDefinitions<T>(
+        capabilities!: ?CapabilitySet = None,
+        threadId!: ?ThreadId = None,
+        action!: (Array<ModelToolDefinition>) -> T
+    ): T {
+        let (values, payment) = copyScopedDefinitions(capabilities, threadId)
+        try {
+            action(values)
+        } finally {
+            match (payment) {
+                case Some(lease) => lease.close()
+                case None => ()
+            }
+        }
+    }
+
+    private func copyScopedDefinitions(
+        capabilities: ?CapabilitySet,
+        threadId: ?ThreadId
+    ): (Array<ModelToolDefinition>, ?LogicalJsonOwnerReservation) {
+        lock.lock()
+        try {
+            let payment: ?LogicalJsonOwnerReservation = match (snapshotPayment159) {
+                case Some(owner) => Some(owner.reserveSnapshotCatalogData159(131072))
+                case None => None<LogicalJsonOwnerReservation>
+            }
+            try {
+                let meter: ?ToolSnapshotMeasure159 = match (payment) {
+                    case Some(lease) => Some(ToolSnapshotMeasure159(lease))
+                    case None => None<ToolSnapshotMeasure159>
+                }
+                let values = ArrayList<ModelToolDefinition>()
+                for (item in registrations where item.active && !item.revoked && toolRegistrationVisible(item, threadId) &&
+                    !item.descriptor.controlOnly && !item.descriptor.hostServiceOnly) {
+                    let allowed = match (capabilities) {
+                        case Some(capSet) => item.descriptor.capabilitiesAllow159(capSet)
+                        case None => true
+                    }
+                    if (allowed) {
+                        let def = item.descriptor.snapshotDefinition159()
+                        match (meter) {
+                            case Some(m) =>
+                                m.addText159(def.name)
+                                m.addText159(def.description)
+                                m.addValue159(def.inputSchema)
+                            case None => ()
+                        }
+                        values.add(def)
+                    }
+                }
+                match (meter) {
+                    case Some(m) => m.fund159()
+                    case None => ()
+                }
+                (values.toArray(), payment)
+            } catch (error: Exception) {
+                match (payment) { case Some(lease) => lease.close(); case None => () }
+                throw error
+            }
+        } finally {
+            lock.unlock()
+        }
+    }
+
     public func reserveModelInputData159(request: ModelRequest,
         settings180!: ?ToolContextDescriptor = None<ToolContextDescriptor>): ?LogicalJsonOwnerReservation {
         // The actual mounted Registry supplies the original bank. Fixture-only
@@ -1999,9 +2064,38 @@ public class ToolCatalog {
 
     public func sharedToolSetSnapshotMatches159(expected: SharedToolSetSnapshot159, id: String,
         capabilities: CapabilitySet, threadId!: ?ThreadId = None): Bool {
-        let observed = sharedToolSetSnapshot159(id, capabilities, threadId: threadId)
-        try { compareSharedToolSetFrame159(expected, observed, id, capabilities, threadId) }
-        finally { match (observed) { case Some(value) => value.close159(); case None => () } }
+        let _ = id
+        lock.lock()
+        let collected = try {
+            let entryList = ArrayList<CatalogEntrySignature159>()
+            for (item in registrations where item.active && !item.revoked && toolRegistrationVisible(item, threadId) &&
+                !item.descriptor.controlOnly && !item.descriptor.hostServiceOnly) {
+                let required = item.descriptor.requiredCapabilities()
+                var allowed = true
+                for (capability in required) {
+                    if (!capabilities.allows(capability.kind, resource: capability.resource)) {
+                        allowed = false
+                        break
+                    }
+                }
+                entryList.add(CatalogEntrySignature159(
+                    item.descriptor.nameForData204(),
+                    item.descriptor.descriptionForData204(),
+                    item.descriptor.implementationVersion,
+                    item.descriptor.implementationFingerprint,
+                    item.descriptor.schemaDigest,
+                    item.descriptor.planReviewSafe && item.descriptor.supervisedExecutionSafe,
+                    allowed,
+                    required
+                ))
+            }
+            let hookList = ArrayList<ToolHookHandlerSnapshot>()
+            for (handler in hookHandlers where toolHookAvailableAtSnapshot(handler, capabilities)) {
+                hookList.add(handler)
+            }
+            (entryList.toArray(), hookList.toArray())
+        } finally { lock.unlock() }
+        expected.matchesCatalogSignatures159(threadId, collected[0], collected[1])
     }
     private func compareSharedToolSetFrame159(expected: SharedToolSetSnapshot159,
         observed: ?SharedToolSetSnapshot159, id: String, capabilities: CapabilitySet, threadId: ?ThreadId): Bool {
@@ -3067,11 +3161,11 @@ public class ToolPipeline {
         // it. Owned canonical results use the separate original-bank copy and
         // complete producer/consumer-frame protocol above. Raw preparation
         // reads and canonical callbacks keep the existing conservative guard.
-        if (descriptor.hasRawPreparedCallResolver204()) {
+        if (descriptor.hasRawPreparedCallResolver204() && !descriptor.coreMetadataResolverClosed204) {
             match (hostConsumerForContext204(context)) { case Some(value) => value.holdUnknown204()
-                case None => if (!descriptor.coreMetadataResolverClosed204) {
+                case None =>
                     match (coreCatalogDataScope204(context)) { case Some(value) => value.holdUnknown204(); case None => () }
-                } }
+            }
         }
     }
     private func registrationForRun(
@@ -3403,65 +3497,89 @@ public class ToolPipeline {
     // not skip capabilities or approval and never enters the executor itself.
     public func prepareContextRead(context: ToolInvocationContext, call: ToolCall,
         admission: ContextReadAdmission, read!: ?ToolPreparationRead = None): Result<ToolPreparation> {
-        match (admission.validateLive()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        if (context.trustedControl || context.runId.value != admission.run.runId.value ||
-            context.sessionId.value != admission.run.threadId.value || context.epoch != admission.run.epoch ||
-            !admission.matchesInput(call) || contextReadProjectionDigest(context.contextProjection) !=
-                contextReadProjectionDigest(admission.run.contextSnapshot)) {
-            return Result.Err(AgentError(AgentErrorKind.PermissionDenied, "context.read_preparation_mismatch",
-                "read preparation requires its exact current unprivileged invocation view"))
+        let consumerFrame204 = beginRegistrationConsumer204(context)
+        var returnedConsumer204 = false
+        try {
+            let result204: Result<ToolPreparation> = registrationConsumerBody204<Result<ToolPreparation>>({ =>
+                match (admission.validateLive()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+                if (context.trustedControl || context.runId.value != admission.run.runId.value ||
+                    context.sessionId.value != admission.run.threadId.value || context.epoch != admission.run.epoch ||
+                    !admission.matchesInput(call) || contextReadProjectionDigest(context.contextProjection) !=
+                        contextReadProjectionDigest(admission.run.contextSnapshot)) {
+                    return Result.Err(AgentError(AgentErrorKind.PermissionDenied, "context.read_preparation_mismatch",
+                        "read preparation requires its exact current unprivileged invocation view"))
+                }
+                match (read) { case Some(value) =>
+                    if (value.ownerNamespace != admission.ownerNamespace || value.packageDigest != admission.packageDigest ||
+                        value.configurationDigest != admission.configurationDigest ||
+                        canonicalAgentValue(value.request()) != canonicalAgentValue(call.arguments)) {
+                        return Result.Err(AgentError(AgentErrorKind.PermissionDenied, "context.read_request_changed",
+                            "resource preparation differs from its retained host request")) }
+                    if (httpIntentText(call.arguments, "schema") == CONTEXT_READ_RESOURCE_SCHEMA) {
+                        match (value.validateBoundary(context, call.arguments)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+                    }
+                    case None => () }
+                let result = match (prepareResolved(context, call, None, PreparedInvocationSource(
+                    PreparedInvocationSourceKind.Direct, context, contextReadAdmission: Some(admission), contextReadPreparation: read))) {
+                    case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
+                let plan: ?NormalizedOperationPlan = match (result) {
+                    case ToolPreparation.Ready(value) => Some(value.borrowOperationPlanFrame204())
+                    case ToolPreparation.NeedsApproval(value, _) => Some(value.borrowOperationPlanFrame204())
+                    case _ => None }
+                match (plan) { case Some(value) => if (!isContextReadPlan(value)) {
+                    return Result.Err(AgentError(AgentErrorKind.PermissionDenied, "context.read_plan_invalid",
+                        "context preparation cannot request a write, network, process or replayable effect")) }
+                    case None => () }
+                Result.Ok(result)
+            })
+            returnedConsumer204 = true; result204
+        } catch (error: Exception) {
+            match (consumerFrame204) { case Some(value) => value.holdUnknown204(); case None => () }
+            throw error
+        } finally {
+            if (returnedConsumer204) { match (consumerFrame204) { case Some(value) => value.returnedWholeAction204(); case None => () } }
         }
-        match (read) { case Some(value) =>
-            if (value.ownerNamespace != admission.ownerNamespace || value.packageDigest != admission.packageDigest ||
-                value.configurationDigest != admission.configurationDigest ||
-                canonicalAgentValue(value.request()) != canonicalAgentValue(call.arguments)) {
-                return Result.Err(AgentError(AgentErrorKind.PermissionDenied, "context.read_request_changed",
-                    "resource preparation differs from its retained host request")) }
-            if (httpIntentText(call.arguments, "schema") == CONTEXT_READ_RESOURCE_SCHEMA) {
-                match (value.validateBoundary(context, call.arguments)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-            }
-            case None => () }
-        let result = match (prepareResolved(context, call, None, PreparedInvocationSource(
-            PreparedInvocationSourceKind.Direct, context, contextReadAdmission: Some(admission), contextReadPreparation: read))) {
-            case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
-        let plan: ?NormalizedOperationPlan = match (result) {
-            case ToolPreparation.Ready(value) => Some(value.operationPlan)
-            case ToolPreparation.NeedsApproval(value, _) => Some(value.operationPlan)
-            case _ => None }
-        match (plan) { case Some(value) => if (!isContextReadPlan(value)) {
-            return Result.Err(AgentError(AgentErrorKind.PermissionDenied, "context.read_plan_invalid",
-                "context preparation cannot request a write, network, process or replayable effect")) }
-            case None => () }
-        Result.Ok(result)
     }
 
     // The real ingress admission is checked before even a powerless tool
     // canonicalizer runs. Origin DTOs do not enter this API.
     public func prepareExternal(context: ToolInvocationContext, call: ToolCall,
         admission: ExternalCallAdmission): Result<ToolPreparation> {
-        match (admission.validateLive()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        if (admission.run.runId.value != context.runId.value || admission.run.epoch != context.epoch || !admission.matchesInput(call)) {
-            return Result.Err(AgentError(AgentErrorKind.PermissionDenied, "external.admission_stale", "external preparation does not own this input and Run"))
+        let consumerFrame204 = beginRegistrationConsumer204(context)
+        var returnedConsumer204 = false
+        try {
+            let result204: Result<ToolPreparation> = registrationConsumerBody204<Result<ToolPreparation>>({ =>
+                match (admission.validateLive()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+                if (admission.run.runId.value != context.runId.value || admission.run.epoch != context.epoch || !admission.matchesInput(call)) {
+                    return Result.Err(AgentError(AgentErrorKind.PermissionDenied, "external.admission_stale", "external preparation does not own this input and Run"))
+                }
+                match (validateExternalInvocationContext(context, admission.binding, admission.cancellationToken, false)) {
+                    case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => ()
+                }
+                let prepared = match (prepare(context, call)) {
+                    case Result.Err(error) => return Result.Err(error)
+                    case Result.Ok(value) => value
+                }
+                let plan: ?NormalizedOperationPlan = match (prepared) {
+                    case ToolPreparation.Ready(value) => Some(value.borrowOperationPlanFrame204())
+                    case ToolPreparation.NeedsApproval(value, _) => Some(value.borrowOperationPlanFrame204())
+                    case _ => None
+                }
+                match (plan) {
+                    case Some(value) => match (admission.validatePlan(value)) {
+                        case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => ()
+                    }
+                    case None => ()
+                }
+                Result.Ok(prepared)
+            })
+            returnedConsumer204 = true; result204
+        } catch (error: Exception) {
+            match (consumerFrame204) { case Some(value) => value.holdUnknown204(); case None => () }
+            throw error
+        } finally {
+            if (returnedConsumer204) { match (consumerFrame204) { case Some(value) => value.returnedWholeAction204(); case None => () } }
         }
-        match (validateExternalInvocationContext(context, admission.binding, admission.cancellationToken, false)) {
-            case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => ()
-        }
-        let prepared = match (prepare(context, call)) {
-            case Result.Err(error) => return Result.Err(error)
-            case Result.Ok(value) => value
-        }
-        let plan: ?NormalizedOperationPlan = match (prepared) {
-            case ToolPreparation.Ready(value) => Some(value.operationPlan)
-            case ToolPreparation.NeedsApproval(value, _) => Some(value.operationPlan)
-            case _ => None
-        }
-        match (plan) {
-            case Some(value) => match (admission.validatePlan(value)) {
-                case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => ()
-            }
-            case None => ()
-        }
-        Result.Ok(prepared)
     }
 
     public func prepareManagedJob(context: ToolInvocationContext, root: DirectToolCallRef): Result<PreparedToolInvocation> {
@@ -4632,8 +4750,11 @@ public class ToolPipeline {
     private func livePolicyPendingGuard(context:ToolInvocationContext):Result<Unit>{
         if(context.cancellation.isCancelled()){
             return Result.Err(AgentError(AgentErrorKind.Cancelled,"tool.live_policy_cancelled","live operation was cancelled"))}
-        if(context.budget.deadlineMillis>0 && agentUtcMillis()>=context.budget.deadlineMillis){
-            return Result.Err(AgentError(AgentErrorKind.Timeout,"tool.live_policy_deadline","live operation deadline expired"))}
+        if(let Some(deadline) <- context.budget.budget().deadlineMillis){
+            if(deadline > 0 && agentUtcMillis() >= deadline){
+                return Result.Err(AgentError(AgentErrorKind.Timeout,"tool.live_policy_deadline","live operation deadline expired"))
+            }
+        }
         Result.Ok(())
     }
 
@@ -4828,8 +4949,12 @@ public class ToolPipeline {
             let result204: Result<Unit> = registrationConsumerBody204<Result<Unit>>({ =>
 
         let parent=value.parent;let child=value.child;let approval=value.approval
+        let deadlineExpired = match (context.budget.budget().deadlineMillis) {
+            case Some(deadline) => deadline > 0 && agentUtcMillis() >= deadline
+            case None => false
+        }
         if(context.trustedControl || context.cancellation.isCancelled() ||
-            (context.budget.deadlineMillis>0 && agentUtcMillis()>=context.budget.deadlineMillis) ||
+            deadlineExpired ||
             parent.source.kind==PreparedInvocationSourceKind.Derived || child.source.kind!=PreparedInvocationSourceKind.Derived ||
             parent.source.operationRoot.isNone() || child.source.operationRoot.isNone() || child.source.parentOperationId.isNone() ||
             child.source.parentOperationId.getOrThrow().value!=parent.operationId.value || child.source.parentCallId!=parent.call.callId ||
@@ -5661,33 +5786,41 @@ public class ToolPipeline {
             ))
         }
         match (admitPrepared(context, prepared)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        let registration = match (registrationForRun(context, pipelineCall204(context, prepared).name,
-            allowHostService: hostServiceSourceAllowed(prepared.source, pipelineCall204(context, prepared).name, pipelineCall204(context, prepared).callId))) {
-            case Some(value) => value
-            case None => return Result.Err(AgentError(
-                AgentErrorKind.RecoveryRequired,
-                "tool.pending_registration_missing",
-                "pending tool is no longer registered",
-                fields: [ErrorField("tool", pipelineCall204(context, prepared).name)]
-            ))
-        }
-        let canonicalCall=ToolCall(pipelineCall204(context, prepared).callId,pipelineCall204(context, prepared).name,plan.canonicalArguments)
-        let current = registration.descriptor.resolved(canonicalCall)
-        let currentPlan = match (normalizedInvocationPlan(context, canonicalCall, current, contextReadFacts: plan.contextReadFacts,
-            initializationReadControl: context.planReviewControl && isContextReadPlan(plan))) {
-            case Result.Ok(value) => value
-            case Result.Err(error) => return Result.Err(error)
-        }
-        if (!sameNormalizedOperationPlan(plan, currentPlan)) {
-            return Result.Err(AgentError(
-                AgentErrorKind.Conflict,
-                "tool.approval_context_changed",
-                "normalized Operation changed while approval was pending"
-            ))
-        }
         let approved = match (decision) {
             case ApprovalDecision.Reject | ApprovalDecision.RejectWithReason(_) => false
             case ApprovalDecision.Approve | ApprovalDecision.ApproveSession => true
+        }
+        let registrationOpt = registrationForRun(context, pipelineCall204(context, prepared).name,
+            allowHostService: hostServiceSourceAllowed(prepared.source, pipelineCall204(context, prepared).name, pipelineCall204(context, prepared).callId))
+        match (registrationOpt) {
+            case Some(registration) =>
+                let canonicalCall=ToolCall(pipelineCall204(context, prepared).callId,pipelineCall204(context, prepared).name,plan.canonicalArguments)
+                let current = registration.descriptor.resolved(canonicalCall)
+                let currentPlan = match (normalizedInvocationPlan(context, canonicalCall, current, contextReadFacts: plan.contextReadFacts,
+                    initializationReadControl: context.planReviewControl && isContextReadPlan(plan))) {
+                    case Result.Ok(value) => value
+                    case Result.Err(error) => return Result.Err(error)
+                }
+                if (!sameNormalizedOperationPlan(plan, currentPlan)) {
+                    return Result.Err(AgentError(
+                        AgentErrorKind.Conflict,
+                        "tool.approval_context_changed",
+                        "normalized Operation changed while approval was pending"
+                    ))
+                }
+            case None =>
+                // Rejection never executes the tool: allow settling a restored
+                // pending approval whose ephemeral live registration (such as a
+                // restarted managed service instance) is no longer registered.
+                // Approval always fails closed with tool.pending_registration_missing.
+                if (approved) {
+                    return Result.Err(AgentError(
+                        AgentErrorKind.RecoveryRequired,
+                        "tool.pending_registration_missing",
+                        "pending tool is no longer registered",
+                        fields: [ErrorField("tool", pipelineCall204(context, prepared).name)]
+                    ))
+                }
         }
         match (validateDecisionPolicy(
             context, pipelineCall204(context, prepared), plan, decision
@@ -5776,7 +5909,12 @@ public class ToolPipeline {
         afterHandoff: (PreparedToolInvocation) -> Result<Unit>,
         decisionSource!: ApprovalDecisionSource = ApprovalDecisionSource.User
     ): Result<ToolInvocationResult> {
-        let prepared = match (loadPreparedForApproval(context, operationId)) {
+        let isRejected = match (decision) {
+            case ApprovalDecision.Reject | ApprovalDecision.RejectWithReason(_) => true
+            case _ => false
+        }
+        let prepared = match (loadPreparedForApproval(context, operationId,
+            allowMissingRegistrationForReject: isRejected)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
@@ -5793,7 +5931,12 @@ public class ToolPipeline {
         afterHandoff: (PreparedToolInvocation) -> Result<Unit>,
         decisionSource!: ApprovalDecisionSource = ApprovalDecisionSource.User
     ): Result<ToolInvocationResult> {
-        let prepared = match (loadPreparedForApproval(context, operationId, committed: Some(committed))) {
+        let isRejected = match (decision) {
+            case ApprovalDecision.Reject | ApprovalDecision.RejectWithReason(_) => true
+            case _ => false
+        }
+        let prepared = match (loadPreparedForApproval(context, operationId, committed: Some(committed),
+            allowMissingRegistrationForReject: isRejected)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
@@ -5903,11 +6046,15 @@ public class ToolPipeline {
                 // Available targets still complete the original preflight;
                 // configuration and canonical-plan errors leave review pending.
                 if (error.code == "tool.pending_registration_missing") {
+                    let isRejected = match (decision) {
+                        case ApprovalDecision.Reject | ApprovalDecision.RejectWithReason(_) => true
+                        case _ => false
+                    }
                     let plan = match (operations.loadPlan(operationId, context.runId)) {
                         case Result.Ok(value) => value
                         case Result.Err(planError) => return Result.Err(planError)
                     }
-                    if (!plan.contextReadFacts.isEmpty()) {
+                    if (!plan.contextReadFacts.isEmpty() || isRejected) {
                         let call = match (operations.loadCall(operationId, context.runId)) {
                             case Result.Ok(value) => value
                             case Result.Err(callError) => return Result.Err(callError)
@@ -6204,7 +6351,8 @@ public class ToolPipeline {
     private func loadPreparedForApproval(
         context: ToolInvocationContext,
         operationId: OperationId,
-        committed!: ?CommittedToolCallRef = None
+        committed!: ?CommittedToolCallRef = None,
+        allowMissingRegistrationForReject!: Bool = false
     ): Result<PreparedToolInvocation> {
         let consumerFrame204 = beginRegistrationConsumer204(context)
         var returnedConsumer204 = false
@@ -6239,29 +6387,35 @@ public class ToolPipeline {
                 }
             case None => ()
         }
-        let registration = match (registrationForRun(context, call.name)) {
-            case Some(value) => value
-            case None => return Result.Err(AgentError(
-                AgentErrorKind.RecoveryRequired,
-                "tool.pending_registration_missing",
-                "pending tool is no longer registered",
-                fields: [ErrorField("tool", call.name)]
-            ))
-        }
-        // Reload approval from its persisted plan, without staging a new payload.
-        let canonicalCall=ToolCall(call.callId,call.name,plan.canonicalArguments)
-        let current = registration.descriptor.resolved(canonicalCall)
-        let currentPlan = match (normalizedInvocationPlan(context, canonicalCall, current, contextReadFacts: plan.contextReadFacts,
-            initializationReadControl: context.planReviewControl && isContextReadPlan(plan))) {
-            case Result.Ok(value) => value
-            case Result.Err(error) => return Result.Err(error)
-        }
-        if (!sameNormalizedOperationPlan(plan, currentPlan)) {
-            return Result.Err(AgentError(
-                AgentErrorKind.Conflict,
-                "tool.approval_context_changed",
-                "normalized Operation changed while approval was pending"
-            ))
+        let registrationOpt = registrationForRun(context, call.name)
+        var concurrency = exclusiveToolConcurrency()
+        match (registrationOpt) {
+            case Some(registration) =>
+                // Reload approval from its persisted plan, without staging a new payload.
+                let canonicalCall=ToolCall(call.callId,call.name,plan.canonicalArguments)
+                let current = registration.descriptor.resolved(canonicalCall)
+                let currentPlan = match (normalizedInvocationPlan(context, canonicalCall, current, contextReadFacts: plan.contextReadFacts,
+                    initializationReadControl: context.planReviewControl && isContextReadPlan(plan))) {
+                    case Result.Ok(value) => value
+                    case Result.Err(error) => return Result.Err(error)
+                }
+                if (!sameNormalizedOperationPlan(plan, currentPlan)) {
+                    return Result.Err(AgentError(
+                        AgentErrorKind.Conflict,
+                        "tool.approval_context_changed",
+                        "normalized Operation changed while approval was pending"
+                    ))
+                }
+                concurrency = registration.descriptor.concurrency
+            case None =>
+                if (!allowMissingRegistrationForReject) {
+                    return Result.Err(AgentError(
+                        AgentErrorKind.RecoveryRequired,
+                        "tool.pending_registration_missing",
+                        "pending tool is no longer registered",
+                        fields: [ErrorField("tool", call.name)]
+                    ))
+                }
         }
         let capability = primaryPlanCapability(plan)
         let request = ApprovalRequest(
@@ -6283,7 +6437,7 @@ public class ToolPipeline {
         Result.Ok(PreparedToolInvocation(
             operationId,
             call,
-            registration.descriptor.concurrency,
+            concurrency,
             PreparedAuthorization.ApprovalRequired,
             plan,
             match (committed) {
@@ -6708,12 +6862,17 @@ public class ToolPipeline {
             case Result.Err(sourceError) =>
                 // Source loss cannot erase already uncertain execution either.
                 match (executionResult) {
-                    case Result.Err(error) => if (error.kind == AgentErrorKind.RecoveryRequired ||
-                        (error.kind == AgentErrorKind.Cancelled && (context.cancellation.isCancelled() ||
-                            (observations.size == 1 && observations[0].provesCancellation(context, prepared, error)) ||
-                            (context.budget.deadlineMillis > 0 && agentUtcMillis() >= context.budget.deadlineMillis)))) {
-                        return Result.Err(error)
-                    }
+                    case Result.Err(error) =>
+                        let deadlineExpired = match (context.budget.budget().deadlineMillis) {
+                            case Some(deadline) => deadline > 0 && agentUtcMillis() >= deadline
+                            case None => false
+                        }
+                        if (error.kind == AgentErrorKind.RecoveryRequired ||
+                            (error.kind == AgentErrorKind.Cancelled && (context.cancellation.isCancelled() ||
+                                (observations.size == 1 && observations[0].provesCancellation(context, prepared, error)) ||
+                                deadlineExpired))) {
+                            return Result.Err(error)
+                        }
                     case Result.Ok(_) => ()
                 }
                 return Result.Err(sourceError)
@@ -6726,12 +6885,15 @@ public class ToolPipeline {
             // exact typed observation from its trusted local executor.
             match (executionResult) {
                 case Result.Err(error) =>
+                    let deadlineExpired = match (context.budget.budget().deadlineMillis) {
+                        case Some(deadline) => deadline > 0 && agentUtcMillis() >= deadline
+                        case None => false
+                    }
                     if (error.kind == AgentErrorKind.RecoveryRequired ||
                         (error.kind == AgentErrorKind.Cancelled &&
                             (context.cancellation.isCancelled() ||
                                 (observations.size == 1 && observations[0].provesCancellation(context, prepared, error)) ||
-                                (context.budget.deadlineMillis > 0 &&
-                                    agentUtcMillis() >= context.budget.deadlineMillis)))) {
+                                deadlineExpired))) {
                         return Result.Err(error)
                     }
                 case Result.Ok(_) => ()

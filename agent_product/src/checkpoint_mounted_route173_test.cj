@@ -6,8 +6,8 @@ import agent_store.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real Product/Registry/Native mount and real SQLite observation. No test
 // constructs a Root, prepared plan, Receipt, canonical Item or cut witness.

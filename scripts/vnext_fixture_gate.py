@@ -18,6 +18,7 @@ RUN_STATES = {
     "Running",
     "WaitingApproval",
     "WaitingExternal",
+    "Suspended",
     "Cancelling",
     "Cancelled",
     "Completed",

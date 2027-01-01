@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.stringifyUnifiedJson
+import oros.json.*
+import json_support.stringifyUnifiedJson
 
 private class ChannelSizeUnsupportedNode <: JsonNode {
     private let advertised: JsonKind

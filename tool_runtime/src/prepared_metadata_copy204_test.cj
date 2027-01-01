@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only the DATA copy protocol is exercised here. This fixture cannot admit a
 // Source, approve a Tool or manufacture the actual Core task-return witness.

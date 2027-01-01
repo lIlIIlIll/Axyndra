@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_product.*
 import shell_native_contract.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Exercise the public selected frontend and the original Native bridge. These
 // calls use installed packages, operator configuration and canonical startup;

@@ -1,7 +1,7 @@
 package agent_sdk
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.deriving.*
 
 // Native wire SDK range. Legacy cooperative business authoring APIs are

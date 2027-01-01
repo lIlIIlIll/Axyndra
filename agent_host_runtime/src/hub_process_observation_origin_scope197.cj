@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_extension_runtime.*
 import agent_sdk.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // No budget, model lane, ToolSetSnapshot, event sink, environment, services,
 // approval scheduler or whole invocation context escapes into this service.

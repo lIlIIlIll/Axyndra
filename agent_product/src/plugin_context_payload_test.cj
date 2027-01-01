@@ -6,8 +6,8 @@ import agent_store.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 @Test
 class PluginContextPayloadTests {
@@ -35,11 +35,11 @@ class PluginContextPayloadTests {
                 parallelToolCalls: base.parallelToolCalls, toolContext: base.toolContext,
                 contextSnapshot: base.contextSnapshot, initializeContext: base.initializeContext, contextWindow: 2101024,
                 providerSafetyMargin: base.providerSafetyMargin, executionLaneId: base.executionLaneId,
-                budget: ResourceBudget(maxInputTokens: 2000000, maxOutputTokens: base.budget.maxOutputTokens,
+                budget: ResourceBudget(maxRequestInputTokens: 2000000, maxRequestOutputTokens: base.budget.maxRequestOutputTokens,
                     requestOutputBudget: Some(base.budget.requestOutputBudget),
-                    maxTotalInputTokens: base.budget.maxTotalInputTokens, maxTotalOutputTokens: base.budget.maxTotalOutputTokens,
-                    maxModelRequests: base.budget.maxModelRequests, maxTurns: base.budget.maxTurns,
-                    maxDrainModelRequests: base.budget.maxDrainModelRequests, maxDrainTurns: base.budget.maxDrainTurns,
+                    maxInputTokens: base.budget.maxInputTokens, maxOutputTokens: base.budget.maxOutputTokens,
+                    maxTotalTokens: base.budget.maxTotalTokens,
+                    maxModelRequests: base.budget.maxModelRequests, maxWorkTurns: base.budget.maxWorkTurns,
                     maxToolCalls: base.budget.maxToolCalls, maxWallMillis: base.budget.maxWallMillis,
                     maxIdleMillis: base.budget.maxIdleMillis, maxChildren: base.budget.maxChildren,
                     maxDepth: base.budget.maxDepth, maxConcurrentChildren: base.budget.maxConcurrentChildren,

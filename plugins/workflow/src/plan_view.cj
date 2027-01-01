@@ -3,8 +3,8 @@ package workflow_plugin
 import agent_domain.*
 import agent_sdk.PLUGIN_VIEW_PROTOCOL
 import pure_provider_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func workflowPlanReviewView(name: String, query: AgentValue): AgentValue {
     if (name != "plan_review" || httpIntentText(query, "schema") != "axyndra.view-query/v1") {

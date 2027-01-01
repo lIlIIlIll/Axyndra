@@ -1,7 +1,7 @@
 package testkit_consumer
 import agent_sdk.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public class ConsumerNativePlugin <: NativePluginHandler {
     public func definition(): NativePluginDefinition {

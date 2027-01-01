@@ -3,8 +3,8 @@ package subagent_product_contract
 import agent_domain.*
 import agent_product.*
 import tool_runtime.*
-import yjson.JsonNode
-import yjson_support.*
+import oros.json.JsonNode
+import json_support.*
 import std.collection.*
 import std.fs.*
 

@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import std.regex.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure original Hub process grammar and projection only. Facts must come
 // from the actual paid constructor-selected resource read, then be included

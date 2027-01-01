@@ -1,7 +1,7 @@
 package agent_product
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 import agent_domain.*
 import agent_store.*
@@ -16,8 +16,12 @@ class ProductContinuationPreparationDeadline {
     let deadline: MonoTime
     init(budget: ResourceBudget) {
         var millis: Int64 = 5000
-        if (budget.maxWallMillis > 0) { millis = min(millis, budget.maxWallMillis) }
-        if (budget.deadlineMillis > 0) { millis = min(millis, budget.deadlineMillis - nowMillis()) }
+        if (let Some(wall) <- budget.maxWallMillis) {
+            if (wall > 0) { millis = min(millis, wall) }
+        }
+        if (let Some(deadline) <- budget.deadlineMillis) {
+            if (deadline > 0) { millis = min(millis, deadline - nowMillis()) }
+        }
         if (millis <= 0) { throw IllegalStateException("continuation observation deadline expired") }
         deadline = MonoTime.now() + Duration.millisecond * millis
     }

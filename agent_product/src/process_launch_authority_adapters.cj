@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_host_runtime.*
 import model_provider_runtime.*
 import sandbox4cj.*
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 
 
 func productModelProcessLaunchAuthority(): HostModelProcessLaunchAuthority {

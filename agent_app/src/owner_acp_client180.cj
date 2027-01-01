@@ -10,8 +10,8 @@ import std.convert.*
 import std.fs.*
 import std.sync.*
 import std.time.*
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 
 private class OwnerAcpPermissionPeer180 {
     let id: Int64

@@ -4,8 +4,8 @@ import logical_json_payload.*
 import std.collection.*
 import std.convert.*
 import std.env.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_sdk.{validatePluginViewDocument, SdkResult}
 
 class PureDocumentCancelled <: Exception { init() { super("document invocation cancelled") } }

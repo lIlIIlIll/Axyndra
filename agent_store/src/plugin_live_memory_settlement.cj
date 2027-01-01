@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class LiveMemorySettlementTip305 {
     var value:?AgentValue=None<AgentValue>
@@ -64,7 +64,7 @@ func settlePluginLivePolicyJournalChildInTransaction305(tx:SqliteTransaction,roo
                                 liveMemoryMultiply297(journalStreamAdd(bindingExtent.bytes,readExtent.bytes),12)))))
                     let sequence=journalStreamInteger(childPlan.canonicalArguments.field("sequence").getOrThrow().asNumberText())
                     let observed=agentUtcMillis()
-                    let receipt=VNextOperationReceipt("receipt-"+child.value,child,OperationOutcome.Completed,
+                    let receipt=OperationReceipt("receipt-"+child.value,child,OperationOutcome.Completed,
                         objectValue([]),nullValue(),observed)
                     let causal=objectValue([ValueField("schema",textValue("axyndra.plugin-live-journal-causal/v1")),
                         ValueField("parent_operation_id",textValue(parent.value)),ValueField("run_id",textValue(run.value)),
@@ -87,7 +87,7 @@ func settlePluginLivePolicyJournalChildInTransaction305(tx:SqliteTransaction,roo
                     requireStoreChanged(tx,"actual live child lost its real reserved Receipt")
                     tx.execute("UPDATE operations SET state='committed',revision=revision+1 WHERE id=? AND run_id=? AND state='executing'",
                         [SqlParameter.Text(child.value),SqlParameter.Text(run.value)])
-                    requireStoreChanged(tx,"actual live child lost its original execution state");mirrorOperationState(tx,child,"committed")
+                    requireStoreChanged(tx,"actual live child lost its original execution state")
                     tx.execute("INSERT INTO audit_events(thread_id,run_id,operation_id,kind,payload,created_at_millis) "+
                         "VALUES(?,?,?,'plugin_live_journal_causal_v1',?,?)",[SqlParameter.Text(thread.value),SqlParameter.Text(run.value),
                         SqlParameter.Text(child.value),SqlParameter.Text(payload),SqlParameter.Int64Value(observed)])

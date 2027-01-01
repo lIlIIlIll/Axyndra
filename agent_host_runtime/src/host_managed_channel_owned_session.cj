@@ -9,8 +9,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func hostManagedSessionRetainInvocationContext159(context:ToolInvocationContext):(ToolInvocationContext,Bool){
     let owned=context.hasOwnedToolSetSnapshot159()
@@ -132,7 +132,7 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
         match(validate(actualContext,actualParent)){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
         let entries=ArrayList<ValueField>([ValueField("action",textValue(action))]);entries.add(all:fields)
         let arguments=objectValue(entries.toArray())
-        // The pinned yjson writer can allocate a whole six-byte escape per
+        // The pinned oros.json writer can allocate a whole six-byte escape per
         // source byte, then coexist with old/new doubled writer buffers and
         // the finished String. Prepay that whole bound BEFORE serialization,
         // together with this Session's full original Root and all live states.
@@ -320,7 +320,7 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
                             let detail = objectValue([ValueField("code", textValue(error.code)),
                                 ValueField("message", textValue(error.message))])
                             owned.capture(detail)
-                            let receipt = VNextOperationReceipt("receipt-" + child.operationId.value,
+                            let receipt = OperationReceipt("receipt-" + child.operationId.value,
                                 child.operationId, OperationOutcome.Unknown, detail,
                                 objectValue([ValueField("known_completion", boolValue(false)),
                                     ValueField("stage", textValue("executing"))]), agentUtcMillis())
@@ -341,7 +341,7 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
                         // Only the actual process adapter can supply the observed
                         // PID, full write count or physical close acknowledgement.
                         // Persist its exact output before the Kernel verifies it.
-                        let receipt = VNextOperationReceipt("receipt-" + child.operationId.value,
+                        let receipt = OperationReceipt("receipt-" + child.operationId.value,
                             child.operationId, OperationOutcome.Completed, value,
                             objectValue([ValueField("known_completion", boolValue(true)),
                                 ValueField("stage", textValue("executing"))]), agentUtcMillis())
@@ -367,7 +367,7 @@ class HostManagedChannelActualOwnedSession <: HostManagedChannelOwnedSession & H
         let detail = objectValue([ValueField("code", textValue("plugin.lifecycle_capacity")),
             ValueField("started", boolValue(false))])
         owner.capture(detail)
-        let receipt = VNextOperationReceipt("receipt-" + child.operationId.value, child.operationId,
+        let receipt = OperationReceipt("receipt-" + child.operationId.value, child.operationId,
             OperationOutcome.Failed, detail, objectValue([ValueField("stage", textValue("before_spawn"))]), agentUtcMillis())
         match (port.settleManagedChannelOwnedChild(root.source.operationRoot.getOrThrow(), root.operationId,
             child.operationId, actual.runId, ThreadId(actual.sessionId.value), actual.epoch, root.operationPlan,

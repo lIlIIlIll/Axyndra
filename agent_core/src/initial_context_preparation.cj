@@ -3,8 +3,8 @@ package agent_core
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Host composition port only. Plugin JSON cannot construct the preparation or
 // its closure. Execution stays in the existing ContextRead Operation pipeline.

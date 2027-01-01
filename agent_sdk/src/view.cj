@@ -1,8 +1,8 @@
 package agent_sdk
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let PLUGIN_VIEW_PROTOCOL = "axyndra.view/v1"
 public let PLUGIN_VIEW_MAX_BYTES: Int64 = 196608

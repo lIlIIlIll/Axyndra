@@ -1,8 +1,8 @@
 package github_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_ports.*
@@ -530,7 +530,7 @@ func verifyRetiredProductDefault(root: String): Unit {
             "missing GitHub uses the real canonical rejection")
         let missingService = product.startPluginService(SessionId("github-service-missing"),
             "axyndra:github", "stdio", "session", approvalDecision: ApprovalDecision.Approve,
-            budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
         expect(missingService.isError() && missingService.error().getOrThrow().code == "plugin.not_found",
             "a missing package cannot manufacture a service origin")
         let database = SqliteDatabase(root + "/state/state.db")

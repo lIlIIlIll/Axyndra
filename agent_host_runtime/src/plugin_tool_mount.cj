@@ -6,8 +6,8 @@ import agent_extension_runtime.*
 import agent_plugin_registry.*
 import agent_sdk.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 
 // Register the actual mounted contribution executors in the caller's existing

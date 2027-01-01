@@ -10,8 +10,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Native probing reads metadata only. It refuses every symlink, magic link,
 // multiply-linked file and non-regular object before content can be opened.
@@ -423,7 +423,7 @@ func hostPrepareReadViewFrame204(host: HostJavaScriptPluginHost, settingsRoot: S
     let identity = JavaScriptHostInvocationIdentity(threadId: context.sessionId.value, runId: context.runId.value,
         epoch: context.epoch, operationId: "", callId: call.callId, kind: "prepare")
     let result = match (host.invoke(namespace, tool, stringifyUnifiedJson(arguments), identity: identity,
-        cancellation: context.cancellation, processLimits: context.budget.processLimits, timeoutMillis: 5000,
+        cancellation: context.cancellation, processLimits: context.budget.budget().processLimits, timeoutMillis: 5000,
         expectedInstanceGeneration: generation, authorityScope: "pure-read-view:" + configuration.digest, toolPayloadLimits: payloadLimits)) {
         case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error)
     }

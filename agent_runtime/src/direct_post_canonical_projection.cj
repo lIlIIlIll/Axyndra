@@ -7,12 +7,12 @@ import std.sync.*
 // permission, rewind cut or physical release. Only the actual Runtime mints it.
 public class DirectPostCanonicalProjectionBoundary {
     public let source: DirectToolCallRef
-    public let budget: ExecutionBudget
+    public let budget: ResourceLedger
     private let lock = Mutex()
     private var active = true
     private var consumed = false
     private var action: ?((() -> Result<Unit>) -> Result<Unit>)
-    init(source: DirectToolCallRef, budget: ExecutionBudget,
+    init(source: DirectToolCallRef, budget: ResourceLedger,
         action: (() -> Result<Unit>) -> Result<Unit>) {
         this.source = source; this.budget = budget; this.action = Some(action)
     }

@@ -1,8 +1,8 @@
 package lsp_plugin
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let LSP_READ_INPUT = "_axyndra_context_read"
 

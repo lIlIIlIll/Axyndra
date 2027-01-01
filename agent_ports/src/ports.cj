@@ -1,8 +1,8 @@
 package agent_ports
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 
@@ -68,7 +68,9 @@ public interface RunRepository {
     // Data-only Accepted-phase seed. This does not fabricate a model Attempt,
     // approval, or permission to replay a pending host preparation after restart.
     func bindAcceptedContextRequest(run: RunId, thread: SessionId, epoch: Int64,
-        initiator: ThreadItemContent, request: AgentValue, observedAtMillis: Int64): Result<Unit> {
+        initiator: ThreadItemContent, request: RunRequestSnapshot, laneId: LaneId,
+        observedAtMillis: Int64): Result<Unit> {
+        let _ = run; let _ = thread; let _ = epoch; let _ = initiator; let _ = request; let _ = laneId; let _ = observedAtMillis
         Result.Err(AgentError(AgentErrorKind.RecoveryRequired, "context.initial_persistence_unavailable",
             "repository cannot bind initial context data to an Accepted Run"))
     }
@@ -118,7 +120,7 @@ public interface RunRepository {
     func contextBoundaryPressureItem(runId: RunId): Result<Bool> { Result.Ok(false) }
     func pendingContextBoundary(sessionId: SessionId): Result<?RunContextBoundary> { Result.Ok(None) }
     func reserveContextBoundaryTurn(expected: RunContextBoundary, event: AgentEvent,
-        replacement: AgentValue): Result<Unit> {
+        replacement: ContextBoundaryState): Result<Unit> {
         Result.Err(AgentError(AgentErrorKind.RecoveryRequired, "context.boundary_atomic_reservation_unavailable",
             "repository cannot atomically preserve a charged turn"))
     }
@@ -264,6 +266,14 @@ public interface RunRepository {
             "run repository does not support atomic approval decisions"
         ))
     }
+
+    // Checks whether durable model usage has already been recorded for a
+    // specific physical attempt_id (prevents crash-recovery double-billing).
+    func hasRecordedModelUsage(runId: RunId, attemptId: String): Result<Bool> {
+        let _ = runId
+        let _ = attemptId
+        Result.Ok(false)
+    }
 }
 
 
@@ -275,9 +285,9 @@ public interface PermissionRepository {
 public interface WorkspacePort {
     func read(request: WorkspaceReadRequest): Result<WorkspaceReadResult>
     func prepare(mutation: WorkspaceMutation): Result<AgentValue>
-    func commit(mutation: WorkspaceMutation): Result<OperationReceipt>
+    func commit(mutation: WorkspaceMutation): Result<WorkspaceMutationReceipt>
 
-    func commitAll(mutations: Array<WorkspaceMutation>): Result<Array<OperationReceipt>> {
+    func commitAll(mutations: Array<WorkspaceMutation>): Result<Array<WorkspaceMutationReceipt>> {
         if (mutations.size != 1) {
             return Result.Err(
                 AgentError(

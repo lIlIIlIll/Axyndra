@@ -2,8 +2,8 @@ package mcp_conformance_server
 
 import mcp4cj.*
 import jsonrpc4cj.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 import std.env.*

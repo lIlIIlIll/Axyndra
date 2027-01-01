@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.convert.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Callback cells belong to this one prediction/stream invocation. They are
 // descriptive accumulator storage, never an owner, Source or grant.

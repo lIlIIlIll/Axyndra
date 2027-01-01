@@ -1,8 +1,8 @@
 package agent_testkit
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_ports.*
@@ -90,25 +90,30 @@ public class MemoryRunRepository <: RunRepository {
         try {
             match (record(value.runId.value)) {
                 case Some(item) =>
-                    if (item.snapshot.sessionId.value != value.sessionId.value) {
-                        return memoryConflict<Unit>("run continuation belongs to another session")
-                    }
-                    if (value.kind == RunContinuationKind.WaitingApproval &&
-                        (value.approval.sessionId != value.sessionId.value ||
-                        value.approval.callId == "" || value.approval.argumentHash == "")) {
-                        return memoryConflict<Unit>("pending approval continuation binding is incomplete")
+                    if (let Some(cp) <- value.approvalCheckpoint()) {
+                        let approval = cp.request
+                        if (approval.sessionId != item.snapshot.sessionId.value ||
+                            approval.callId == "" || approval.argumentHash == "") {
+                            return memoryConflict<Unit>("pending approval continuation binding is incomplete")
+                        }
                     }
                     match (item.continuationValue) {
-                        case Some(existing) => if (sameContinuationBinding(existing, value)) {
-                            Result.Ok(())
-                        } else if (approvedContinuationTransition(existing, value, decisionRecord(
-                            existing.approval.operationId.value
-                        ))) {
-                            item.continuationValue = Some(value)
-                            Result.Ok(())
-                        } else {
-                            memoryConflict<Unit>("pending approval continuation binding cannot be changed")
-                        }
+                        case Some(existing) =>
+                            let existingApprovalOp: ?ApprovalDecisionReceipt = match (existing.approvalCheckpoint()) {
+                                case Some(cp) => decisionRecord(cp.request.operationId.value)
+                                case None => None<ApprovalDecisionReceipt>
+                            }
+                            if (sameContinuationBinding(existing, value)) {
+                                Result.Ok(())
+                            } else if (isMemoryApprovalReviewAttachment(existing, value)) {
+                                item.continuationValue = Some(value)
+                                Result.Ok(())
+                            } else if (approvedContinuationTransition(existing, value, existingApprovalOp)) {
+                                item.continuationValue = Some(value)
+                                Result.Ok(())
+                            } else {
+                                memoryConflict<Unit>("pending approval continuation binding cannot be changed")
+                            }
                         case None =>
                             item.continuationValue = Some(value)
                             Result.Ok(())
@@ -172,7 +177,7 @@ public class MemoryRunRepository <: RunRepository {
             var pending: ?RunContinuation = None
             for (item in records where item.snapshot.sessionId.value == sessionId.value) {
                 match (item.continuationValue) {
-                    case Some(value) => if (value.kind == RunContinuationKind.RunningModel) {
+                    case Some(value) => if (value.modelCheckpoint().isSome()) {
                         if (pending.isSome()) {
                             return memoryRecoveryRequired<?RunContinuation>(
                                 sessionId.value, "session has multiple pending model executions"
@@ -218,10 +223,7 @@ public class MemoryRunRepository <: RunRepository {
     ): Result<Unit> {
         lock.lock()
         try {
-            if (continuation.kind != RunContinuationKind.RunningModel) {
-                return memoryConflict<Unit>("model attempt continuation is not running")
-            }
-            let nextCheckpoint = match (continuation.runningModel) {
+            let nextCheckpoint = match (continuation.modelCheckpoint()) {
                 case Some(value) => value
                 case None => return memoryConflict<Unit>("model attempt continuation has no checkpoint")
             }
@@ -238,17 +240,19 @@ public class MemoryRunRepository <: RunRepository {
             }
             match (value.continuationValue) {
                 case Some(previous) => if (!sameContinuationBinding(previous, continuation)) {
-                    let approvedTransition = previous.kind == RunContinuationKind.WaitingApproval &&
-                        continuation.kind == RunContinuationKind.RunningModel &&
-                        sameContinuationRequestBinding(previous, continuation) && match (decisionRecord(
-                            previous.approval.operationId.value
-                        )) {
-                            case Some(receipt) =>
-                                continuationAcceptsDecision(previous, receipt)
-                            case None => false
-                        }
+                    let approvedTransition = match (previous.approvalCheckpoint()) {
+                        case Some(prevApproval) =>
+                            sameContinuationRequestBinding(previous, continuation) && match (decisionRecord(
+                                prevApproval.request.operationId.value
+                            )) {
+                                case Some(receipt) =>
+                                    continuationAcceptsDecision(previous, receipt)
+                                case None => false
+                            }
+                        case None => false
+                    }
                     if (!approvedTransition) {
-                        let previousCheckpoint = match (previous.runningModel) {
+                        let previousCheckpoint = match (previous.modelCheckpoint()) {
                             case Some(item) => item
                             case None => return memoryConflict<Unit>(
                                 "model continuation changed concurrently"
@@ -346,7 +350,7 @@ public class MemoryRunRepository <: RunRepository {
                     attempt.runId.value, "restart continuation is missing"
                 )
             }
-            let currentCheckpoint = match (current.runningModel) {
+            let currentCheckpoint = match (current.modelCheckpoint()) {
                 case Some(item) => item
                 case None => return memoryRecoveryRequired<Unit>(
                     attempt.runId.value, "restart continuation is not running model"
@@ -475,7 +479,7 @@ public class MemoryRunRepository <: RunRepository {
                 case None => return missingMemoryValue<Unit>("run", runId.value)
             }
             match (value.continuationValue) {
-                case Some(continuation) => match (continuation.runningModel) {
+                case Some(continuation) => match (continuation.modelCheckpoint()) {
                     case Some(checkpoint) => if (checkpoint.activeAttemptId.value != activeAttemptId.value) {
                         return memoryConflict<Unit>("model continuation Attempt binding drift")
                     }
@@ -631,7 +635,7 @@ func agentValuesEqual(left: AgentValue, right: AgentValue): Bool {
 func memoryAttemptCheckpointAligned(
     attempt: DurableModelAttempt,
     runId: RunId,
-    checkpoint: RunningModelCheckpoint
+    checkpoint: ModelCheckpoint
 ): Bool {
     attempt.runId.value == runId.value &&
         attempt.id.value == checkpoint.activeAttemptId.value &&
@@ -643,40 +647,58 @@ func memoryAttemptCheckpointAligned(
 
 
 func sameContinuationBinding(left: RunContinuation, right: RunContinuation): Bool {
-    left.kind == right.kind && sameContinuationRequestBinding(left, right) &&
-        approvalRequestBindingsEqual(left.approval, right.approval) &&
-        sameRunningCheckpoint(left.runningModel, right.runningModel)
+    runExecutionPhaseName(left.phase) == runExecutionPhaseName(right.phase) &&
+        sameContinuationRequestBinding(left, right) &&
+        sameOptionalApprovalCheckpoint(left.approvalCheckpoint(), right.approvalCheckpoint()) &&
+        sameModelCheckpoint(left.modelCheckpoint(), right.modelCheckpoint())
+}
+
+func sameOptionalApprovalCheckpoint(left: ?ApprovalCheckpoint, right: ?ApprovalCheckpoint): Bool {
+    match ((left, right)) {
+        case (None, None) => true
+        case (Some(a), Some(b)) =>
+            a.approvalId.value == b.approvalId.value &&
+                approvalRequestBindingsEqual(a.request, b.request)
+        case _ => false
+    }
 }
 
 func sameContinuationRequestBinding(left: RunContinuation, right: RunContinuation): Bool {
-    left.runId.value == right.runId.value && left.sessionId.value == right.sessionId.value &&
-        left.model == right.model && left.prompt == right.prompt && left.system == right.system &&
-        left.thinking == right.thinking && left.approvalMode == right.approvalMode &&
-        left.autoRetry == right.autoRetry && left.serviceTier == right.serviceTier &&
-        left.cachePolicy == right.cachePolicy &&
-        left.cacheKey == right.cacheKey &&
-        left.parallelToolCalls == right.parallelToolCalls &&
-        structuredOutputSpecsEqual(left.structuredOutput, right.structuredOutput) &&
-        capabilitySetsEqual(left.capabilities, right.capabilities) &&
-        resourceBudgetsEqual(left.budget, right.budget) &&
-        modelPricingEqual(left.pricing, right.pricing) &&
-        left.resolverVersion == right.resolverVersion &&
-        left.contextWindow == right.contextWindow &&
-        left.providerSafetyMargin == right.providerSafetyMargin &&
-        agentValuesEqual(left.contextSnapshotPayload, right.contextSnapshotPayload) &&
-        agentValuesEqual(left.toolContextPayload, right.toolContextPayload) &&
-        sameRequestedPolicy(left.requestedPolicy, right.requestedPolicy) &&
-        sameCapabilitiesSnapshot(
-            left.modelCapabilitiesSnapshot, right.modelCapabilitiesSnapshot
-        )
+    if (left.runId.value != right.runId.value) { return false }
+    match ((left.request, right.request)) {
+        case (None, None) => true
+        case (Some(a), Some(b)) =>
+            a.model == b.model && a.prompt == b.prompt && a.system == b.system &&
+                a.thinking == b.thinking && a.approvalMode == b.approvalMode &&
+                a.autoRetry == b.autoRetry && a.serviceTier == b.serviceTier &&
+                a.cachePolicy == b.cachePolicy && a.cacheKey == b.cacheKey &&
+                a.parallelToolCalls == b.parallelToolCalls &&
+                structuredOutputSpecsEqual(a.structuredOutput, b.structuredOutput) &&
+                capabilitySetsEqual(a.capabilities, b.capabilities) &&
+                resourceBudgetsEqual(a.initialBudget, b.initialBudget) &&
+                modelPricingEqual(a.pricing, b.pricing) &&
+                a.resolverVersion == b.resolverVersion &&
+                a.contextWindow == b.contextWindow &&
+                a.providerSafetyMargin == b.providerSafetyMargin &&
+                agentValuesEqual(a.contextSnapshotPayload, b.contextSnapshotPayload) &&
+                agentValuesEqual(a.toolContextPayload, b.toolContextPayload) &&
+                sameRequestedPolicy(a.requestedPolicy, b.requestedPolicy) &&
+                sameCapabilitiesSnapshot(a.modelCapabilitiesSnapshot, b.modelCapabilitiesSnapshot)
+        case _ => false
+    }
 }
 func sameContinuationRecoveryRequestBinding(
     left: RunContinuation,
     right: RunContinuation
 ): Bool {
-    sameContinuationRequestBinding(left, right) &&
-        left.executionLaneId.value == right.executionLaneId.value &&
-        sameContinuationImageInputs(left.imageInputs, right.imageInputs)
+    if (!sameContinuationRequestBinding(left, right) || left.laneId.value != right.laneId.value) {
+        return false
+    }
+    match ((left.request, right.request)) {
+        case (None, None) => true
+        case (Some(a), Some(b)) => sameContinuationImageInputs(a.imageInputs, b.imageInputs)
+        case _ => false
+    }
 }
 
 func sameContinuationImageInputs(
@@ -701,8 +723,7 @@ func approvedContinuationTransition(
     next: RunContinuation,
     decision: ?ApprovalDecisionReceipt
 ): Bool {
-    if (previous.kind != RunContinuationKind.WaitingApproval ||
-        next.kind != RunContinuationKind.WaitingApproval) {
+    if (previous.approvalCheckpoint().isNone() || next.approvalCheckpoint().isNone()) {
         return false
     }
     match (decision) {
@@ -743,9 +764,9 @@ func sameCapabilitiesSnapshot(
     }
 }
 
-func sameRunningCheckpoint(
-    left: ?RunningModelCheckpoint,
-    right: ?RunningModelCheckpoint
+func sameModelCheckpoint(
+    left: ?ModelCheckpoint,
+    right: ?ModelCheckpoint
 ): Bool {
     match ((left, right)) {
         case (None, None) => true
@@ -884,12 +905,16 @@ func continuationAcceptsDecision(
     continuation: RunContinuation,
     receipt: ApprovalDecisionReceipt
 ): Bool {
-    continuation.runId.value == receipt.runId.value &&
-        continuation.sessionId.value == receipt.sessionId.value &&
-        continuation.approval.operationId.value == receipt.operationId.value &&
-        continuation.approval.callId == receipt.callId &&
-        continuation.approval.sessionId == receipt.sessionId.value &&
-        continuation.approval.argumentHash == receipt.argumentHash
+    match (continuation.approvalCheckpoint()) {
+        case Some(cp) =>
+            let approval = cp.request
+            continuation.runId.value == receipt.runId.value &&
+                approval.operationId.value == receipt.operationId.value &&
+                approval.callId == receipt.callId &&
+                approval.sessionId == receipt.sessionId.value &&
+                approval.argumentHash == receipt.argumentHash
+        case None => false
+    }
 }
 
 func capabilitySetsEqual(left: CapabilitySet, right: CapabilitySet): Bool {
@@ -902,20 +927,21 @@ func capabilitySetsEqual(left: CapabilitySet, right: CapabilitySet): Bool {
 }
 
 func resourceBudgetsEqual(left: ResourceBudget, right: ResourceBudget): Bool {
-        left.maxInputTokens == right.maxInputTokens &&
-        left.maxOutputTokens == right.maxOutputTokens &&
+    left.maxRequestInputTokens == right.maxRequestInputTokens &&
+        left.maxRequestOutputTokens == right.maxRequestOutputTokens &&
         left.requestOutputBudget.minVisibleResponseTokens ==
             right.requestOutputBudget.minVisibleResponseTokens &&
-        left.maxTotalInputTokens == right.maxTotalInputTokens &&
-        left.maxTotalOutputTokens == right.maxTotalOutputTokens &&
+        left.maxInputTokens == right.maxInputTokens &&
+        left.maxOutputTokens == right.maxOutputTokens &&
+        left.maxTotalTokens == right.maxTotalTokens &&
         left.maxModelRequests == right.maxModelRequests &&
-        left.maxTurns == right.maxTurns && left.maxToolCalls == right.maxToolCalls &&
+        left.maxWorkTurns == right.maxWorkTurns && left.maxToolCalls == right.maxToolCalls &&
         left.maxWallMillis == right.maxWallMillis && left.maxIdleMillis == right.maxIdleMillis &&
         left.maxChildren == right.maxChildren && left.maxDepth == right.maxDepth &&
         left.maxConcurrentChildren == right.maxConcurrentChildren &&
         left.maxContextMessages == right.maxContextMessages &&
         left.maxConcurrentTools == right.maxConcurrentTools &&
-    left.maxCostMicros == right.maxCostMicros &&
+        left.maxCostMicros == right.maxCostMicros &&
         left.deadlineMillis == right.deadlineMillis
 }
 
@@ -927,6 +953,29 @@ func modelPricingEqual(left: ?ModelPricing, right: ?ModelPricing): Bool {
                 a.outputMicrosPerMillion == b.outputMicrosPerMillion &&
                 a.cacheReadMicrosPerMillion == b.cacheReadMicrosPerMillion &&
                 a.cacheWriteMicrosPerMillion == b.cacheWriteMicrosPerMillion
+        case _ => false
+    }
+}
+
+func isMemoryApprovalReviewAttachment(
+    existing: RunContinuation,
+    next: RunContinuation
+): Bool {
+    match ((existing.approvalCheckpoint(), next.approvalCheckpoint())) {
+        case (Some(existingCp), Some(nextCp)) =>
+            if (existingCp.request.review.isSome() || nextCp.request.review.isNone()) {
+                return false
+            }
+            if (existingCp.approvalId.value != nextCp.approvalId.value ||
+                existingCp.parentContinuationDigest != nextCp.parentContinuationDigest ||
+                existing.compositionSnapshotId.value != next.compositionSnapshotId.value ||
+                existing.modelLaneSnapshotId.value != next.modelLaneSnapshotId.value) {
+                return false
+            }
+            if (!sameContinuationRequestBinding(existing, next)) {
+                return false
+            }
+            approvalRequestsEqual(existingCp.request, nextCp.request)
         case _ => false
     }
 }

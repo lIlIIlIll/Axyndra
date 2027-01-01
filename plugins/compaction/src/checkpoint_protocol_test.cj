@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Reference and Thread fixtures below are DATA only; no SQL, Source, Receipt,
 // legal-cut proof or authority is constructed by these pure protocol oracles.

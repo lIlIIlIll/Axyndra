@@ -2,8 +2,8 @@ package pure_provider_runtime
 
 import logical_json_payload.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A private transport counter, never Root identity/authority or permission.
 // It belongs to one physical strict opt-in context connection until close.

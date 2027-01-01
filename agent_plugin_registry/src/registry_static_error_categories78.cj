@@ -161,7 +161,6 @@ func pluginRegistryStaticCode78(code: String): String {
         case "budget.concurrent_tools_exceeded" => "budget.concurrent_tools_exceeded"
         case "budget.cost_exceeded" => "budget.cost_exceeded"
         case "budget.deadline_exceeded" => "budget.deadline_exceeded"
-        case "budget.drain_model_requests_exceeded" => "budget.drain_model_requests_exceeded"
         case "budget.invalid_release" => "budget.invalid_release"
         case "budget.model_requests_exceeded" => "budget.model_requests_exceeded"
         case "budget.tool_calls_exceeded" => "budget.tool_calls_exceeded"
@@ -2537,6 +2536,7 @@ func pluginRegistryStaticCode78(code: String): String {
         case "workspace.write" => "workspace.write"
         case "worktree.root_not_directory" => "worktree.root_not_directory"
         case "worktree.scan_failed" => "worktree.scan_failed"
+        case "plugin.runtime_copy_capacity" => "plugin.runtime_copy_capacity"
         case "yarn.lock" => "yarn.lock"
         case "yield.type_invalid" => "yield.type_invalid"
         case _ => throw IllegalArgumentException("owned registry error requires an existing fixed category literal")

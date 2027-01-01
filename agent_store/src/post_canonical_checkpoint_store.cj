@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A disposable data projection written AFTER the original canonical result.
 // This transaction does not resolve an Operation, replace a model lane, grant
@@ -351,7 +351,7 @@ private func requirePostCanonicalCheckpointCurrent(tx: SqliteTransaction, thread
     if (events.size != 1 || events[0].required(0).size != journalStreamInteger(budgetRows[0].required(0))) {
         throw IllegalStateException("checkpoint accounting event extent changed") }
     let event = decodeAgentValue(events[0].required(0), maxBytes: 8192).value().getOrThrow()
-    requireContextBoundaryBudget(tx, run, contextBoundaryUsageValue(contextBoundaryBudgetEventUsage(event.field("detail").getOrThrow())))
+    requireContextBoundaryBudget(tx, run, contextBoundaryBudgetEventUsage(event.field("detail").getOrThrow()))
     journalStreamCheck(guard)
 }
 
@@ -461,7 +461,7 @@ func postCanonicalCheckpointContextMatches(value: AgentValue, expected: Invocati
 private func postCanonicalCheckpointTrustName(value: ContextContentTrust): String {
     match (value) { case ContextContentTrust.UserSelected => "user_selected"; case ContextContentTrust.UntrustedData => "untrusted_data" } }
 
-// Exact compact/default yjson UTF-8 byte count for this closed snapshot codec.
+// Exact compact/default oros.json UTF-8 byte count for this closed snapshot codec.
 // The whole StoredValue decoder/payment already checked grammar/EOF/depth and
 // paid scalar byte copies; no JSON output, alternate field order or substring
 // is retained. Numeric expiry above must retain the original integer spelling.
@@ -574,7 +574,6 @@ private func requirePostCanonicalCheckpointCall(tx: SqliteTransaction, thread: T
     let suffix = " FROM operations o JOIN runs r ON r.id=o.run_id " +
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id " +
         "AND e.tool_call_item_id=o.tool_call_item_id AND CAST(e.normalized_plan AS BLOB)=CAST(o.normalized_plan AS BLOB) " +
-        "JOIN operation_state_registers s ON s.operation_id=o.id AND s.state=o.state " +
         "JOIN operation_receipts receipt ON receipt.operation_id=o.id AND receipt.id=e.reserved_receipt_id " +
         "WHERE o.run_id=? AND o.tool_call_item_id=? AND r.thread_id=? AND r.epoch=? " +
         "AND o.state='committed' AND receipt.outcome='completed' " +
@@ -594,7 +593,7 @@ private func requirePostCanonicalCheckpointReceipt(tx: SqliteTransaction, thread
     guard: () -> Result<Unit>): Unit {
     let args = [SqlParameter.Text(operation.value), SqlParameter.Text(run.value), SqlParameter.Text(call.value),
         SqlParameter.Text(result.value), SqlParameter.Text(receipt), SqlParameter.Text(thread.id.value), SqlParameter.Int64Value(epoch)]
-    let suffix = " FROM operations o JOIN operation_state_registers s ON s.operation_id=o.id AND s.state=o.state " +
+    let suffix = " FROM operations o " +
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.tool_call_item_id=o.tool_call_item_id " +
         "AND CAST(e.normalized_plan AS BLOB)=CAST(o.normalized_plan AS BLOB) " +
         "JOIN operation_receipts receipt ON receipt.operation_id=o.id AND receipt.id=e.reserved_receipt_id " +

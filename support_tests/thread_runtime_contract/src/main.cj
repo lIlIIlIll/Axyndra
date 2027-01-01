@@ -41,11 +41,10 @@ func toolBoundaryOwnershipContract(): Unit {
                 )
             )
         ),
-        VNextOperationReceipt(
+        OperationReceipt(
             "orphan-receipt", operation, OperationOutcome.Completed,
             objectValue([]), objectValue([]), 1
-        ),
-        "running"
+        )
     )
     expect(rejectedCode(orphan) == "thread.tool_result_without_call",
         "ToolResult cannot appear without its canonical ToolCall")
@@ -83,11 +82,10 @@ func toolBoundaryOwnershipContract(): Unit {
                 )
             )
         ),
-        VNextOperationReceipt(
+        OperationReceipt(
             "receipt", operation, OperationOutcome.Completed,
             objectValue([]), objectValue([]), 2
-        ),
-        "running"
+        )
     )
     expect(isCommitted(resolved) && coordinator.cancelRun(RunId("run")).isOk(),
         "matching receipted ToolResult closes the tool round before settlement")
@@ -153,11 +151,10 @@ func toolResultProvenanceContract(): Unit {
         "generic semantic commit cannot publish an unreceipted ToolResult")
     let committed = coordinator.commitOperationResult(
         envelope,
-        VNextOperationReceipt(
+        OperationReceipt(
             "receipt-tool-result", operationId, OperationOutcome.Completed,
             textValue("ok"), objectValue([]), 1
-        ),
-        "running"
+        )
     )
     expect(isCommitted(committed),
         "tool result commits only with matching run and operation provenance")
@@ -209,7 +206,7 @@ class RejectingThreadCommitSink <: ThreadCommitSink {
         }
     }
 
-    public func recordOperationReceipt(runId: RunId, receipt: VNextOperationReceipt): Result<Unit> {
+    public func recordOperationReceipt(runId: RunId, receipt: OperationReceipt): Result<Unit> {
         let _ = runId.value
         let _ = receipt.receiptId
         if (accepted) {

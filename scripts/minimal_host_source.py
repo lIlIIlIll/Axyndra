@@ -25,7 +25,7 @@ FORBIDDEN_NAMES = {
 FORBIDDEN_ROOTS = ("agent_product", "agent_app", "agent_mcp", "model_adapters",
     "agent_skills", "extensions", "libs/mcp4cj", "libs/lsp4cj", "libs/dap4cj", "libs/llm4cj", "plugins")
 NEUTRAL_MODEL_PACKAGE = "model_provider_runtime"
-NEUTRAL_MODEL_DEPENDENCIES = {"agent_domain", "agent_ports", "yjson", "yjson_support"}
+NEUTRAL_MODEL_DEPENDENCIES = {"agent_domain", "agent_ports", "oros", "json_support"}
 NEUTRAL_MODEL_IMPORTS = NEUTRAL_MODEL_DEPENDENCIES | {"std"}
 IGNORED_DIRS = {"target", ".git", "__pycache__", ".venv", "node_modules"}
 COMPILED_SUFFIXES = {".so", ".dll", ".dylib", ".o", ".a", ".bc", ".pyc", ".cjo", ".cjd"}

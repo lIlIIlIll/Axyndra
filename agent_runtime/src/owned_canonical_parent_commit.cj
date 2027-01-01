@@ -1,7 +1,7 @@
 package agent_runtime
 
 import agent_domain.*
-import yjson_support.*
+import json_support.*
 
 // Invocation-local ONLY. The constructor is package-private; the coordinator
 // forwards this exact object in one synchronous commit and never persists it.

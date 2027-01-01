@@ -6,8 +6,8 @@ import agent_runtime.*
 import agent_store.*
 import std.fs.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func modelLaneCutSnapshot(thread: ThreadId, version: String): ToolSetSnapshot {
     let schema = objectValue([])
@@ -42,19 +42,21 @@ class ModelLaneCutFixture {
         let active = runtime.activeRun().getOrThrow()
         runtime.replaceToolSetAtSafeCut(run, active.epoch, original, snapshot("second"))
     }
-    func continuation(): DurableRunContinuationV1 {
-        SqliteSemanticStore(database).continuation(run).value().getOrThrow()
+    func continuation(): RunContinuation {
+        database.transaction { tx => loadRunContinuation(tx, run) }.getOrThrow()
     }
     func setDebt(debt: WorkDebtSnapshot): Unit {
         let current = continuation()
-        let next = sealDurableRunContinuation(DurableRunContinuationV1(current.runId, current.laneId,
+        let next = sealRunContinuation(RunContinuation(current.runId, current.laneId,
             current.turnId, current.stepOrdinal, current.phase, current.compositionSnapshotId,
-            current.modelLaneSnapshotId, workDebt: debt))
-        SqliteSemanticStore(database).transact(TransactionPreconditions(thread,
-            runtime.threadSnapshot().thread.revision, run,
-            database.scalarInt("SELECT revision FROM run_continuations WHERE run_id='cut-run'")),
-            DurableWriteSet(continuation: Some(next))).value().getOrThrow()
-        reload()
+            current.modelLaneSnapshotId, request: current.request,
+            contextManifestId: current.contextManifestId, toolBatch: current.toolBatch,
+            toolLoopState: current.toolLoopState, workDebt: debt,
+            recoveryPolicyVersion: current.recoveryPolicyVersion))
+        let rev = database.scalarInt("SELECT revision FROM run_continuations WHERE run_id='cut-run'")
+        database.transaction { tx =>
+            let _ = persistContinuation(tx, thread, Some(rev), next, 22, enforceForegroundGuard: false)
+        }
     }
     func reload(): Unit {
         let active = runtime.activeRun().getOrThrow()
@@ -286,7 +288,7 @@ func ownedModelLaneSafeCutPressure234(): Unit {
         expect(modelLaneFromSnapshotValue(audit.field("previous").getOrThrow()).toolSet.id == "owned-cut-first" &&
             modelLaneFromSnapshotValue(audit.field("next").getOrThrow()).toolSet.id == "owned-cut-second",
             "audit preserves both original complete immutable lane versions")
-        let current = SqliteSemanticStore(database).continuation(run).value().getOrThrow()
+        let current = database.transaction { tx => loadRunContinuation(tx, run) }.getOrThrow()
         let compiling = match (current.phase) { case RunExecutionPhase.ContextCompiling(_) => true; case _ => false }
         expect(compiling,
             "safe cut retains the canonical context compilation continuation")

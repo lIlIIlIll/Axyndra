@@ -2,8 +2,8 @@ package web_search_plugin
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class SearchFailure <: Exception {
     let code: String

@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // DATA ownership controls. This receiver deliberately is not StdOut and
 // makes no claim that a real RPC process wrote/flushed a physical frame.

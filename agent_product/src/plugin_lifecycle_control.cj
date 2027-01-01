@@ -8,8 +8,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 type ProductPluginLifecycleStartup = agent_host_runtime.HostPluginLifecycleStartup
 

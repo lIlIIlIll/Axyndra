@@ -11,8 +11,8 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func componentContextTestConfig(f: SkillsProviderProductFixture): Unit {
     sequenceTestConfig(f, [f.root + "/settings/managed-skills", f.root + "/settings/skills", f.root + "/.omp/skills"],

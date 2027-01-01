@@ -3,32 +3,36 @@ package memory_plugin
 import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
-import std.io.*
+import oros.bytes.ByteView
+import oros.io.Writer
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
-private class Error321HashSink <: OutputStream {
+private class Error321HashSink <: Writer {
     private let hash=SHA256()
     var bytes:Int64=0
-    public func write(value:Array<Byte>):Unit{hash.write(value);bytes=memoryLiveAdd(bytes,value.size)}
-    public func flush():Unit{}
+    public func write(value: ByteView): Int64 {
+        hash.write(value.toArray()); bytes=memoryLiveAdd(bytes,value.size)
+        value.size
+    }
     func finish():(Int64,String){(bytes,logicalJsonEncodeHex(hash.finish()))}
 }
-private class Error321UploadSink <: OutputStream {
+private class Error321UploadSink <: Writer {
     private let data:NativeMemoryLiveToolData
     private let hash=SHA256()
     private let buffer=Array<Byte>(65536,repeat:0)
     private var used:Int64=0
     private var offset:Int64=0
     init(data:NativeMemoryLiveToolData){this.data=data}
-    public func write(value:Array<Byte>):Unit{
+    public func write(value: ByteView): Int64 {
         var at:Int64=0
         while(at<value.size){let size=min(buffer.size-used,value.size-at)
-            for(index in 0..size){buffer[used+index]=value[at+index]};used+=size;at+=size
+            value.slice(at,size).copyTo(buffer,destinationOffset: used);used+=size;at+=size
             if(used==buffer.size){flush()}}
+        value.size
     }
     public func flush():Unit{
         if(used==0){return}

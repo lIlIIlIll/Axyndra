@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Data only. A caller may inspect or copy this DTO; a later admission must
 // reread the referenced canonical facts and compare all fields in its own Tx.

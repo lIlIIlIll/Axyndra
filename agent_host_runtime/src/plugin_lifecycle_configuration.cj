@@ -8,8 +8,8 @@ import std.collection.*
 import std.convert.*
 import std.fs.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let HOST_PLUGIN_LIFECYCLE_CONFIGURATION_BYTES: Int64 = 262144
 public let HOST_PLUGIN_LIFECYCLE_EXECUTABLE_BYTES: Int64 = 268435456

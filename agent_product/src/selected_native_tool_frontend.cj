@@ -12,8 +12,8 @@ import std.fs.*
 import std.collection.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is frontend selection metadata, not a second catalog or a grant.
 class ProductSelectedNativeTool {
@@ -87,7 +87,8 @@ class ProductSelectedNativeTool {
                 published.implementationVersion!=version || published.implementationFingerprint!=fingerprint){
                 return selectedNativeToolError("plugin.frontend_selection_changed")}
             if(networkConfigurationDigest!=""){
-                let actual=match(loadPluginLifecycleConfiguration(product.settingsRoot,namespace,packageDigest,productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Root)))){
+                let actual=match(withProductRegistryCopiedText83(descriptor.copyText(PluginDescriptorText.Root), { root =>
+                    loadPluginLifecycleConfiguration(product.settingsRoot,namespace,packageDigest,root) })){
                     case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
                 let network=match(actual.serviceNetworkValue(serviceId)){
                     case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
@@ -150,7 +151,8 @@ func selectProductNativeFrontendTool(product: ProductRuntime, session: SessionId
             Capability(CapabilityKind.WorkspaceRead),Capability(CapabilityKind.ExtensionInvoke)])}
         var expectedNetwork="";var configurationDigest="";var readViewServicesDigest="";var callTimeout: Int64=0
         if(shell){
-            let actual=match(loadPluginLifecycleConfiguration(product.settingsRoot,namespace,digest,productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Root)))){
+            let actual=match(withProductRegistryCopiedText83(descriptor.copyText(PluginDescriptorText.Root), { root =>
+                loadPluginLifecycleConfiguration(product.settingsRoot,namespace,digest,root) })){
                 case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
             let ceiling=match(actual.serviceMaximumCallMillis(serviceId)){
                 case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
@@ -212,7 +214,7 @@ public class ProductNativeToolInvocation {
         this.owner=ProductDirectPreparationOwner({=>
             match(actualCancellation.token.check()){case Result.Err(error)=>Result.Err(error);case Result.Ok(_)=>actualSelection.current()}})
     }
-    func start(arguments: AgentValue, budget: ExecutionBudget, resourceCall!: ?ToolCall=None): Result<Unit> {
+    func start(arguments: AgentValue, budget: ResourceLedger, resourceCall!: ?ToolCall=None): Result<Unit> {
         lock.lock()
         try{
             if(closed || closing || started){return selectedNativeToolError("plugin.frontend_invocation_closed")}
@@ -326,7 +328,7 @@ public class ProductNativeToolInvocation {
         // New ordinary canonical Root and finite budget; no parent's decision,
         // prepared source, handoff, Receipt or service-startup grant is passed.
         let call=ToolCall("native-artifact-read-"+selection.product.nextWorkspaceCallId(),"read_resource",arguments)
-        match(acquired.start(arguments,ExecutionBudget(maxToolCalls:1,maxConcurrentTools:1),resourceCall:Some(call))){
+        match(acquired.start(arguments,productLedger(maxToolCalls:Some(1),maxConcurrentTools:1),resourceCall:Some(call))){
             case Result.Err(error)=>acquired.recordFailure(error);case Result.Ok(_)=>()}
         // Every post-acquisition error retains this same actual owner for ACK.
         Result.Ok(acquired)

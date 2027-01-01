@@ -2,8 +2,8 @@ package agent_runtime
 
 import agent_domain.*
 import logical_json_payload.LogicalJsonOwnerReservation as ImportedLogicalJsonOwnerReservation
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.sync.*
 

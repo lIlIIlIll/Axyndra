@@ -3,8 +3,8 @@ package model_adapters
 // Shared teaching support for message JSON and small string scans.
 // The lesson chapters import this package so their own source can stay focused on agent behavior.
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 
 public func stripUnsafeControlChars(text: String): String {

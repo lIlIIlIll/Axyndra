@@ -2,8 +2,8 @@ package dap_plugin
 
 import std.collection.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class DapOwnedDebugHistory {
     private var value: String

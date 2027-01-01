@@ -10,8 +10,8 @@ import std.convert.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A real trusted URI owner. The package sees only its reference; counters prove
 // that neither prepare nor the read-only worker invokes the handler.

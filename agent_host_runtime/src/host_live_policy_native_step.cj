@@ -8,8 +8,8 @@ import std.collection.*
 import std.sync.*
 import std.time.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is an actual same-Session producer, not a provider result adapter.
 // All input/base bytes originate in the fixed Store/Artifact proofs. Only
@@ -144,7 +144,7 @@ func hostRunPluginLivePolicyNativeStep(host:HostJavaScriptPluginHost,configurati
             ValueField("ledger",ledger),ValueField("request",request)])
         let phase=HostLivePolicyTerminalUnit250()
         actual.withLivePolicyRunningMetadata(retained,{metadata,retainedPeak=>
-            let unbounded=context.cancellation.deadlineMillis==0 && context.budget.deadlineMillis==0
+            let unbounded=context.cancellation.deadlineMillis==0 && ledgerDeadlineMillis(context.budget)==0
             let deadline=MonoTime.now()+Duration.second*5
             phase.value=host.withPureLivePolicyDataLoan(configuration,generation,context,parent.call.callId+":live-data:"+(through+1).toString(),
                 deadline,actual,localCurrent,fullCurrent,{loan=>
@@ -289,7 +289,7 @@ func hostRunPluginLivePolicyNativeStep312(host:HostJavaScriptPluginHost,configur
             // close returns its real debt; no Native loan/compute can start.
             let retired:Result<Unit>=match(retirePrevious291){case Some(retire)=>retire();case None=>Result<Unit>.Ok(())}
             if(retired.isError()){phase.value=retired}else{
-            let unbounded=context.cancellation.deadlineMillis==0 && context.budget.deadlineMillis==0
+            let unbounded=context.cancellation.deadlineMillis==0 && ledgerDeadlineMillis(context.budget)==0
             let deadline=MonoTime.now()+Duration.second*5
             phase.value=host.withPureLivePolicyDataLoan(configuration,generation,context,parent.call.callId+":live-data:"+(through+1).toString(),
                 deadline,actual,localCurrent,fullCurrent,{loan=>
@@ -435,7 +435,7 @@ func hostRunPluginLivePolicyNativeInitialStep332(session:HostDocumentDataSession
             // close returns its real debt; no Native loan/compute can start.
             let retired:Result<Unit>=match(retirePrevious291){case Some(retire)=>retire();case None=>Result<Unit>.Ok(())}
             if(retired.isError()){phase.value=retired}else{
-            let unbounded=context.cancellation.deadlineMillis==0 && context.budget.deadlineMillis==0
+            let unbounded=context.cancellation.deadlineMillis==0 && ledgerDeadlineMillis(context.budget)==0
             let deadline=MonoTime.now()+Duration.second*5
             phase.value=host.withPureLivePolicyDataLoan(configuration,generation,context,parent.call.callId+":live-data:"+(through+1).toString(),
                 deadline,actual,localCurrent,fullCurrent,{loan=>
@@ -580,7 +580,7 @@ func hostRunPluginLivePolicyNativeSuccessorStep336(session:HostDocumentDataSessi
             // close returns its real debt; no Native loan/compute can start.
             let retired:Result<Unit>=match(retirePrevious291){case Some(retire)=>retire();case None=>Result<Unit>.Ok(())}
             if(retired.isError()){phase.value=retired}else{
-            let unbounded=context.cancellation.deadlineMillis==0 && context.budget.deadlineMillis==0
+            let unbounded=context.cancellation.deadlineMillis==0 && ledgerDeadlineMillis(context.budget)==0
             let deadline=MonoTime.now()+Duration.second*5
             phase.value=host.withPureLivePolicyDataLoan(configuration,generation,context,parent.call.callId+":live-data:"+(through+1).toString(),
                 deadline,actual,localCurrent,fullCurrent,{loan=>

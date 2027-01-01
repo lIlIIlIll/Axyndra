@@ -1,8 +1,8 @@
 package sdk_fixture_extension
 
 import agent_sdk.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An actual Native provider handler; the separate executable invokes it from
 // the existing complete native wire loop. It does not request Host services.

@@ -1,8 +1,8 @@
 package compaction_plugin
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Stage 113: the original business algorithm, not installed or production routing.
 // Domain snapshots are data. These functions create no Run, Attempt, Source,

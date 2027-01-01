@@ -8,8 +8,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func pathIdentityRequire<T>(value: Result<T>): T {
     match (value) { case Result.Ok(item) => item; case Result.Err(error) => throw IllegalStateException(error.code) }
@@ -153,9 +153,10 @@ class HostContextReadPathIdentityTests {
                 CanonicalToolCallId(call.callId), prepared.operationPlan, OperationAttemptStage.Executing,
                 Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(result)), slots[0].required(0), 13,
                 expectedRunId: Some(f.active.runId), expectedEpoch: Some(f.active.epoch)))
-            @Expect(resolved.semanticCommit.isSome())
-            match (resolved.semanticCommit.getOrThrow()) { case SemanticCommitDecision.Committed(_, _) => ()
-                case _ => throw IllegalStateException("real identity Receipt/result failed canonical commit") }
+            match (resolved) {
+                case OperationResolutionOutcome.Committed(_, _, _) => ()
+                case _ => throw IllegalStateException("real identity Receipt/result failed canonical commit")
+            }
             let fact = pathIdentityRequire(f.store.loadContextReadFact(prepared.operationId, f.active.runId))
             @Expect(canonicalAgentValue(fact.output()), canonicalAgentValue(result.output))
             @Expect(fact.outputDigest, modelPolicySha256Text(stringifyUnifiedJson(result.output)))

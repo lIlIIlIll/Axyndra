@@ -5,8 +5,8 @@ import agent_store.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func codingFixtureReadScopeDefaults(fixture: CodingDistributionFixture): Unit {
     let path = fixture.bundle + "/distribution.json"

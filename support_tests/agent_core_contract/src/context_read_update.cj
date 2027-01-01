@@ -10,14 +10,14 @@ import tool_runtime.*
 import std.collection.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ContextProjectionReadProbe <: ToolExecutor {
     let path: String
     var reads: Int64 = 0
     var continuations: Int64 = 0
-    var ledger: ?ExecutionBudget = None
+    var ledger: ?ResourceLedger = None
     var callbackDatabase: ?SqliteDatabase = None
     init(path: String) { this.path = path }
     func request(): ToolPreparationRead {

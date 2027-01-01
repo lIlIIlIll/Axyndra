@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_product.*
 import eval_native_contract.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The independent Product imports/enables the real package in the same
 // workspace while the original persistent service remains idle. Its accepted
@@ -56,5 +56,5 @@ func runEvalLanguagesProductContract204(root: String): Unit {
     let context = ToolInvocationContext(RunId("eval-languages"), SessionId("eval-languages"),
         CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead),
             Capability(CapabilityKind.WorkspaceWrite), Capability(CapabilityKind.ProcessSpawn)]))
-    try { runEvalLanguageContracts(scope, context) } finally { scope.close() }
+    try { runEvalLanguageContracts(scope, context, root) } finally { scope.close() }
 }

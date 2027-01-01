@@ -2,8 +2,8 @@ package tool_runtime
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Private-constructor routing object, minted only by the actual Pipeline
 // after same-transaction pending proof and real physical cleanup succeeded.

@@ -4,8 +4,8 @@ import agent_domain.*
 import process4cj.*
 import std.collection.*
 import std.env.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One allocation bank for physical frames, invocation/response DOMs and replies.
 // Profiles select representation only; the worker never obtains Host services.

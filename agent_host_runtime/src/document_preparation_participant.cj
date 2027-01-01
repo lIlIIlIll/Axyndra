@@ -3,7 +3,7 @@ package agent_host_runtime
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson_support.*
+import json_support.*
 
 // Trusted host composition only. The existing root context retains this same
 // participant; no plugin/SDK/JS decoder can construct or obtain it. Concrete

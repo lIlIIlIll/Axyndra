@@ -7,8 +7,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func hostRegisterPluginHttpService(catalog: ToolCatalog, host: HostJavaScriptPluginHost,
     operations: OperationRuntimePort, settingsRoot: String, caBundle: String): Result<Unit> {
@@ -144,7 +144,7 @@ class HostPluginHttpServiceExecutor <: ToolExecutor {
                     arguments: hostPluginHttpSandboxArguments(argv), workingDirectory: descriptor.root, timeoutMillis: boundedTimeout,
                     sandboxMode: ProcessSandboxMode.IsolatedReadOnly, filesystemRoot: descriptor.root,
                     networkPolicy: Some(prepared.operationPlan.networkPolicy), redactedValues: secrets.toArray(),
-                    processLimits: hostPluginHttpProcessLimits(context.budget.processLimits)))
+                    processLimits: hostPluginHttpProcessLimits(context.budget.budget().processLimits)))
             })) {
                 case Result.Ok(value) => value
                 case Result.Err(error) =>

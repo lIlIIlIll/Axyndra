@@ -2,9 +2,9 @@ package model_adapters_contract
 
 import agent_testkit.fixtureModelPort
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain as domain
 import agent_ports as ports

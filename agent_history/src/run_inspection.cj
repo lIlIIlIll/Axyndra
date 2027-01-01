@@ -1,8 +1,8 @@
 package agent_history
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_app_protocol.*
 import agent_domain.*
@@ -459,14 +459,13 @@ public class RunInspectionProjection {
             "SELECT effect.rowid,effect.operation_id,COALESCE(derived.parent_operation_id,'')," +
                 "effect.tool_id,effect.tool_version,effect.implementation_fingerprint," +
                 "effect.schema_digest,effect.effective_arguments_digest,effect.replay_disposition," +
-                "state.state,operation.effect_class," +
+                "operation.state,operation.effect_class," +
                 "COALESCE((SELECT approval.decision FROM approvals approval " +
                     "WHERE approval.operation_id=effect.operation_id ORDER BY approval.rowid DESC LIMIT 1),'not_required')," +
                 "COALESCE((SELECT approval.source FROM approvals approval " +
                     "WHERE approval.operation_id=effect.operation_id ORDER BY approval.rowid DESC LIMIT 1),'policy')," +
                 "COALESCE(receipt.outcome,'missing'),COALESCE(result.payload,'') " +
                 "FROM operation_effect_records effect " +
-                "JOIN operation_state_registers state ON state.operation_id=effect.operation_id " +
                 "JOIN operations operation ON operation.id=effect.operation_id " +
                 "LEFT JOIN derived_operation_admissions derived ON derived.operation_id=effect.operation_id " +
                 "LEFT JOIN operation_receipts receipt ON receipt.operation_id=effect.operation_id " +

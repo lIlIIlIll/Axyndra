@@ -10,8 +10,8 @@ import tool_runtime.*
 import process4cj as process
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Host-only fixed package adapter authorization. This is not a process lease,
 // canonical source or broker I/O grant. Each owner supplies its real policy.
@@ -243,7 +243,7 @@ public class HostPinnedNativeServiceEndpoint {
             }
             var remaining = (deadline - MonoTime.now()).toMilliseconds()
             let now = agentUtcMillis()
-            for (limit in [context.cancellation.deadlineMillis, context.budget.deadlineMillis] where limit > 0) {
+            for (limit in [context.cancellation.deadlineMillis, ledgerDeadlineMillis(context.budget)] where limit > 0) {
                 remaining = min(remaining, limit - now)
             }
             if (remaining < 1) { revoke(); return hostPluginResourceError("plugin.service_endpoint_stale", "selected endpoint lifetime expired") }

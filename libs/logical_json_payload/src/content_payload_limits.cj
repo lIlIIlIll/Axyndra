@@ -1,7 +1,7 @@
 package logical_json_payload
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An allocation/transport profile only. It never supplies an Operation, read
 // capability, approval, Service callback, or filesystem access. The input is

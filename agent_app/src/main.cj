@@ -1,8 +1,8 @@
 package agent_app
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import logical_json_payload.LogicalJsonCopiedDisplayAllocation as ImportedLogicalJsonCopiedDisplayAllocation
@@ -5318,6 +5318,7 @@ func runStatusName(status: RunState): String {
         case RunState.Running => "running"
         case RunState.WaitingApproval => "awaiting_approval"
         case RunState.WaitingExternal => "waiting_external"
+        case RunState.Suspended => "suspended"
         case RunState.Cancelling => "cancelling"
         case RunState.Cancelled => "cancelled"
         case RunState.Completed => "completed"

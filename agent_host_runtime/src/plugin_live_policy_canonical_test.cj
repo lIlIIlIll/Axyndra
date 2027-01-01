@@ -11,8 +11,8 @@ import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These contracts exercise the actual canonical Runtime/SQLite/Host file
 // owners. The fixture does not simulate a Source, instantiate a read proof,
@@ -175,8 +175,10 @@ class LivePolicyCanonicalFixture{
         let resolved=liveCanonicalRequire(runtime.resolveOperation(ItemId(reserved[0].required(1)),operation,CanonicalToolCallId(call.callId),plan,
             OperationAttemptStage.Executing,Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call.callId,value))),
             reserved[0].required(0),13,expectedRunId:Some(active.runId),expectedEpoch:Some(active.epoch)))
-        if(resolved.semanticCommit.isNone() || !liveCanonicalCommitted(resolved.semanticCommit.getOrThrow())){
-            throw IllegalStateException("latest read canonical Receipt did not commit")}
+        match (resolved) {
+            case OperationResolutionOutcome.Committed(_, _, _) => ()
+            case _ => throw IllegalStateException("latest read canonical Receipt did not commit")
+        }
         liveCanonicalRequire(store.loadContextReadFact(operation,active.runId))
     }
     func plain(content:String):AgentValue{

@@ -1,8 +1,8 @@
 package approval_reviewer_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_core.*
 import agent_domain.*

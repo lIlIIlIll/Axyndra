@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This optional data ceiling only restricts use of a frozen contribution. It
 // is neither read authority nor a revision, lease, Source or permission grant.

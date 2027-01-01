@@ -1,8 +1,8 @@
 package agent_protocol
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import jsonrpc4cj as library

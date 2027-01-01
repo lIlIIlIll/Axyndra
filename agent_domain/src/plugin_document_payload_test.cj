@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func documentPayloadTestValue(): AgentValue {
     objectValue([ValueField("schema", textValue(PLUGIN_DOCUMENT_PAYLOAD_SCHEMA)),

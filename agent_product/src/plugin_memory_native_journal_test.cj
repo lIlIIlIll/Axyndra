@@ -10,8 +10,8 @@ import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.*
 import stdx.encoding.hex.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func memoryNativeHistoryBytes(database:SqliteDatabase):String{
     let rows=database.query("SELECT id,memory_id,revision,operation,payload,created_at_millis FROM memory_events ORDER BY id")
@@ -84,7 +84,7 @@ class InstalledNativeMemoryJournalTests {
                 ToolCall("spoofed-memory-fact","plugin."+productRegistryCopyText83(f.record.getOrThrow().descriptor.copyText(PluginDescriptorText.Namespace))+".recall",objectValue([
                     ValueField("query",textValue("fact")),ValueField(CONTEXT_READ_INPUT_FIELD,objectValue([
                         ValueField("schema",textValue("axyndra.context-read-input/v1")),ValueField("data",objectValue([])),
-                        ValueField("facts",listValue([]))]))])),budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1))
+                        ValueField("facts",listValue([]))]))])),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1)))
             try{@Expect(memoryNativeInvocationFailed(spoiled));@Expect(memoryNativeHistoryBytes(f.database),before)}
             finally{releaseToolInvocationPayload(spoiled)}
             @Expect(lifecycleTestRequire(MemoryV3Repository(f.database).get(first)).getOrThrow().revision,1)
@@ -105,7 +105,7 @@ class InstalledNativeMemoryJournalTests {
             let changed=f.product.vnext.executeCanonicalTool(SessionId("memory-direct"),productCapabilities(),
                 ToolCall("memory-actual-rollback","plugin."+productRegistryCopyText83(f.record.getOrThrow().descriptor.copyText(PluginDescriptorText.Namespace))+".memory_edit",objectValue([
                     ValueField("op",textValue("correct")),ValueField("id",textValue(first)),ValueField("content",textValue("replacement"))])),
-                budget:ExecutionBudget(maxToolCalls:10,maxConcurrentTools:1))
+                budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(10),maxConcurrentTools:1)))
             try{
             // Diagnose the already-returned result; do not execute a second effect.
             match(changed){
@@ -168,7 +168,7 @@ class InstalledNativeMemoryContextAndColdTests {
             let result=f.product.vnext.executeCanonicalTool(SessionId("memory-direct"),productCapabilities(),
                 ToolCall("cold-refusal","plugin."+productRegistryCopyText83(f.record.getOrThrow().descriptor.copyText(PluginDescriptorText.Namespace))+".retain",objectValue([
                     ValueField("items",listValue([objectValue([ValueField("content",textValue("must not write"))])]))])),
-                budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1))
+                budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1)))
             try{@Expect(result.isError());@Expect(String.fromUtf8(File.readFrom(path)),history)}
             finally{releaseToolInvocationPayload(result)}
             @Expect(memoryNativeHistoryBytes(f.database),before)

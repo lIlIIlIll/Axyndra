@@ -1,9 +1,10 @@
 package agent_runtime
 
 import agent_domain.*
-import std.io.*
-import yjson.*
-import yjson_support.*
+import oros.bytes.ByteView
+import oros.io.Writer
+import oros.json.*
+import json_support.*
 
 // A conservative allocation invoice, not an encoded-size proof or permission.
 // Callers pay the fixed scanner/control frame BEFORE constructing this object.
@@ -143,12 +144,12 @@ public class HubProcessPlanInvoice180 {
         base + framedTextBytes
     }
 }
-class HubProcessPlanScalar180 <: OutputStream{
+class HubProcessPlanScalar180 <: Writer{
     var bytes:Int64=0
     init(){}
-    public func write(value:Array<Byte>):Unit{
+    public func write(value: ByteView): Int64 {
         if(bytes>LOGICAL_JSON_HARD_BYTES-value.size){throw LogicalJsonPayloadError("original process plan scalar exceeds its bound")}
         bytes+=value.size
+        value.size
     }
-    public func flush():Unit{()}
 }

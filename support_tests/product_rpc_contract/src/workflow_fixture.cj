@@ -6,43 +6,63 @@ import agent_domain.*
 import agent_product.*
 import std.env.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Ordinary installed package and operator configuration. No Host role factory,
 // fixture-only Runtime implementation or fabricated delegation authority.
 func installWorkflowContractPolicy(product: ProductRuntime): Unit {
     let packagePath = getVariable("AXYNDRA_WORKFLOW_PLUGIN_PACKAGE").getOrThrow()
     let record = match (product.importLocalPlugin(packagePath)) {
-        case PluginRegistryResult.Ok(value) => supportRegistryRecord96(value)
+        case PluginRegistryResult.Ok(value) => value
         case PluginRegistryResult.Err(error) => throw IllegalStateException("workflow fixture import: " + supportRegistryExclusiveErrorCode96(error))
     }
-    configureTodoContractDocument(product,record)
-    configureWorkflowContractPrimitives(product,record)
-    match (product.setPluginEnabled(supportRegistryDescriptor96(record,"namespace"), true)) {
-        case PluginRegistryResult.Ok(discard96) => supportRegistryDiscard96(discard96)
-        case PluginRegistryResult.Err(error) => throw IllegalStateException("workflow fixture enable: " + supportRegistryExclusiveErrorCode96(error))
-    }
-    let directory = product.settingsRoot + "/plugins"
-    let path = directory + "/policies.json"
-    let settings = if (exists(Path(path))) {
-        parseUnifiedJson(String.fromUtf8(File.readFrom(path)), maxBytes: 65536)
-    } else { objectValue([ValueField("version", integerValue(1)), ValueField("bindings", objectValue([]))]) }
-    if (settings.field("version").isNone() || settings.field("version").getOrThrow().asNumberText() != "1" ||
-        settings.field("bindings").isNone() || settings.field("bindings").getOrThrow().unifiedKind != ValueKind.Object) {
-        throw IllegalStateException("workflow fixture refuses unexpected operator policy settings") }
-    let expected = objectValue([ValueField("namespace", textValue(supportRegistryDescriptor96(record,"namespace"))),
-        ValueField("provider", textValue("propose")), ValueField("package_digest", textValue(supportRegistryDescriptor96(record,"content_digest")))])
-    let bindings = settings.field("bindings").getOrThrow()
-    match (bindings.field("workflow")) {
-        case Some(current) =>
-            if (canonicalAgentValue(current) != canonicalAgentValue(expected)) {
-                throw IllegalStateException("workflow fixture refuses to overwrite another selected provider") }
-        case None =>
-            bindings.put("workflow", expected)
-            if (!exists(Path(directory))) { Directory.create(directory, recursive: true) }
-            File.writeTo(path, stringifyUnifiedJson(settings).toArray())
-    }
+    try {
+        let namespaceSource = match (record.descriptor.copyText(PluginDescriptorText.Namespace)) {
+            case PluginRegistryResult.Ok(value) => value
+            case PluginRegistryResult.Err(error) => throw IllegalStateException("workflow fixture namespace: " + supportRegistryExclusiveErrorCode96(error))
+        }
+        try {
+            let digestSource = match (record.descriptor.copyText(PluginDescriptorText.ContentDigest)) {
+                case PluginRegistryResult.Ok(value) => value
+                case PluginRegistryResult.Err(error) => throw IllegalStateException("workflow fixture digest: " + supportRegistryExclusiveErrorCode96(error))
+            }
+            try {
+                let payment = namespaceSource.deriveCopiedDataPayment(
+                    (namespaceSource.byteCount + digestSource.byteCount) * 256 + 2097152)
+                try {
+                    let namespace = String.fromUtf8(Array<UInt8>(namespaceSource.byteCount, { i => namespaceSource.byteAt(i) }))
+                    let digest = String.fromUtf8(Array<UInt8>(digestSource.byteCount, { i => digestSource.byteAt(i) }))
+                    configureTodoContractDocumentValues(product, namespace, digest)
+                    configureWorkflowContractPrimitivesValues(product, namespace, digest)
+                    match (product.setPluginEnabled(namespace, true)) {
+                        case PluginRegistryResult.Ok(discard96) => supportRegistryDiscard96(discard96)
+                        case PluginRegistryResult.Err(error) => throw IllegalStateException("workflow fixture enable: " + supportRegistryExclusiveErrorCode96(error))
+                    }
+                    let directory = product.settingsRoot + "/plugins"
+                    let path = directory + "/policies.json"
+                    let settings = if (exists(Path(path))) {
+                        parseUnifiedJson(String.fromUtf8(File.readFrom(path)), maxBytes: 65536)
+                    } else { objectValue([ValueField("version", integerValue(1)), ValueField("bindings", objectValue([]))]) }
+                    if (settings.field("version").isNone() || settings.field("version").getOrThrow().asNumberText() != "1" ||
+                        settings.field("bindings").isNone() || settings.field("bindings").getOrThrow().unifiedKind != ValueKind.Object) {
+                        throw IllegalStateException("workflow fixture refuses unexpected operator policy settings") }
+                    let expected = objectValue([ValueField("namespace", textValue(namespace)),
+                        ValueField("provider", textValue("propose")), ValueField("package_digest", textValue(digest))])
+                    let bindings = settings.field("bindings").getOrThrow()
+                    match (bindings.field("workflow")) {
+                        case Some(current) =>
+                            if (canonicalAgentValue(current) != canonicalAgentValue(expected)) {
+                                throw IllegalStateException("workflow fixture refuses to overwrite another selected provider") }
+                        case None =>
+                            bindings.put("workflow", expected)
+                            if (!exists(Path(directory))) { Directory.create(directory, recursive: true) }
+                            File.writeTo(path, stringifyUnifiedJson(settings).toArray())
+                    }
+                } finally { payment.close() }
+            } finally { digestSource.close() }
+        } finally { namespaceSource.close() }
+    } finally { record.close() }
 }
 
 // Test consumer DATA only. No copied metadata becomes an installed Source,
@@ -178,7 +198,7 @@ func supportRegistryField96(record:ProductPluginRecord,key:String):String{
     supportRegistryData96(record).text(key)
 }
 
-func configureWorkflowContractPrimitives(product:ProductRuntime,record:ProductPluginRecord):Unit{
+func configureWorkflowContractPrimitivesValues(product:ProductRuntime,namespace:String,digest:String):Unit{
     let directory=product.settingsRoot+"/plugins"
     if(!exists(Path(directory))){Directory.create(directory,recursive:true)}
     let tools=[objectValue([ValueField("name",textValue("task")),
@@ -194,37 +214,138 @@ func configureWorkflowContractPrimitives(product:ProductRuntime,record:ProductPl
     // before enable/preparation, never to Product defaults or a retry.
     File.writeTo(directory+"/primitives.json",stringifyUnifiedJson(objectValue([
         ValueField("version",integerValue(1)),ValueField("plugins",listValue([objectValue([
-        ValueField("namespace",textValue(supportRegistryDescriptor96(record,"namespace"))),
-        ValueField("package_digest",textValue(supportRegistryDescriptor96(record,"content_digest"))),
+        ValueField("namespace",textValue(namespace)),
+        ValueField("package_digest",textValue(digest)),
         ValueField("tools",listValue(tools))])]))])).toArray())
 }
 
-func configureTodoContractDocument(product:ProductRuntime,record:ProductPluginRecord):Unit{
+func configureTodoContractDocumentValues(product:ProductRuntime,namespace:String,digest:String):Unit{
     let directory=product.settingsRoot+"/plugins"
     if(!exists(Path(directory))){Directory.create(directory,recursive:true)}
     File.writeTo(directory+"/todo-tools.json",stringifyUnifiedJson(objectValue([
-        ValueField("schema",textValue("axyndra.todo-tools/v1")),ValueField("namespace",textValue(supportRegistryDescriptor96(record,"namespace"))),
-        ValueField("package_digest",textValue(supportRegistryDescriptor96(record,"content_digest"))),ValueField("tool",textValue("todo")),ValueField("command",textValue("todo"))])).toArray())
+        ValueField("schema",textValue("axyndra.todo-tools/v1")),ValueField("namespace",textValue(namespace)),
+        ValueField("package_digest",textValue(digest)),ValueField("tool",textValue("todo")),ValueField("command",textValue("todo"))])).toArray())
     File.writeTo(directory+"/documents.json",stringifyUnifiedJson(objectValue([
         ValueField("version",integerValue(1)),ValueField("plugins",listValue([objectValue([
-            ValueField("namespace",textValue(supportRegistryDescriptor96(record,"namespace"))),ValueField("package_digest",textValue(supportRegistryDescriptor96(record,"content_digest"))),
+            ValueField("namespace",textValue(namespace)),ValueField("package_digest",textValue(digest)),
             ValueField("tools",listValue([objectValue([ValueField("name",textValue("todo")),ValueField("preparation_provider",textValue("prepare_document")),
                 ValueField("documents",listValue([objectValue([ValueField("key",textValue("todo")),ValueField("read",boolValue(true)),ValueField("write",boolValue(true))])]))])]))])]))])).toArray())
 }
 
 // The retired static read surface is replaced by an actual installed native
 // contribution. This immutable selector grants no Root or resource permission.
-func installWorkspaceContractSelection(product:ProductRuntime):ProductPluginRecord{
+func installWorkspaceContractSelection(product:ProductRuntime):String{
     let record=match(product.importLocalPlugin(getVariable("AXYNDRA_WORKSPACE_PLUGIN_PACKAGE").getOrThrow(),PluginInstallScope.Workspace)){
-        case PluginRegistryResult.Ok(value)=>supportRegistryRecord96(value)
+        case PluginRegistryResult.Ok(value)=>value
         case PluginRegistryResult.Err(error)=>throw IllegalStateException("workspace fixture import: "+supportRegistryExclusiveErrorCode96(error))}
-    let directory=product.settingsRoot+"/plugins"
-    if(!exists(Path(directory))){Directory.create(directory,recursive:true)}
-    File.writeTo(directory+"/workspace-tools.json",stringifyUnifiedJson(objectValue([
-        ValueField("schema",textValue("axyndra.workspace-tools/v1")),ValueField("namespace",textValue(supportRegistryDescriptor96(record,"namespace"))),
-        ValueField("package_digest",textValue(supportRegistryDescriptor96(record,"content_digest")))])).toArray())
-    match(product.setPluginEnabled(supportRegistryDescriptor96(record,"namespace"),true,PluginInstallScope.Workspace)){
-        case PluginRegistryResult.Ok(value)=>supportRegistryDiscard96(value)
-        case PluginRegistryResult.Err(error)=>throw IllegalStateException("workspace fixture enable: "+supportRegistryExclusiveErrorCode96(error))}
-    record
+    try{
+        let nsSrc=match(record.descriptor.copyText(PluginDescriptorText.Namespace)){
+            case PluginRegistryResult.Ok(v)=>v
+            case PluginRegistryResult.Err(e)=>throw IllegalStateException("workspace fixture namespace: "+supportRegistryExclusiveErrorCode96(e))}
+        try{
+            let digestSrc=match(record.descriptor.copyText(PluginDescriptorText.ContentDigest)){
+                case PluginRegistryResult.Ok(v)=>v
+                case PluginRegistryResult.Err(e)=>throw IllegalStateException("workspace fixture digest: "+supportRegistryExclusiveErrorCode96(e))}
+            try{
+                let payment=nsSrc.deriveCopiedDataPayment((nsSrc.byteCount+digestSrc.byteCount)*256+2097152)
+                try{
+                    let ns=String.fromUtf8(Array<UInt8>(nsSrc.byteCount,{i=>nsSrc.byteAt(i)}))
+                    if(ns!="axyndra:workspace"){throw IllegalStateException("actual packaged Workspace required")}
+                    let digest=String.fromUtf8(Array<UInt8>(digestSrc.byteCount,{i=>digestSrc.byteAt(i)}))
+                    let directory=product.settingsRoot+"/plugins"
+                    if(!exists(Path(directory))){Directory.create(directory,recursive:true)}
+                    File.writeTo(directory+"/workspace-tools.json",stringifyUnifiedJson(objectValue([
+                        ValueField("schema",textValue("axyndra.workspace-tools/v1")),ValueField("namespace",textValue("axyndra:workspace")),
+                        ValueField("package_digest",textValue(digest))])).toArray())
+                    match(product.setPluginEnabled("axyndra:workspace",true,PluginInstallScope.Workspace)){
+                        case PluginRegistryResult.Ok(value)=>supportRegistryDiscard96(value)
+                        case PluginRegistryResult.Err(error)=>throw IllegalStateException("workspace fixture enable: "+supportRegistryExclusiveErrorCode96(error))}
+                    "axyndra:workspace"
+                }finally{payment.close()}
+            }finally{digestSrc.close()}
+        }finally{nsSrc.close()}
+    }finally{record.close()}
+}
+
+func installShellContractSelection(product:ProductRuntime, thread:SessionId):Unit{
+    let record=match(product.importLocalPlugin(getVariable("AXYNDRA_SHELL_PLUGIN_PACKAGE").getOrThrow())){
+        case PluginRegistryResult.Ok(value)=>value
+        case PluginRegistryResult.Err(error)=>throw IllegalStateException("shell fixture import: "+supportRegistryExclusiveErrorCode96(error))}
+    try{
+        let nsSrc=match(record.descriptor.copyText(PluginDescriptorText.Namespace)){
+            case PluginRegistryResult.Ok(v)=>v
+            case PluginRegistryResult.Err(e)=>throw IllegalStateException("shell fixture namespace: "+supportRegistryExclusiveErrorCode96(e))}
+        try{
+            let rootSrc=match(record.descriptor.copyText(PluginDescriptorText.Root)){
+                case PluginRegistryResult.Ok(v)=>v
+                case PluginRegistryResult.Err(e)=>throw IllegalStateException("shell fixture root: "+supportRegistryExclusiveErrorCode96(e))}
+            try{
+                let digestSrc=match(record.descriptor.copyText(PluginDescriptorText.ContentDigest)){
+                    case PluginRegistryResult.Ok(v)=>v
+                    case PluginRegistryResult.Err(e)=>throw IllegalStateException("shell fixture digest: "+supportRegistryExclusiveErrorCode96(e))}
+                try{
+                    let payment=nsSrc.deriveCopiedDataPayment((nsSrc.byteCount+rootSrc.byteCount+digestSrc.byteCount)*256+2097152)
+                    try{
+                        let ns=String.fromUtf8(Array<UInt8>(nsSrc.byteCount,{i=>nsSrc.byteAt(i)}))
+                        if(ns!="axyndra:shell"){throw IllegalStateException("actual packaged Shell required")}
+                        let root=String.fromUtf8(Array<UInt8>(rootSrc.byteCount,{i=>rootSrc.byteAt(i)}))
+                        let digest=String.fromUtf8(Array<UInt8>(digestSrc.byteCount,{i=>digestSrc.byteAt(i)}))
+                        match(product.setPluginEnabled("axyndra:shell",true)){
+                            case PluginRegistryResult.Ok(value)=>supportRegistryDiscard96(value)
+                            case PluginRegistryResult.Err(error)=>throw IllegalStateException("shell fixture enable: "+supportRegistryExclusiveErrorCode96(error))}
+                        let args=[textValue("-u"),textValue(root+"/backend/shell_backend.py"),
+                            textValue("--workspace"),textValue(product.workspace.rootPath()),textValue("--stream-output")]
+                        let service=objectValue([
+                            ValueField("id",textValue("stdio")),ValueField("executable",textValue("/usr/bin/python3")),
+                            ValueField("arguments",listValue(args)),
+                            ValueField("read_only_mounts",listValue([])),
+                            ValueField("workspace_mode",textValue("workspace_readwrite")),
+                            ValueField("network",networkPolicyCanonicalValue(NetworkPolicy(NetworkPolicyMode.Denied))),
+                            ValueField("resources",objectValue([
+                                ValueField("max_output_bytes",integerValue(16777216)),ValueField("address_space_bytes",integerValue(536870912)),
+                                ValueField("file_size_bytes",integerValue(1048576)),ValueField("open_files",integerValue(64)),
+                                ValueField("processes",integerValue(32)),ValueField("cpu_seconds",integerValue(10))])),
+                            ValueField("lifetime_ms",integerValue(180000)),ValueField("max_input_bytes",integerValue(262144)),
+                            ValueField("max_output_bytes",integerValue(16777216)),ValueField("startup",objectValue([
+                                ValueField("timeout_ms",integerValue(30000)),ValueField("max_input_bytes",integerValue(4096)),
+                                ValueField("max_output_bytes",integerValue(16384)),ValueField("max_writes",integerValue(4))])),
+                            ValueField("protocol_limits",objectValue([
+                                ValueField("max_frame_bytes",integerValue(524288)),ValueField("max_input_bytes",integerValue(16384)),
+                                ValueField("max_prepare_bytes",integerValue(131072)),ValueField("max_result_bytes",integerValue(262144)),
+                                ValueField("max_directory_bytes",integerValue(65536)),ValueField("max_tools",integerValue(64)),
+                                ValueField("call_timeout_ms",integerValue(60000))])),
+                            ValueField("environment",objectValue([])),ValueField("credential_refs",listValue([]))])
+                        let document=objectValue([ValueField("version",integerValue(1)),ValueField("plugins",listValue([
+                            objectValue([ValueField("namespace",textValue("axyndra:shell")),ValueField("package_digest",textValue(digest)),
+                                ValueField("configuration",objectValue([ValueField("version",integerValue(1)),ValueField("request_timeout_ms",integerValue(60000))])),
+                                ValueField("max_instances",integerValue(16)),ValueField("services",listValue([service]))])]))])
+                        let directory=product.settingsRoot+"/plugins"
+                        if(!exists(Path(directory))){Directory.create(directory,recursive:true)}
+                        let lifecyclePath=directory+"/lifecycle.json"
+                        if(exists(Path(lifecyclePath))){
+                            let original=parseUnifiedJson(String.fromUtf8(File.readFrom(lifecyclePath)),maxBytes:1048576)
+                            let retained=ArrayList<AgentValue>()
+                            for(entry in original.field("plugins").getOrThrow().items where entry.field("namespace").getOrThrow().text!="axyndra:shell"){retained.add(entry)}
+                            retained.add(document.field("plugins").getOrThrow().items[0])
+                            document.put("plugins",listValue(retained.toArray()))}
+                        File.writeTo(lifecyclePath,stringifyUnifiedJson(document).toArray())
+                        let selection=objectValue([ValueField("schema",textValue("axyndra.shell-tools/v1")),ValueField("namespace",textValue("axyndra:shell")),
+                            ValueField("package_digest",textValue(digest)),ValueField("service_id",textValue("stdio")),ValueField("route",textValue("session"))])
+                        File.writeTo(directory+"/shell-tools.json",stringifyUnifiedJson(selection).toArray())
+                    }finally{payment.close()}
+                }finally{digestSrc.close()}
+            }finally{rootSrc.close()}
+        }finally{nsSrc.close()}
+    }finally{record.close()}
+    startShellServiceForSession(product, thread)
+}
+
+func startShellServiceForSession(product:ProductRuntime, thread:SessionId):Unit{
+    match(product.startPluginService(thread,"axyndra:shell","stdio","session",approvalDecision:ApprovalDecision.Approve,
+        budget:ResourceLedger(budget:ResourceBudget(maxToolCalls:Some(1),maxConcurrentTools:1)))){
+        case Result.Ok(ToolInvocationResult.Completed(value))=>
+            try{if(value.isError){throw IllegalStateException("shell fixture service start rejected")}}
+            finally{value.releasePayload()}
+        case Result.Err(error)=>throw IllegalStateException("shell fixture service start: "+error.code)
+        case _=>throw IllegalStateException("shell fixture service start did not complete")}
 }

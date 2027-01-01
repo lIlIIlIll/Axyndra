@@ -1,8 +1,8 @@
 package agent_product
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_domain.CancellationSource as CompactionBatchCancellationSource
 import std.collection.*
 import std.unittest.*

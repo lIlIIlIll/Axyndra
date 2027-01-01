@@ -6,7 +6,7 @@ import std.fs.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 @Test
 class PluginDocumentWriterInputTests{

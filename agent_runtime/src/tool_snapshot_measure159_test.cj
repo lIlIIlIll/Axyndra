@@ -3,8 +3,8 @@ package agent_runtime
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only this complete helper holds numeric nodes, formatter results and source
 // text. The test's actual original-bank payment closes after it returns.

@@ -3,8 +3,8 @@ package persistence_runtime
 import agent_domain.*
 import agent_store.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only a SqliteThreadCommitSink that has already checked a real transient
 // Runtime admission invokes this verifier. Public facts/read APIs cannot mint it.

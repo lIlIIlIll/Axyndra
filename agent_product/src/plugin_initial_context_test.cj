@@ -10,8 +10,8 @@ import persistence_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func initialContextTestConfig(f: SkillsProviderProductFixture, digest!: String = "", extra!: Bool = false, dataRoot!: String = ""): String {
     let directory = f.root + "/settings/plugins"
@@ -63,28 +63,27 @@ class PluginInitialContextTests {
                 ContextProjector("initial-context", ConservativeThreadTokenEstimator()), { => 20 })
             let active = lifecycleTestRequire(runtime.startTurn(SemanticTurnId("initial-turn"), run, ItemId("initial-user"),
                 input, lane, InvocationContextProjection(), createdAtMillis: 1))
-            let request = objectValue([ValueField("schema", textValue("axyndra.accepted-context-request/v1")),
-                ValueField("run_id", textValue(run.value)), ValueField("session_id", textValue(thread.value)),
-                ValueField("epoch", integerValue(active.epoch)), ValueField("model", textValue(lane.modelId)),
-                ValueField("prompt", textValue("actual initial prompt")), ValueField("system", textValue("frozen base system")),
-                ValueField("skill_stack", contextSnapshotValue(InvocationContextProjection())), ValueField("lane_id", textValue("main")),
-                ValueField("budget", objectValue([])), ValueField("tool_context", objectValue([])), ValueField("capabilities", listValue([]))])
-            @Expect(SqliteRunRepository(first).bindAcceptedContextRequest(run, SessionId(thread.value), active.epoch, input, request, 20).isOk())
-            encoded = first.query("SELECT payload FROM run_continuations")[0].required(0)
+            let request = RunRequestSnapshot(
+                lane.modelId, "actual initial prompt",
+                system: "frozen base system",
+                contextSnapshotPayload: contextSnapshotValue(InvocationContextProjection())
+            )
+            @Expect(SqliteRunRepository(first).bindAcceptedContextRequest(run, SessionId(thread.value), active.epoch, input, request, LaneId("main"), 20).isOk())
+            encoded = first.query("SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision")[0].required(0)
         } finally { first.close() }
         let reopened = SqliteDatabase(root + "/state.db")
         try {
             let result = SqliteRunRepository(reopened).pendingRecoveryContinuation(SessionId(thread.value))
             @Expect(result.isError()); @Expect(result.error().getOrThrow().code, "context.initial_preparation_interrupted")
             @Expect(!result.error().getOrThrow().retryable)
-            @Expect(reopened.query("SELECT payload FROM run_continuations")[0].required(0), encoded)
+            @Expect(reopened.query("SELECT f.payload FROM run_continuations c JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision")[0].required(0), encoded)
             @Expect(reopened.query("SELECT state FROM runs")[0].required(0), "running")
             @Expect(reopened.scalarInt("SELECT COUNT(*) FROM items WHERE kind='user_message'"), 1)
             @Expect(reopened.scalarInt("SELECT COUNT(*) FROM operations"), 0)
             @Expect(reopened.scalarInt("SELECT COUNT(*) FROM model_attempts"), 0)
-            let durable = decodeDurableRunContinuation(encoded)
-            @Expect(isInitialContextRequest(optionalRunRequestSnapshotFromDurableContinuation(durable).getOrThrow()))
-            @Expect(durable.attemptId.isNone()); @Expect(durable.pendingApprovalId.isNone())
+            let durable = reopened.readTransaction<?RunContinuation>({ tx => loadRunContinuation(tx, run) }).getOrThrow()
+            @Expect(durable.request.isSome())
+            @Expect(durable.activeAttemptId().isNone()); @Expect(durable.pendingApprovalId().isNone())
         } finally { reopened.close(); remove(root, recursive: true) }
     }
 

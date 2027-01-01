@@ -3,8 +3,8 @@ package workflow_plugin
 import agent_domain.*
 import pure_provider_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A restrict-only answer. The actual Host owns the user control, fixed prompt,
 // accounting allowance, current canonical document and the next Run admission.

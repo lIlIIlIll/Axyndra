@@ -7,8 +7,8 @@ import agent_ports.*
 import agent_domain.*
 import agent_extension_runtime.*
 import agent_sdk.{PluginContributionKind, PluginToolExecutionProfile, PLUGIN_VIEW_MAX_BYTES}
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import tool_runtime.*
 import agent_runtime.*
 import process4cj as process
@@ -128,6 +128,25 @@ private class CliProcessWorkers180 {
         }
         complete
     }
+}
+
+private func tryReclaimIdleNativeWorker159(mounted: HostJavaScriptPluginGeneration,
+    entry: HostJavaScriptPluginThreadHost, worker: JavaScriptExtensionHost): Bool {
+    if (!entry.invokeLock.tryLock()) { return false }
+    try {
+        if (!entry.dataTransferLock.tryLock()) { return false }
+        try {
+            if (!refEq(entry.host, worker) || entry.pinned) { return false }
+            worker.close()
+            match (worker.awaitCleanup()) {
+                case JavaScriptHostResult.Err(_) => false
+                case JavaScriptHostResult.Ok(_) =>
+                    if (!worker.collectCompletedDispatchData159()) { return false }
+                    mounted.removeReturnedCliWorker180(entry, worker)
+                    true
+            }
+        } finally { entry.dataTransferLock.unlock() }
+    } finally { entry.invokeLock.unlock() }
 }
 
 private func finishProcessWorker180(mounted: HostJavaScriptPluginGeneration,
@@ -426,13 +445,13 @@ public open class HostJavaScriptPluginHost {
         if(selected.instanceGeneration!=generation){return hostPluginResourceError("plugin.document_query_owner_stale","document worker generation changed")}
         let key=stringifyUnifiedJson(objectValue([ValueField("thread",textValue(thread)),ValueField("authority",textValue(scope)),
             ValueField("provider_sequence",textValue("provider-invoke-i63-v1"))]))
-        let entry=match(selected.threadHost(key,launcher,providerSequence:true)){
+        let entry=match(acquireThreadHostReclaimingIdle159(selected,key,launcher,providerSequence:true)){
             case JavaScriptHostResult.Err(error)=>retainCleanupError(error);return Result.Err(hostJavascriptPluginAgentError(error))
             case JavaScriptHostResult.Ok(value)=>value}
         entry.dataTransferLock.lock()
         var transferred=false
         try{
-            let current=match(selected.threadHost(key,launcher,providerSequence:true)){
+            let current=match(acquireThreadHostReclaimingIdle159(selected,key,launcher,providerSequence:true)){
                 case JavaScriptHostResult.Err(error)=>retainCleanupError(error);return Result.Err(hostJavascriptPluginAgentError(error))
                 case JavaScriptHostResult.Ok(value)=>value}
             if(!refEq(entry,current)){return hostPluginResourceError("plugin.document_query_worker_changed","pure data worker changed during selection")}
@@ -445,13 +464,13 @@ public open class HostJavaScriptPluginHost {
         if(thread=="" || !scope.startsWith("pure-context-data:")){
             return hostPluginResourceError("context.document_worker_scope","typed context data worker requires its private pure scope")}
         let key=stringifyUnifiedJson(objectValue([ValueField("thread",textValue(thread)),ValueField("authority",textValue(scope))]))
-        let entry=match(selected.threadHost(key,launcher,providerSequence:false)){
+        let entry=match(acquireThreadHostReclaimingIdle159(selected,key,launcher,providerSequence:false)){
             case JavaScriptHostResult.Err(error)=>retainCleanupError(error);return Result.Err(hostJavascriptPluginAgentError(error))
             case JavaScriptHostResult.Ok(value)=>value}
         entry.dataTransferLock.lock()
         var transferred=false
         try{
-            let current=match(selected.threadHost(key,launcher,providerSequence:false)){
+            let current=match(acquireThreadHostReclaimingIdle159(selected,key,launcher,providerSequence:false)){
                 case JavaScriptHostResult.Err(error)=>retainCleanupError(error);return Result.Err(hostJavascriptPluginAgentError(error))
                 case JavaScriptHostResult.Ok(value)=>value}
             if(!refEq(entry,current)){return hostPluginResourceError("plugin.document_query_worker_changed","pure data worker changed during selection")}
@@ -468,12 +487,12 @@ public open class HostJavaScriptPluginHost {
             return hostPluginResourceError("context.document_worker_scope","typed journal context worker requires its separate private pure scope")}
         let key=stringifyUnifiedJson(objectValue([ValueField("thread",textValue(thread)),ValueField("authority",textValue(scope)),
             ValueField("context_sequence",textValue("context-invoke-i63-v1"))]))
-        let entry=match(selected.threadHost(key,launcher,contextSequence:true)){
+        let entry=match(acquireThreadHostReclaimingIdle159(selected,key,launcher,contextSequence:true)){
             case JavaScriptHostResult.Err(error)=>retainCleanupError(error);return Result.Err(hostJavascriptPluginAgentError(error))
             case JavaScriptHostResult.Ok(value)=>value}
         entry.dataTransferLock.lock();var transferred=false
         try{
-            let current=match(selected.threadHost(key,launcher,contextSequence:true)){
+            let current=match(acquireThreadHostReclaimingIdle159(selected,key,launcher,contextSequence:true)){
                 case JavaScriptHostResult.Err(error)=>retainCleanupError(error);return Result.Err(hostJavascriptPluginAgentError(error))
                 case JavaScriptHostResult.Ok(value)=>value}
             if(!refEq(entry,current)){return hostPluginResourceError("plugin.document_query_worker_changed","pure context journal worker changed during selection")}
@@ -540,6 +559,22 @@ public open class HostJavaScriptPluginHost {
         } catch (_: Exception) { return hostPluginResourceError("context.read_scopes_changed", "installed data roots are unavailable") }
         try { hostLoadContextReadScopes(this, settingsRoot, components) }
         finally { match (components) { case Some(value) => value.close(); case None => () } }
+    }
+
+    public func withContextReadScopes<T>(action: (HostContextReadScopes) -> Result<T>): Result<T> {
+        lock.lock(); let provider = try { contextReadComponents } finally { lock.unlock() }
+        let components: ?RegistryContextComponentSnapshot = try {
+            match (provider) { case Some(capture) => Some(capture()); case None => None }
+        } catch (_: Exception) { return hostPluginResourceError("context.read_scopes_changed", "installed data roots are unavailable") }
+        let scopes = try {
+            match (hostLoadContextReadScopes(this, settingsRoot, components, scoped: true)) {
+                case Result.Ok(value) => value
+                case Result.Err(error) => return Result.Err(error)
+            }
+        } finally {
+            match (components) { case Some(value) => value.close(); case None => () }
+        }
+        try { action(scopes) } finally { scopes.closeScoped104() }
     }
     public func prepareHttp(context: ToolInvocationContext, call: ToolCall,
         namespace: String, tool: String, generation: UInt64): Result<AgentValue> {
@@ -853,8 +888,11 @@ public open class HostJavaScriptPluginHost {
         let owner = match (hostRegistryMountDescriptorCopy159(record.descriptor)) {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
         let result = try { mountDescriptorFrame159(record, pin, owner) }
-        catch (error: Exception) { owner.retainLegacy159(); throw error }
-        owner.returnedMountFrame159()
+        catch (error: Exception) { owner.retainLegacy159(); owner.returnedMountFrame159(); throw error }
+        match (result) {
+            case Result.Ok(_) => () // Ownership transferred to HostJavaScriptPluginGeneration until closeHosts().
+            case Result.Err(_) => owner.returnedMountFrame159()
+        }
         result
     }
     private func mountDescriptorFrame159(record: ProductPluginRecord, pin: PluginRegistryExecutionPin,
@@ -899,10 +937,19 @@ public open class HostJavaScriptPluginHost {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
-        // Request/command/catalog raw aliases remain conservative legacy escapes.
-        // Retain before their first constructor or asynchronous process launch.
-        owner.retainLegacy159()
-        let bootstrap = match (hostStartRegistryJavaScriptHost159(descriptor, 1u64, launcher, pin)) {
+        // Ownership of `owner` transfers to HostJavaScriptPluginGeneration on
+        // successful mount and is released in closeHosts() (or immediately on
+        // error return in mountCaptured).
+        let firstBootstrap = hostStartRegistryJavaScriptHost159(descriptor, 1u64, launcher, pin)
+        let bootstrapAttempt = match (firstBootstrap) {
+            case JavaScriptHostResult.Err(error) =>
+                if (error.code == "plugin.runtime_copy_capacity" && error.cleanupHost.isNone() &&
+                    reclaimIdleNativeWorkers159() > 0) {
+                    hostStartRegistryJavaScriptHost159(descriptor, 1u64, launcher, pin)
+                } else { firstBootstrap }
+            case JavaScriptHostResult.Ok(_) => firstBootstrap
+        }
+        let bootstrap = match (bootstrapAttempt) {
             case JavaScriptHostResult.Ok(value) => value
             case JavaScriptHostResult.Err(error) =>
                 retainCleanupError(error)
@@ -944,7 +991,7 @@ public open class HostJavaScriptPluginHost {
             }
             match (pin.current()) { case PluginImportResult.Err(error) => return hostRegistryFenceError90(descriptor, error); case PluginImportResult.Ok(_) => () }
             generations.add(HostJavaScriptPluginGeneration(
-                descriptor, pin, installedRegistry.getOrThrow(), tools, commands, views, hooks, 2u64, nextInstanceGeneration, instanceIdentity, services: services, modelProviders: modelProviders, contextProviders: contextProviders, resourceProviders: resourceProviders, policyProviders: policyProviders
+                descriptor, pin, installedRegistry.getOrThrow(), tools, commands, views, hooks, 2u64, nextInstanceGeneration, instanceIdentity, services: services, modelProviders: modelProviders, contextProviders: contextProviders, resourceProviders: resourceProviders, policyProviders: policyProviders, mountDescriptorOwner159: Some(owner)
             ))
             nextInstanceGeneration += 1u64
             Result.Ok(tools)
@@ -1412,7 +1459,7 @@ public open class HostJavaScriptPluginHost {
             targetContext.sessionId.value != grant.endpointTargetThread().value ||
             targetContext.workspaceRoot != hostLifecycleText(plan, "workspace_root") ||
             hostPluginInvocationAuthorityScope(targetContext) != hostLifecycleText(plan, "permission_domain") ||
-            !hostJavascriptPluginLimitsFitHost(targetContext.budget.processLimits) ||
+            !hostJavascriptPluginLimitsFitHost(targetContext.budget.budget().processLimits) ||
             maintenanceThread.value.size > 256 || grant.endpointTargetThread().value.size > 256 ||
             maintenanceThread.value.contains("\u{0}")) {
             return hostServiceSelectionError("plugin.service_binding_invalid", "service endpoint requires an exact native instance and distinct host Threads")
@@ -1429,12 +1476,12 @@ public open class HostJavaScriptPluginHost {
         // much shorter endpoint handshake begins only after that verification.
         let now = agentUtcMillis()
         var launchDeadline = now + hostLifecycleInt(plan, "lifetime_ms", 3600000)
-        for (deadline in [targetContext.cancellation.deadlineMillis, targetContext.budget.deadlineMillis] where deadline > 0) {
+        for (deadline in [targetContext.cancellation.deadlineMillis, ledgerDeadlineMillis(targetContext.budget)] where deadline > 0) {
             launchDeadline = min(launchDeadline, deadline)
         }
         match (startupContext) {
             case Some(context) =>
-                for (deadline in [context.cancellation.deadlineMillis, context.budget.deadlineMillis] where deadline > 0) {
+                for (deadline in [context.cancellation.deadlineMillis, ledgerDeadlineMillis(context.budget)] where deadline > 0) {
                     launchDeadline = min(launchDeadline, deadline)
                 }
             case None => ()
@@ -1452,8 +1499,19 @@ public open class HostJavaScriptPluginHost {
             case None => ()
         }
         let started = try {
-            generation.pinServiceHost("pinned-service:" + nonce, launcher, launchCancellation.token,
-                serviceProtocolLimits(grant.endpointBinding()).value().getOrThrow(), servicePayloadLimits(grant.endpointBinding()).value().getOrThrow())
+            let serviceLimits = serviceProtocolLimits(grant.endpointBinding()).value().getOrThrow()
+            let servicePayload = servicePayloadLimits(grant.endpointBinding()).value().getOrThrow()
+            let firstPin = generation.pinServiceHost("pinned-service:" + nonce, launcher, launchCancellation.token,
+                serviceLimits, servicePayload)
+            match (firstPin) {
+                case JavaScriptHostResult.Err(error) =>
+                    if (error.code == "plugin.runtime_copy_capacity" && error.cleanupHost.isNone() &&
+                        reclaimIdleNativeWorkers159() > 0) {
+                        generation.pinServiceHost("pinned-service:" + nonce, launcher, launchCancellation.token,
+                            serviceLimits, servicePayload)
+                    } else { firstPin }
+                case JavaScriptHostResult.Ok(_) => firstPin
+            }
         } finally {
             for (registration in registrations) { registration.dispose() }
             launchCancellation.close()
@@ -1510,7 +1568,7 @@ public open class HostJavaScriptPluginHost {
             }
             case None => return hostPluginResourceError("plugin.service_endpoint_stale", "selected service instance was removed")
         }
-        if (identity.kind != kind || !hostJavascriptPluginLimitsFitHost(context.budget.processLimits)) {
+        if (identity.kind != kind || !hostJavascriptPluginLimitsFitHost(context.budget.budget().processLimits)) {
             return hostPluginResourceError("plugin.service_invocation_invalid", "service kind or adapter resource envelope does not match")
         }
         endpoint.invoke(argumentsJson, identity, context, timeoutMillis, observer, prepared: prepared, decodedData180: decodedData180)
@@ -1710,7 +1768,7 @@ public open class HostJavaScriptPluginHost {
         action:(HostPluginPureDataLoan)->Result<Unit>,callerUnbounded!:Bool=false):Result<Unit>{
         if(expectedGeneration==0u64 || requestId=="" || context.cancellation.isCancelled() ||
             (!callerUnbounded && MonoTime.now()>=deadline) || (callerUnbounded && (!configuration.contextRead ||
-            context.cancellation.deadlineMillis!=0 || context.budget.deadlineMillis!=0)) || !hostJavascriptPluginLimitsFitHost(context.budget.processLimits) ||
+            context.cancellation.deadlineMillis!=0 || ledgerDeadlineMillis(context.budget)!=0)) || !hostJavascriptPluginLimitsFitHost(context.budget.budget().processLimits) ||
             !context.capabilities.allows(CapabilityKind.ExtensionInvoke,resource:configuration.namespace)){
             return hostPluginResourceError<Unit>("plugin.pure_loan_scope","pure data loan lost its actual caller or process ceiling")}
         match(fullCurrent()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
@@ -1830,7 +1888,7 @@ public open class HostJavaScriptPluginHost {
         action:(HostPluginPureDataLoan)->Result<Unit>,callerUnbounded!:Bool=false):Result<Unit>{
         if(expectedGeneration==0u64 || requestId=="" || context.cancellation.isCancelled() ||
             (!callerUnbounded && MonoTime.now()>=deadline) || (callerUnbounded && (
-            context.cancellation.deadlineMillis!=0 || context.budget.deadlineMillis!=0)) || !hostJavascriptPluginLimitsFitHost(context.budget.processLimits) ||
+            context.cancellation.deadlineMillis!=0 || ledgerDeadlineMillis(context.budget)!=0)) || !hostJavascriptPluginLimitsFitHost(context.budget.budget().processLimits) ||
             !context.capabilities.allows(CapabilityKind.ExtensionInvoke,resource:configuration.namespace)){
             return hostPluginResourceError<Unit>("plugin.pure_loan_scope","pure data loan lost its actual caller or process ceiling")}
         match(fullCurrent()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
@@ -2079,15 +2137,17 @@ public open class HostJavaScriptPluginHost {
         if (providerSequence) { scope.put("provider_sequence", textValue("provider-invoke-i63-v1")) }
         match (finiteReadViewWindow) { case Some(window) => scope.put("finite_read_view", textValue(window.scope())); case None => () }
         let scopeKey = stringifyUnifiedJson(scope)
-        let entry = match (generation.threadHost(scopeKey, launcher, ordinaryToolPayload: payloadSelection != "", providerSequence: providerSequence, callTimeoutMillis: finiteCallMillis, singleProcessWorker: single)) {
+        var activeEntry = match (acquireThreadHostReclaimingIdle159(generation, scopeKey, launcher, ordinaryToolPayload: payloadSelection != "", providerSequence: providerSequence, callTimeoutMillis: finiteCallMillis, singleProcessWorker: single)) {
             case JavaScriptHostResult.Ok(value) => value
             case JavaScriptHostResult.Err(error) =>
                 retainCleanupError(error)
                 return Result.Err(hostJavascriptPluginAgentError(error))
         }
-        let launched = entry.host
+        var activeLaunched = activeEntry.host
+        let initialEntry = activeEntry
+        let initialLaunched = activeLaunched
         match (cli) {
-            case Some(owner) => if (!oneShot) { synchronized(lock) { owner.workers.add((generation, entry, launched)) } }
+            case Some(owner) => if (!oneShot) { synchronized(lock) { owner.workers.add((generation, initialEntry, initialLaunched)) } }
             case None => ()
         }
         try {
@@ -2097,22 +2157,29 @@ public open class HostJavaScriptPluginHost {
                 "plugin.not_active", "JavaScript plugin generation was revoked"
             )
         }
-        entry.invokeLock.lock()
-        if (cancellation.isCancelled()) {
-            entry.invokeLock.unlock()
-            processCancellation.close()
-            return hostJavascriptPluginError<HostJavaScriptPluginInvocationResult>(
-                "extension.cancelled", "JavaScript plugin invocation was cancelled"
-            )
-        }
-        match (generation.threadHost(scopeKey, launcher, ordinaryToolPayload: payloadSelection != "", providerSequence: providerSequence, callTimeoutMillis: finiteCallMillis, singleProcessWorker: single)) {
-            case JavaScriptHostResult.Ok(_) => ()
-            case JavaScriptHostResult.Err(error) =>
-                entry.invokeLock.unlock()
+        while (true) {
+            activeEntry.invokeLock.lock()
+            if (cancellation.isCancelled()) {
+                activeEntry.invokeLock.unlock()
                 processCancellation.close()
-                retainCleanupError(error)
-                return Result.Err(hostJavascriptPluginAgentError(error))
+                return hostJavascriptPluginError<HostJavaScriptPluginInvocationResult>(
+                    "extension.cancelled", "JavaScript plugin invocation was cancelled"
+                )
+            }
+            let refreshed = match (acquireThreadHostReclaimingIdle159(generation, scopeKey, launcher, ordinaryToolPayload: payloadSelection != "", providerSequence: providerSequence, callTimeoutMillis: finiteCallMillis, singleProcessWorker: single)) {
+                case JavaScriptHostResult.Ok(value) => value
+                case JavaScriptHostResult.Err(error) =>
+                    activeEntry.invokeLock.unlock()
+                    processCancellation.close()
+                    retainCleanupError(error)
+                    return Result.Err(hostJavascriptPluginAgentError(error))
+            }
+            if (refEq(refreshed, activeEntry)) { break }
+            activeEntry.invokeLock.unlock()
+            activeEntry = refreshed
+            activeLaunched = activeEntry.host
         }
+        let entry = activeEntry
         match(expectedDataWorker){case Some(actual)=>if(!refEq(actual,entry.host)){
             entry.invokeLock.unlock();processCancellation.close()
             return hostPluginResourceError("plugin.document_query_worker_changed","fixed data query cannot use a replacement process")}
@@ -2171,10 +2238,12 @@ public open class HostJavaScriptPluginHost {
             finally { entry.invokeLock.unlock() }
         }
         } finally {
-            if (oneShot && !finishProcessWorker180(generation, entry, launched)) {
-                retainCleanupOwner(launched)
+            let finalEntry = activeEntry
+            let finalLaunched = activeLaunched
+            if (oneShot && !finishProcessWorker180(generation, finalEntry, finalLaunched)) {
+                retainCleanupOwner(finalLaunched)
                 match (cli) {
-                    case Some(owner) => synchronized(lock) { owner.workers.add((generation, entry, launched)) }
+                    case Some(owner) => synchronized(lock) { owner.workers.add((generation, finalEntry, finalLaunched)) }
                     case None => ()
                 }
             }
@@ -2283,6 +2352,78 @@ public open class HostJavaScriptPluginHost {
     }
 
     private func cleanupCapacityAvailable(): Bool { pendingCleanupCount() < 64 }
+
+    // Reclaim idle unpinned native worker processes only after their real OS
+    // cleanup and dispatch DATA retirement complete. Active/pinned workers and
+    // stateful JS workers are never touched; runtimeCopyBudget159 stays fixed.
+    private func reclaimIdleNativeWorkers159(maxReclaim!: Int64 = 0, preferNotThread!: String = ""): Int64 {
+        let _ = pendingCleanupCount()
+        let mounted = ArrayList<HostJavaScriptPluginGeneration>()
+        lock.lock()
+        try {
+            for (generation in generations) {
+                if (generation.descriptor.entryKind == PluginEntryKind.NativeExecutable) {
+                    mounted.add(generation)
+                }
+            }
+        } finally { lock.unlock() }
+        var reclaimed: Int64 = 0
+        // Pass 1: prefer reclaiming idle workers belonging to other threads so
+        // the current thread's active workers are not needlessly thrashed.
+        if (preferNotThread != "") {
+            for (generation in mounted) {
+                let candidates = generation.idleUnpinnedWorkerCandidates159()
+                for ((entry, worker) in candidates) {
+                    if (entry.threadId == preferNotThread) { continue }
+                    if (tryReclaimIdleNativeWorker159(generation, entry, worker)) {
+                        reclaimed += 1
+                        if (maxReclaim > 0 && reclaimed >= maxReclaim) { return reclaimed }
+                    }
+                }
+            }
+        }
+        // Pass 2: reclaim remaining idle workers if more headroom is needed.
+        for (generation in mounted) {
+            let candidates = generation.idleUnpinnedWorkerCandidates159()
+            for ((entry, worker) in candidates) {
+                if (tryReclaimIdleNativeWorker159(generation, entry, worker)) {
+                    reclaimed += 1
+                    if (maxReclaim > 0 && reclaimed >= maxReclaim) { return reclaimed }
+                }
+            }
+        }
+        reclaimed
+    }
+
+    private func acquireThreadHostReclaimingIdle159(
+        mounted: HostJavaScriptPluginGeneration,
+        threadId: String,
+        launcher: JavaScriptHostProcessLauncher,
+        ordinaryToolPayload!: Bool = false,
+        providerSequence!: Bool = false,
+        contextSequence!: Bool = false,
+        callTimeoutMillis!: Int64 = 30000,
+        singleProcessWorker!: Bool = false
+    ): JavaScriptHostResult<HostJavaScriptPluginThreadHost> {
+        var attempt = mounted.threadHost(threadId, launcher, ordinaryToolPayload: ordinaryToolPayload,
+            providerSequence: providerSequence, contextSequence: contextSequence,
+            callTimeoutMillis: callTimeoutMillis, singleProcessWorker: singleProcessWorker)
+        while (true) {
+            match (attempt) {
+                case JavaScriptHostResult.Err(error) =>
+                    if (error.code == "plugin.runtime_copy_capacity" && error.cleanupHost.isNone() &&
+                        reclaimIdleNativeWorkers159(maxReclaim: 1, preferNotThread: threadId) > 0) {
+                        attempt = mounted.threadHost(threadId, launcher, ordinaryToolPayload: ordinaryToolPayload,
+                            providerSequence: providerSequence, contextSequence: contextSequence,
+                            callTimeoutMillis: callTimeoutMillis, singleProcessWorker: singleProcessWorker)
+                        continue
+                    }
+                    return attempt
+                case JavaScriptHostResult.Ok(_) => return attempt
+            }
+        }
+        attempt
+    }
 
     private func findLocked(extensionId: String): ?HostJavaScriptPluginGeneration {
         for (generation in generations) {
@@ -2466,6 +2607,7 @@ public class HostJavaScriptPluginGeneration {
     private let revocation = process.CancellationSource()
     private let registryPin: PluginRegistryExecutionPin
     private let metadataRegistry81: PluginRegistry
+    private let mountDescriptorOwner159: ?HostRegistryMountDescriptor159
 
     init(
         descriptor: PluginPackageDescriptor,
@@ -2482,11 +2624,13 @@ public class HostJavaScriptPluginGeneration {
         modelProviders!: Array<PluginModelProviderDescriptor> = [],
         contextProviders!: Array<PluginContentProviderDescriptor> = [],
         resourceProviders!: Array<PluginContentProviderDescriptor> = [],
-        policyProviders!: Array<PluginContentProviderDescriptor> = []
+        policyProviders!: Array<PluginContentProviderDescriptor> = [],
+        mountDescriptorOwner159!: ?HostRegistryMountDescriptor159 = None
     ) {
         this.extensionId = descriptor.namespace
         this.registryPin = registryPin
         this.metadataRegistry81 = metadataRegistry81
+        this.mountDescriptorOwner159 = mountDescriptorOwner159
         this.descriptor = descriptor
         this.tools = tools
         this.commands = commands
@@ -2738,6 +2882,18 @@ public class HostJavaScriptPluginGeneration {
         } finally { hostLock.unlock() }
     }
 
+    func idleUnpinnedWorkerCandidates159(): Array<(HostJavaScriptPluginThreadHost, JavaScriptExtensionHost)> {
+        hostLock.lock()
+        try {
+            if (closing || descriptor.entryKind != PluginEntryKind.NativeExecutable) { return [] }
+            let items = ArrayList<(HostJavaScriptPluginThreadHost, JavaScriptExtensionHost)>()
+            for (entry in threadHosts where !entry.pinned) {
+                items.add((entry, entry.host))
+            }
+            items.toArray()
+        } finally { hostLock.unlock() }
+    }
+
     func removeReturnedCliWorker180(entry: HostJavaScriptPluginThreadHost, worker: JavaScriptExtensionHost): Unit {
         synchronized(hostLock) {
             if (!entry.pinned && refEq(entry.host, worker) && worker.cleanupComplete) {
@@ -2856,6 +3012,7 @@ public class HostJavaScriptPluginGeneration {
         }
         revocation.close()
         registryPin.close()
+        match (mountDescriptorOwner159) { case Some(owner) => owner.returnedMountFrame159(); case None => () }
         activeHosts.map { entry => entry.host }
     }
 }
@@ -3096,7 +3253,7 @@ public class HostJavaScriptPluginToolExecutor <: ToolExecutor & OwnedToolExecuto
             frame.nativeAttempted = true
             let outcome = host.invokeObserved(extensionId, toolName, stringifyUnifiedJson(arguments), identity: identity,
                 cancellation: context.cancellation, cwd: workingDirectory, hasUI: false,
-                processLimits: context.budget.processLimits, observer: Some(observer), expectedInstanceGeneration: instanceGeneration,
+                processLimits: context.budget.budget().processLimits, observer: Some(observer), expectedInstanceGeneration: instanceGeneration,
                 authorityScope: "data-only:" + extensionId + ":" + plan.implementation.toolVersion + ":" +
                     plan.implementation.implementationFingerprint, executionObservation: observation)
             // invoke's real synchronous read/timer/Future helper has returned.
@@ -3308,7 +3465,7 @@ public class HostJavaScriptPluginToolExecutor <: ToolExecutor & OwnedToolExecuto
             cancellation: context.cancellation,
             cwd: workingDirectory,
             hasUI: hasUI,
-            processLimits: context.budget.processLimits,
+            processLimits: context.budget.budget().processLimits,
             finiteReadViewWindow: readViewWindow,
             observer: Some(observer),
             expectedInstanceGeneration: instanceGeneration,
@@ -3426,7 +3583,7 @@ public class HostJavaScriptPluginToolExecutor <: ToolExecutor & OwnedToolExecuto
             cancellation: context.cancellation,
             cwd: workingDirectory,
             hasUI: hasUI,
-            processLimits: context.budget.processLimits,
+            processLimits: context.budget.budget().processLimits,
             finiteReadViewWindow: readViewWindow,
             observer: Some(observer),
             expectedInstanceGeneration: instanceGeneration,

@@ -1,14 +1,18 @@
 package agent_core_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_core.*
 import agent_domain.*
 import agent_ports.*
 import agent_runtime.*
+import agent_store.*
+import persistence_runtime.*
 import std.collection.*
+import std.convert.*
+import std.fs.*
 import std.sync.*
 import std.time.*
 import std.env.*
@@ -205,22 +209,13 @@ main(): Int64 {
     // recovery before a Thread is resumed.
     singleRequestInputBudgetContract()
     cumulativeInputTripsExecutionBudgetContract()
-    workTurnBudgetDrainsGracefullyContract()
-    drainFinalizationHasNoToolSurfaceContract()
-    budgetPressureSignalsOnceContract()
-    drainPartialReportCompletedContract()
-    drainHardCapStopsBoundedContract()
-    drainProviderFailureStopsBoundedContract()
-    resumeRestoresWorkBudgetContinuityContract()
-    resumeLastWorkTurnKeepsWorkModeContract()
-    resumeDrainPreservesSeparateRequestBucketsContract()
-    drainRespectsRunDeadlineContract()
-    drainPreflightBlocksNearCostBoundaryContract()
-    workBudgetStopsAtModelRequestLimitContract()
-    drainChargeRoutedInDrainingModeContract()
-    workCannotUseDrainHeadroomContract()
-    drainBlockedAtCostBoundaryContract()
-    childBudgetPoolSettlesWorkPlusDrainContract()
+    unboundedDefaultWorkBudgetExceeds1000TurnsContract()
+    finiteWorkTurnBudgetSuspendsWithoutDrainContract()
+    explicitSuspendResumeSameRunPreservesUsageContract()
+    budgetPressureSignalsOnceOnFiniteBudgetOnlyContract()
+    runDeadlineStopsWithoutExtraModelRequestContract()
+    costBoundarySuspendsWithoutExtraModelRequestContract()
+    childBudgetPoolSettlesUsageContract()
     childBudgetPoolSchedulingGatesContract()
     budgetModeOrthogonalToApprovalContract()
     usageAccountingContract()
@@ -1132,7 +1127,7 @@ func claimedA2NeverCreatesA3Contract(): Unit {
     let eventsBeforeReject = runs.eventLog.size
     let rejected = thirdCore.resume(request)
     let continuationKeepsA2 = match (runs.savedContinuation) {
-        case Some(value) => match (value.runningModel) {
+        case Some(value) => match (value.modelCheckpoint()) {
             case Some(checkpoint) => checkpoint.activeAttemptId.value ==
                 runs.modelAttempts[1].id.value
             case None => false
@@ -1659,7 +1654,7 @@ func controlledInternalModelCallContract(): Unit {
     let timeoutParent = AgentRunRequest(
         timeoutRunId, sessionId, "fixture", "timeout parent",
         budget: ResourceBudget(
-            maxTotalInputTokens: 100, maxTotalOutputTokens: 100
+            maxInputTokens: Some(100), maxOutputTokens: Some(100)
         )
     )
     let timeoutRequest = ModelRequest(
@@ -1711,7 +1706,7 @@ func controlledInternalModelCallContract(): Unit {
     let lateParent = AgentRunRequest(
         lateRunId, sessionId, "fixture", "late settlement parent",
         budget: ResourceBudget(
-            maxTotalInputTokens: 100, maxTotalOutputTokens: 100
+            maxInputTokens: Some(100), maxOutputTokens: Some(100)
         )
     )
     try {
@@ -2829,7 +2824,7 @@ func attemptPolicyAppliedContract(): Unit {
     ).start(AgentRunRequest(
         RunId("policy-runtime-run"), SessionId("policy-runtime-session"),
         "policy-model", "capture policy", thinking: ThinkingLevel.Low,
-        budget: ResourceBudget(maxOutputTokens: 4321)
+        budget: ResourceBudget(maxRequestOutputTokens: 4321)
     ))
     let policy = decisions.lastPolicy.getOrThrow()
     expect(result.isOk() && model.request.getOrThrow().thinking == ThinkingLevel.Low &&
@@ -3497,12 +3492,14 @@ func retryBackoffControlContract(): Unit {
         )
     ))
     let deadlineElapsed = (MonoTime.now() - deadlineStarted).toMilliseconds()
+    let deadlineEnforced = match (deadlineResult) {
+        case Result.Ok(AgentRunOutcome.Suspended(_, SuspensionReason.BudgetExceeded(violation))) =>
+            violation.code == "budget.deadline_exceeded"
+        case Result.Err(error) => error.code == "budget.deadline_exceeded"
+        case _ => false
+    }
     expect(
-        deadlineResult.isError() && deadlineModel.callCount() == 1 &&
-            deadlineElapsed < 1000 && match (deadlineResult.error()) {
-                case Some(error) => error.code == "budget.deadline_exceeded"
-                case None => false
-            },
+        deadlineEnforced && deadlineModel.callCount() == 1 && deadlineElapsed < 1000,
         "provider Retry-After polling enforces the absolute deadline"
     )
 
@@ -4117,7 +4114,7 @@ func singleRequestInputBudgetContract(): Unit {
         "fixture",
         "go",
         capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
-        budget: ResourceBudget(maxInputTokens: 1000)
+        budget: ResourceBudget(maxRequestInputTokens: 1000)
     ))
     expect(
         result.isError() && match (result.error()) {
@@ -4162,22 +4159,25 @@ func cumulativeInputTripsExecutionBudgetContract(): Unit {
         "go",
         capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
         budget: ResourceBudget(
-            maxInputTokens: 10000,
-            maxTotalInputTokens: 10000
+            maxRequestInputTokens: 10000,
+            maxInputTokens: Some(10000)
         )
     ))
-    expect(result.isError() && match (result.error()) {
-        case Some(error) =>
+    expect(match (result) {
+        case Result.Ok(AgentRunOutcome.Suspended(snapshot, SuspensionReason.BudgetExceeded(violation))) =>
+            snapshot.status == RunState.Suspended && violation.dimension == BudgetDimension.InputTokens
+        case Result.Err(error) =>
             error.kind == AgentErrorKind.BudgetExceeded &&
                 error.code == "budget.total_input_tokens_exceeded"
-        case None => false
-    }, "cumulative model usage is reserved by the v3 execution budget ledger")
+        case _ => false
+    }, "cumulative model input tokens enforce explicit ResourceLedger budget")
 }
 
 class BudgetProbeModel <: ModelPort {
     var calls: Int64 = 0
     var workRequests: Int64 = 0
     var drainWireCalls: Int64 = 0
+    var sawBudgetPressureNotice: Bool = false
     var lastRequestToolsEmpty: Bool = false
     var lastRequestToolChoiceNoTools: Bool = false
     let drainToolCall: Bool
@@ -4210,6 +4210,13 @@ class BudgetProbeModel <: ModelPort {
         events: ModelEventSink
     ): Result<ModelReply> {
         calls += 1
+        for (message in request.messages) {
+            for (block in message.blocks) {
+                if (block.text.contains("[budget pressure]")) {
+                    sawBudgetPressureNotice = true
+                }
+            }
+        }
         lastRequestToolsEmpty = request.tools.isEmpty()
         lastRequestToolChoiceNoTools = match (request.toolChoice) {
             case ModelToolChoice.NoTools => true
@@ -4264,18 +4271,13 @@ func countBudgetSignals(
     count
 }
 
-func budgetDrainCore(
-    model: BudgetProbeModel,
+func budgetRunCore(
+    model: ModelPort,
     runs: MemoryRuns,
     catalog: ToolCatalog,
     runId: String,
     sessionId: String,
-    maxTurns!: Int64,
-    maxModelRequests!: Int64 = 64,
-    maxDrainTurns!: Int64 = 2,
-    deadlineMillis!: Int64 = 0,
-    maxDrainModelRequests!: Int64 = 2,
-    maxCostMicros!: Int64 = 0,
+    budget: ResourceBudget,
     pricing!: ?ModelPricing = None,
     sleepyTool!: Bool = false
 ): Result<AgentRunOutcome> {
@@ -4302,14 +4304,7 @@ func budgetDrainCore(
         "fixture", "go",
         capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
         pricing: pricing,
-        budget: ResourceBudget(
-            maxTurns: maxTurns,
-            maxModelRequests: maxModelRequests,
-            maxDrainModelRequests: maxDrainModelRequests,
-            maxDrainTurns: maxDrainTurns,
-            maxCostMicros: maxCostMicros,
-            deadlineMillis: deadlineMillis
-        )
+        budget: budget
     ))
 }
 
@@ -4328,171 +4323,104 @@ func completedSnapshotOrThrow(
     }
 }
 
-func workTurnBudgetDrainsGracefullyContract(): Unit {
-    let runs = MemoryRuns()
-    let catalog = ToolCatalog()
-    let model = BudgetProbeModel()
-    let result = budgetDrainCore(
-        model, runs, catalog,
-        "turn-budget-drain-run", "turn-budget-drain-session", maxTurns: 32
-    )
-    let completed = completedSnapshotOrThrow(
-        result, "32-turn budget must drain gracefully"
-    )
-    expect(
-        completed.status == RunState.Completed && completed.turns == 32 &&
-            model.workRequests == 32 && model.drainWireCalls == 1,
-        "work turns stop at 32 and the bounded drain finalizes without " +
-            "budget.turns_exceeded"
-    )
+func suspendedOutcomeOrThrow(
+    result: Result<AgentRunOutcome>,
+    label: String
+): (RunSnapshot, SuspensionReason) {
+    match (result) {
+        case Result.Ok(outcome) => match (outcome) {
+            case AgentRunOutcome.Suspended(snapshot, reason) => (snapshot, reason)
+            case _ => throw IllegalStateException(label + ": run did not suspend")
+        }
+        case Result.Err(error) => throw IllegalStateException(
+            label + ": " + error.code + ": " + error.message
+        )
+    }
 }
 
-func drainFinalizationHasNoToolSurfaceContract(): Unit {
-    let runs = MemoryRuns()
-    let catalog = ToolCatalog()
-    let model = BudgetProbeModel()
-    let result = budgetDrainCore(
-        model, runs, catalog,
-        "drain-no-tools-run", "drain-no-tools-session", maxTurns: 4
-    )
-    let completed = completedSnapshotOrThrow(
-        result, "drain must complete"
-    )
-    expect(
-        completed.status == RunState.Completed && model.lastRequestToolsEmpty &&
-            model.lastRequestToolChoiceNoTools && completed.toolCalls == 4,
-        "drain finalization carries no tool surface and commits no new tool work"
-    )
+class BoundedLoopModel <: ModelPort {
+    let targetToolTurns: Int64
+    var calls: Int64 = 0
+    let usagePerCall: ?ModelUsage
+
+    init(targetToolTurns: Int64, usagePerCall!: ?ModelUsage = None) {
+        this.targetToolTurns = targetToolTurns
+        this.usagePerCall = usagePerCall
+    }
+
+    public func execute(request: ModelRequest, events: ModelEventSink): Result<ModelReply> {
+        let _ = request
+        calls += 1
+        if (calls <= targetToolTurns) {
+            return Result.Ok(contractModelReply([ModelBlock(
+                ModelBlockKind.ToolCall,
+                callId: "loop-call-" + calls.toString(),
+                name: "echo",
+                arguments: objectValue([ValueField("text", textValue("n" + calls.toString()))])
+            )], usage: usagePerCall))
+        }
+        events(ModelEvent.Completed)
+        Result.Ok(contractModelReply(
+            [ModelBlock(ModelBlockKind.Text, text: "completed " + targetToolTurns.toString() + " tool turns")],
+            stopReason: "end_turn",
+            usage: usagePerCall
+        ))
+    }
 }
 
-func budgetPressureSignalsOnceContract(): Unit {
-    let runs = MemoryRuns()
+func unboundedDefaultWorkBudgetExceeds1000TurnsContract(): Unit {
+    let runs = MemoryRuns(retainHistoricalAttempts: false)
     let catalog = ToolCatalog()
-    let model = BudgetProbeModel()
-    let result = budgetDrainCore(
+    let model = BoundedLoopModel(1005)
+    let result = budgetRunCore(
         model, runs, catalog,
-        "budget-pressure-run", "budget-pressure-session", maxTurns: 4
+        "unbounded-1005-turns-run", "unbounded-1005-turns-session",
+        ResourceBudget()
     )
-    let completed = completedSnapshotOrThrow(result, "pressure run completes")
+    let completed = completedSnapshotOrThrow(
+        result, "default unbounded budget must complete 1005 tool turns without cap or drain"
+    )
     expect(
         completed.status == RunState.Completed &&
-            countBudgetSignals(runs.eventLog, "budget.pressure") == 1 &&
-            countBudgetSignals(runs.eventLog, "budget.draining") == 1,
-        "budget pressure is signaled exactly once and draining once on drain entry"
+            completed.turns == 1006 &&
+            completed.toolCalls == 1005 &&
+            model.calls == 1006 &&
+            countBudgetSignals(runs.eventLog, "budget.pressure") == 0 &&
+            countBudgetSignals(runs.eventLog, "budget.draining") == 0,
+        "default unbounded Run runs past 32, 100, and 1000 turns with zero Drain and zero pressure"
     )
 }
 
-func drainPartialReportCompletedContract(): Unit {
+func finiteWorkTurnBudgetSuspendsWithoutDrainContract(): Unit {
     let runs = MemoryRuns()
     let catalog = ToolCatalog()
     let model = BudgetProbeModel()
-    let result = budgetDrainCore(
+    let result = budgetRunCore(
         model, runs, catalog,
-        "drain-report-run", "drain-report-session", maxTurns: 4
+        "finite-turn-suspend-run", "finite-turn-suspend-session",
+        ResourceBudget(maxWorkTurns: Some(4))
     )
-    let completed = completedSnapshotOrThrow(result, "drain report run completes")
-    expect(
-        completed.summary.startsWith("budget drained") &&
-            hasEvent(runs.eventLog, "run.completed") &&
-            hasEvent(runs.eventLog, "budget.draining"),
-        "the drained run completes normally and marks the partial report"
-    )
-}
-
-func drainHardCapStopsBoundedContract(): Unit {
-    let runs = MemoryRuns()
-    let catalog = ToolCatalog()
-    let model = BudgetProbeModel(drainToolCall: true)
-    let result = budgetDrainCore(
-        model, runs, catalog,
-        "drain-tool-run", "drain-tool-session", maxTurns: 4
-    )
-    expect(result.isError() && match (result.error()) {
-        case Some(error) =>
-            error.kind == AgentErrorKind.BudgetExceeded &&
-                error.code == "budget.drain_exhausted" &&
-                model.workRequests == 4 && model.drainWireCalls == 1
-        case None => false
-    }, "drain refusing tool work stops bounded with budget.drain_exhausted")
-}
-
-func drainProviderFailureStopsBoundedContract(): Unit {
-    let runs = MemoryRuns()
-    let catalog = ToolCatalog()
-    let model = BudgetProbeModel(drainFailures: 99)
-    let result = budgetDrainCore(
-        model, runs, catalog,
-        "drain-fail-run", "drain-fail-session", maxTurns: 4
-    )
-    expect(result.isError() && model.workRequests == 4 &&
-        model.drainWireCalls == 2,
-        "a failing drain finalization is bounded by the attempt retry policy")
-}
-
-func resumeRestoresWorkBudgetContinuityContract(): Unit {
-    let runs = MemoryRuns(failClaimAfterCommitAt: 3)
-    let decisions = InMemoryModelDecisionRuntimePort()
-    let catalog = ToolCatalog()
-    let threadRegistry = resumeThreadRegistry("budget-resume")
-    expect(catalog.register(
-        ToolDescriptor(
-            ModelToolDefinition("echo", "echo text", objectValue([])),
-            Capability(CapabilityKind.WorkspaceRead)
-        ),
-        EchoTool()
-    ).isOk(), "tool registration")
-    let model = BudgetProbeModel()
-    let request = AgentRunRequest(
-        RunId("budget-resume-run"), SessionId("budget-resume-session"),
-        "fixture", "go",
-        capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
-        budget: ResourceBudget(maxTurns: 4)
-    )
-    let first = AgentCore(
-        model, runs,
-        ToolPipeline(catalog, MemoryOperations(), MemoryAudit(), FixtureIds()),
-        catalog, threadRuntimes: Some(threadRegistry),
-        modelDecisionRuntime: Some(decisions)
-    ).start(request)
-    expect(first.isError() && model.workRequests == 2,
-        "budget resume crash is injected after two settled work turns")
-    let checkpointPreservesWorkBucket = match (runs.savedContinuation) {
-        case Some(value) => match (value.runningModel) {
-            case Some(checkpoint) => checkpoint.modelRequests == 2 &&
-                checkpoint.workModelRequests == 2 &&
-                checkpoint.drainModelRequests == 0 &&
-                checkpoint.requestBudgetClass == BudgetChargeClass.Work
-            case None => false
-        }
-        case None => false
-    }
-    runs.failClaimAfterCommitAt = 0
-    let resumed = AgentCore(
-        model, runs,
-        ToolPipeline(catalog, MemoryOperations(), MemoryAudit(), FixtureIds()),
-        catalog, threadRuntimes: Some(threadRegistry),
-        modelDecisionRuntime: Some(decisions)
-    ).resume(request)
-    let completed = completedSnapshotOrThrow(
-        resumed, "budget resume must complete"
+    let (snapshot, reason) = suspendedOutcomeOrThrow(
+        result, "explicit finite work-turn budget must suspend cleanly without drain"
     )
     expect(
-        completed.status == RunState.Completed && completed.turns == 4 &&
-            completed.modelRequests == 5 && completed.toolCalls == 4 &&
-            model.calls == 5 && model.workRequests == 4 &&
-            model.drainWireCalls == 1 && checkpointPreservesWorkBucket &&
-            countBudgetSignals(runs.eventLog, "budget.pressure") == 1 &&
-            countBudgetSignals(runs.eventLog, "budget.draining") == 1,
-        "resume restores work and drain buckets with one bounded drain request"
+        snapshot.status == RunState.Suspended &&
+            snapshot.turns == 4 &&
+            model.workRequests == 4 &&
+            model.drainWireCalls == 0 &&
+            match (reason) {
+                case SuspensionReason.BudgetExceeded(v) => v.dimension == BudgetDimension.WorkTurns
+                case _ => false
+            } &&
+            countBudgetSignals(runs.eventLog, "budget.draining") == 0,
+        "explicit budget exhaustion suspends cleanly without any extra drain model request"
     )
 }
 
-func resumeLastWorkTurnKeepsWorkModeContract(): Unit {
-    let runs = MemoryRuns(failClaimAfterCommitAt: 2)
+func explicitSuspendResumeSameRunPreservesUsageContract(): Unit {
+    let runs = MemoryRuns()
     let catalog = ToolCatalog()
-    let threadRegistry = resumeThreadRegistry("budget-last-work")
-    let model = BudgetProbeModel()
-    let decisions = InMemoryModelDecisionRuntimePort()
+    let model = BoundedLoopModel(6, usagePerCall: Some(ModelUsage(inputTokens: 10, outputTokens: 5)))
     expect(catalog.register(
         ToolDescriptor(
             ModelToolDefinition("echo", "echo text", objectValue([])),
@@ -4500,258 +4428,276 @@ func resumeLastWorkTurnKeepsWorkModeContract(): Unit {
         ),
         EchoTool()
     ).isOk(), "tool registration")
+    let core = AgentCore(
+        model,
+        runs,
+        ToolPipeline(catalog, MemoryOperations(), MemoryAudit(), FixtureIds()),
+        catalog
+    )
+    let runId = RunId("suspend-resume-same-run")
+    let sessionId = SessionId("suspend-resume-same-session")
     let request = AgentRunRequest(
-        RunId("budget-last-work-run"), SessionId("budget-last-work-session"),
-        "fixture", "go",
+        runId, sessionId, "fixture", "work across suspension",
         capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
-        budget: ResourceBudget(maxTurns: 2, maxModelRequests: 2)
+        budget: ResourceBudget(maxWorkTurns: Some(3))
     )
-    let first = AgentCore(
-        model, runs,
-        ToolPipeline(catalog, MemoryOperations(), MemoryAudit(), FixtureIds()),
-        catalog, threadRuntimes: Some(threadRegistry),
-        modelDecisionRuntime: Some(decisions)
-    ).start(request)
-    let checkpointIsWork = match (runs.savedContinuation) {
-        case Some(value) => match (value.runningModel) {
-            case Some(checkpoint) => checkpoint.turns == 2 &&
-                checkpoint.requestBudgetClass == BudgetChargeClass.Work
-            case None => false
-        }
-        case None => false
-    }
-    expect(first.isError() && checkpointIsWork,
-        "last work request crash leaves a work-class continuation")
-    runs.failClaimAfterCommitAt = 0
-    let resumed = AgentCore(
-        model, runs,
-        ToolPipeline(catalog, MemoryOperations(), MemoryAudit(), FixtureIds()),
-        catalog, threadRuntimes: Some(threadRegistry),
-        modelDecisionRuntime: Some(decisions)
-    ).resume(request)
-    let completed = completedSnapshotOrThrow(
-        resumed, "the last ordinary work turn must resume as work"
+    let first = core.start(request)
+    let (suspended, _) = suspendedOutcomeOrThrow(first, "first segment must suspend at 3 turns")
+    expect(suspended.runId.value == runId.value && suspended.turns == 3 && suspended.inputTokens == 30,
+        "suspended snapshot preserves RunId and accumulated usage")
+    let resumed = core.resumeSuspended(
+        request,
+        { _ => () },
+        Some(ResourceBudget(maxWorkTurns: Some(10)))
     )
-    expect(first.isError() && checkpointIsWork &&
-        completed.status == RunState.Completed && completed.turns == 2 &&
-        completed.modelRequests == 3 && completed.toolCalls == 2 &&
-        model.calls == 3 && model.workRequests == 2 && model.drainWireCalls == 1 &&
-        countBudgetSignals(runs.eventLog, "budget.pressure") == 1 &&
-        countBudgetSignals(runs.eventLog, "budget.draining") == 1,
-        "a crash on the last ordinary work request preserves Work mode before one drain")
-}
+    let completed = completedSnapshotOrThrow(resumed, "expanded budget resume must complete on same RunId")
+    expect(
+        completed.runId.value == runId.value &&
+            completed.status == RunState.Completed &&
+            completed.turns == 7 &&
+            completed.inputTokens == 70 &&
+            completed.outputTokens == 35 &&
+            model.calls == 7,
+        "resuming a Suspended Run keeps the same RunId and monotonically preserves Usage without reset"
+    )
+    // Real SQLite regression:
+    // (1) Same-process live SQLite core1.start() -> Suspended -> core1.resumeSuspended(expandedBudget)
+    // (2) Cross-reopen SQLite coreA.start() -> Suspended -> DB reopen -> coreB.resumeSuspended(expandedBudget)
+    // Both must keep run_request_snapshots immutable (1 row with initialBudget=Some(2)) while updating
+    // runs.budget to effectiveBudget=Some(6), advancing epoch, preserving Usage, and firing epoch-scoped
+    // budget pressure without duplicate_item collisions.
+    let dbDir = "/tmp/axyndra-sqlite-suspend-resume-" + agentUtcMillis().toString()
+    Directory.create(dbDir, recursive: true)
+    try {
+        let sqlCatalog = ToolCatalog()
+        expect(sqlCatalog.register(
+            ToolDescriptor(
+                ModelToolDefinition("echo", "echo text", objectValue([])),
+                Capability(CapabilityKind.WorkspaceRead)
+            ),
+            EchoTool()
+        ).isOk(), "sqlite suspend tool registration")
+        // (1) Same-process live SQLite suspend -> resumeSuspended(expandedBudget)
+        let liveDbPath = dbDir + "/live.db"
+        let liveDb = SqliteDatabase(liveDbPath)
+        try {
+            let liveRepo = SqliteRunRepository(liveDb)
+            let liveOps = DurableOperationStore(liveDb)
+            let liveModel = BoundedLoopModel(4, usagePerCall: Some(ModelUsage(inputTokens: 15, outputTokens: 5)))
+            let liveCore = AgentCore(
+                liveModel, liveRepo,
+                ToolPipeline(sqlCatalog, liveOps, MemoryAudit(), FixtureIds()),
+                sqlCatalog,
+                threadRuntimes: Some(SqliteThreadRuntimeRegistry(
+                    liveDb, ContextProjector("sqlite-live-suspend", ConservativeThreadTokenEstimator()), { => agentUtcMillis() }
+                )),
+                operationRuntime: Some(liveOps),
+                modelDecisionRuntime: Some(SqliteModelDecisionStore(liveDb))
+            )
+            let liveRunId = RunId("sqlite-live-suspend-run")
+            let liveRequest = AgentRunRequest(
+                liveRunId, SessionId("sqlite-live-suspend-session"), "fixture", "same-process sqlite suspend resume",
+                capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
+                budget: ResourceBudget(maxWorkTurns: Some(2))
+            )
+            let (liveSusp, _) = suspendedOutcomeOrThrow(liveCore.start(liveRequest), "same-process sqlite segment 1 must suspend at 2 turns")
+            expect(liveSusp.status == RunState.Suspended && liveSusp.turns == 2 && liveSusp.inputTokens == 30,
+                "same-process sqlite suspend preserves turns=2 and inputTokens=30")
+            let liveDone = completedSnapshotOrThrow(
+                liveCore.resumeSuspended(liveRequest, { _ => () }, Some(ResourceBudget(maxWorkTurns: Some(6)))),
+                "same-process sqlite resumeSuspended must complete cleanly without PaidHeld/control leak"
+            )
+            expect(liveDone.status == RunState.Completed && liveDone.turns == 5 &&
+                liveDone.inputTokens == 75 && liveDone.outputTokens == 25 &&
+                Int64.parse(liveDb.query("SELECT COUNT(*) FROM run_request_snapshots WHERE run_id=?", [SqlParameter.Text(liveRunId.value)])[0].required(0)) == 1 &&
+                Int64.parse(liveDb.query("SELECT COUNT(*) FROM run_continuations WHERE run_id=?", [SqlParameter.Text(liveRunId.value)])[0].required(0)) == 0,
+                "same-process sqlite suspend->resumeSuspended preserves immutable request snapshot, Usage, and tombstones continuation")
+        } finally { liveDb.close() }
 
-func resumeDrainPreservesSeparateRequestBucketsContract(): Unit {
-    // Work requests claim 1 and 2; crash after the first drain claim so the
-    // recovery path is allowed to replay that attempt as drain attempt 2.
-    let runs = MemoryRuns(failClaimAfterCommitAt: 3)
-    let catalog = ToolCatalog()
-    let threadRegistry = resumeThreadRegistry("budget-drain-resume")
-    let model = BudgetProbeModel()
-    let decisions = InMemoryModelDecisionRuntimePort()
-    expect(catalog.register(
-        ToolDescriptor(
-            ModelToolDefinition("echo", "echo text", objectValue([])),
-            Capability(CapabilityKind.WorkspaceRead)
-        ),
-        EchoTool()
-    ).isOk(), "tool registration")
-    let request = AgentRunRequest(
-        RunId("budget-drain-resume-run"), SessionId("budget-drain-resume-session"),
-        "fixture", "go",
-        capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
-        budget: ResourceBudget(
-            maxTurns: 2, maxModelRequests: 2, maxDrainModelRequests: 2,
-            maxDrainTurns: 2
+        // (2) Cross-reopen SQLite suspend -> close DB -> reopen DB -> resumeSuspended(expandedBudget)
+        let dbPath = dbDir + "/state.db"
+        let sqlIds = FixtureIds()
+        let sqlModel = BoundedLoopModel(4, usagePerCall: Some(ModelUsage(inputTokens: 15, outputTokens: 5)))
+        let sqlRunId = RunId("sqlite-suspend-resume-run")
+        let sqlSessionId = SessionId("sqlite-suspend-resume-session")
+        let sqlRequest = AgentRunRequest(
+            sqlRunId, sqlSessionId, "fixture", "sqlite suspend resume",
+            capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
+            budget: ResourceBudget(maxWorkTurns: Some(2))
         )
-    )
-    let first = AgentCore(
-        model, runs,
-        ToolPipeline(catalog, MemoryOperations(), MemoryAudit(), FixtureIds()),
-        catalog, threadRuntimes: Some(threadRegistry),
-        modelDecisionRuntime: Some(decisions)
-    ).start(request)
-    let checkpointPreservesDrainBucket = match (runs.savedContinuation) {
-        case Some(value) => match (value.runningModel) {
-            // The checkpoint is written before the in-flight drain request is
-            // admitted; the resumed request must charge the drain bucket once.
-            case Some(checkpoint) => checkpoint.modelRequests == 2 &&
-                checkpoint.workModelRequests == 2 &&
-                checkpoint.drainModelRequests == 0 &&
-                checkpoint.requestBudgetClass == BudgetChargeClass.Drain
-            case None => false
-        }
-        case None => false
+        let db1 = SqliteDatabase(dbPath)
+        var epochBefore: Int64 = 0
+        try {
+            let repo1 = SqliteRunRepository(db1)
+            let ops1 = DurableOperationStore(db1)
+            let core1 = AgentCore(
+                sqlModel,
+                repo1,
+                ToolPipeline(sqlCatalog, ops1, MemoryAudit(), sqlIds),
+                sqlCatalog,
+                threadRuntimes: Some(SqliteThreadRuntimeRegistry(
+                    db1,
+                    ContextProjector("sqlite-suspend-resume", ConservativeThreadTokenEstimator()),
+                    { => agentUtcMillis() }
+                )),
+                operationRuntime: Some(ops1),
+                modelDecisionRuntime: Some(SqliteModelDecisionStore(db1))
+            )
+            let seg1 = core1.start(sqlRequest)
+            let (sqlSuspended, _) = suspendedOutcomeOrThrow(seg1, "sqlite segment 1 must suspend at 2 turns")
+            expect(sqlSuspended.status == RunState.Suspended && sqlSuspended.turns == 2 && sqlSuspended.inputTokens == 30,
+                "sqlite suspended snapshot preserves turns=2 and inputTokens=30")
+            epochBefore = Int64.parse(db1.query("SELECT epoch FROM runs WHERE id=?", [SqlParameter.Text(sqlRunId.value)])[0].required(0))
+            let snapCountBefore = Int64.parse(db1.query("SELECT COUNT(*) FROM run_request_snapshots WHERE run_id=?", [SqlParameter.Text(sqlRunId.value)])[0].required(0))
+            expect(snapCountBefore == 1, "run_request_snapshots holds exactly 1 immutable row before resume")
+        } finally { db1.close() }
+
+        let db2 = SqliteDatabase(dbPath)
+        try {
+            let repo2 = SqliteRunRepository(db2)
+            let ops2 = DurableOperationStore(db2)
+            let core2 = AgentCore(
+                sqlModel,
+                repo2,
+                ToolPipeline(sqlCatalog, ops2, MemoryAudit(), sqlIds),
+                sqlCatalog,
+                threadRuntimes: Some(SqliteThreadRuntimeRegistry(
+                    db2,
+                    ContextProjector("sqlite-suspend-resume", ConservativeThreadTokenEstimator()),
+                    { => agentUtcMillis() }
+                )),
+                operationRuntime: Some(ops2),
+                modelDecisionRuntime: Some(SqliteModelDecisionStore(db2))
+            )
+            let seg2 = core2.resumeSuspended(
+                sqlRequest,
+                { _ => () },
+                Some(ResourceBudget(maxWorkTurns: Some(6)))
+            )
+            let sqlCompleted = completedSnapshotOrThrow(seg2, "sqlite resumed Run with expanded budget must complete without tripping snapshot immutability")
+            let epochAfter = Int64.parse(db2.query("SELECT epoch FROM runs WHERE id=?", [SqlParameter.Text(sqlRunId.value)])[0].required(0))
+            let snapCountAfter = Int64.parse(db2.query("SELECT COUNT(*) FROM run_request_snapshots WHERE run_id=?", [SqlParameter.Text(sqlRunId.value)])[0].required(0))
+            let liveContAfter = Int64.parse(db2.query("SELECT COUNT(*) FROM run_continuations WHERE run_id=?", [SqlParameter.Text(sqlRunId.value)])[0].required(0))
+            expect(
+                sqlCompleted.runId.value == sqlRunId.value &&
+                    sqlCompleted.status == RunState.Completed &&
+                    sqlCompleted.turns == 5 &&
+                    sqlCompleted.inputTokens == 75 &&
+                    sqlCompleted.outputTokens == 25 &&
+                    epochAfter == epochBefore + 1 &&
+                    snapCountAfter == 1 &&
+                    liveContAfter == 0,
+                "sqlite suspend->reopen->resumeSuspended(expandedBudget) preserves immutable RunRequestSnapshot, advances epoch, preserves Usage, and tombstones continuation on completion"
+            )
+        } finally { db2.close() }
+    } finally {
+        let _ = remove(Path(dbDir), recursive: true)
     }
-    runs.failClaimAfterCommitAt = 0
-    let resumed = AgentCore(
-        model, runs,
-        ToolPipeline(catalog, MemoryOperations(), MemoryAudit(), FixtureIds()),
-        catalog, threadRuntimes: Some(threadRegistry),
-        modelDecisionRuntime: Some(decisions)
-    ).resume(request)
-    let completed = completedSnapshotOrThrow(
-        resumed, "drain request bucket continuity must permit recovery"
-    )
-    expect(first.isError() && checkpointPreservesDrainBucket &&
-        completed.status == RunState.Completed && completed.turns == 2 &&
-        completed.modelRequests == 3 && completed.toolCalls == 2 &&
-        model.calls == 3 && model.workRequests == 2 && model.drainWireCalls == 1 &&
-        countBudgetSignals(runs.eventLog, "budget.pressure") == 1 &&
-        countBudgetSignals(runs.eventLog, "budget.draining") == 1,
-        "resume restores separate Work and Drain request buckets")
 }
 
-func drainRespectsRunDeadlineContract(): Unit {
+func budgetPressureSignalsOnceOnFiniteBudgetOnlyContract(): Unit {
     let runs = MemoryRuns()
     let catalog = ToolCatalog()
     let model = BudgetProbeModel()
-    let result = budgetDrainCore(
+    let result = budgetRunCore(
         model, runs, catalog,
-        "drain-deadline-run", "drain-deadline-session",
-        maxTurns: 1, deadlineMillis: agentUtcMillis() + 100,
+        "budget-pressure-run", "budget-pressure-session",
+        ResourceBudget(maxWorkTurns: Some(4))
+    )
+    let (snapshot, _) = suspendedOutcomeOrThrow(result, "pressure run suspends cleanly")
+    expect(
+        snapshot.status == RunState.Suspended &&
+            countBudgetSignals(runs.eventLog, "budget.pressure") == 1 &&
+            countBudgetSignals(runs.eventLog, "budget.draining") == 0 &&
+            model.sawBudgetPressureNotice,
+        "budget pressure signals once on explicit finite budget, injects model guidance, and never triggers Drain"
+    )
+
+    // Usage-triggered pressure crossed after turn 1's reply (860 / 1000 total
+    // tokens >= 80%) must emit budget.pressure once AND still inject the
+    // model-facing [budget pressure] notice before turn 2 dispatches.
+    let tokenRuns = MemoryRuns()
+    let tokenCatalog = ToolCatalog()
+    let tokenModel = BudgetProbeModel(
+        usagePerCall: Some(ModelUsage(inputTokens: 850, outputTokens: 10))
+    )
+    let tokenResult = budgetRunCore(
+        tokenModel, tokenRuns, tokenCatalog,
+        "budget-token-pressure-run", "budget-token-pressure-session",
+        ResourceBudget(maxTotalTokens: Some(1000))
+    )
+    let (tokenSnapshot, _) = suspendedOutcomeOrThrow(tokenResult, "token pressure run suspends cleanly")
+    expect(
+        tokenSnapshot.status == RunState.Suspended &&
+            tokenModel.workRequests == 2 &&
+            countBudgetSignals(tokenRuns.eventLog, "budget.pressure") == 1 &&
+            countBudgetSignals(tokenRuns.eventLog, "budget.draining") == 0 &&
+            tokenModel.sawBudgetPressureNotice,
+        "usage-triggered budget pressure emits one frontend signal and still delivers the model-facing notice on the next turn"
+    )
+}
+
+func runDeadlineStopsWithoutExtraModelRequestContract(): Unit {
+    let runs = MemoryRuns()
+    let catalog = ToolCatalog()
+    let model = BudgetProbeModel()
+    let result = budgetRunCore(
+        model, runs, catalog,
+        "deadline-run", "deadline-session",
+        ResourceBudget(maxWorkTurns: Some(4), deadlineMillis: Some(agentUtcMillis() + 100)),
         sleepyTool: true
     )
-    expect(result.isError() && match (result.error()) {
-        case Some(error) =>
+    expect(match (result) {
+        case Result.Err(error) =>
             error.code == "run.deadline_exceeded" && model.drainWireCalls == 0
-        case None => false
-    }, "an expired run deadline admits no drain finalization request")
-    let final = runs.find(RunId("drain-deadline-run"))
-    expect(final.isOk() && final.value().getOrThrow().turns == 1,
-        "the deadline failure still persists a durable usage checkpoint")
+        case Result.Ok(AgentRunOutcome.Suspended(snapshot, SuspensionReason.BudgetExceeded(v))) =>
+            snapshot.status == RunState.Suspended && v.dimension == BudgetDimension.Deadline && model.drainWireCalls == 0
+        case _ => false
+    }, "an expired run deadline admits no extra model request")
+    let final = runs.find(RunId("deadline-run"))
+    expect(final.isOk() && final.value().getOrThrow().turns >= 1,
+        "the deadline stop still persists durable usage")
 }
 
-func workBudgetStopsAtModelRequestLimitContract(): Unit {
-    let runs = MemoryRuns()
-    let catalog = ToolCatalog()
-    let model = BudgetProbeModel()
-    let result = budgetDrainCore(
-        model, runs, catalog,
-        "drain-request-split-run", "drain-request-split-session",
-        maxTurns: 2, maxModelRequests: 2, maxDrainModelRequests: 1, maxDrainTurns: 1
-    )
-    let completed = completedSnapshotOrThrow(result, "split ledger must drain")
-    expect(
-        completed.status == RunState.Completed && completed.turns == 2 &&
-            model.workRequests == 2 && model.drainWireCalls == 1,
-        "a work request budget exhausted to the exact cap still admits the " +
-            "drain finalization request from the separate drain bucket"
-    )
-}
-
-func drainChargeRoutedInDrainingModeContract(): Unit {
-    // Direct ledger-level proof of the mode routing: the identical charge
-    // lands in the work bucket while Normal and in the drain bucket while
-    // Draining, and a Work charge can never touch drain headroom.
-    let budget = ExecutionBudget(
-        maxModelRequests: 1, maxDrainModelRequests: 1
-    )
-    expect(budget.reserve(BudgetCharge(modelRequests: 1)).isOk(),
-        "work request consumes the work bucket")
-    expect(budget.reserve(BudgetCharge(modelRequests: 1)).isError(),
-        "a second work request is rejected even with drain headroom unused")
-    let routed = budget.reserve(BudgetCharge(
-        modelRequests: 1, chargeClass: BudgetChargeClass.Drain
-    ))
-    expect(routed.isOk(), "drain headroom admits the drain charge")
-    expect(budget.reserve(BudgetCharge(
-        modelRequests: 1, chargeClass: BudgetChargeClass.Drain
-    )).isError(),
-        "drain headroom itself is strictly bounded")
-    let usage = budget.snapshot()
-    expect(usage.modelRequests == 1 && usage.drainModelRequests == 1,
-        "work and drain requests are accounted in separate buckets")
-}
-
-func workCannotUseDrainHeadroomContract(): Unit {
-    let runs = MemoryRuns()
-    let catalog = ToolCatalog()
-    let model = BudgetProbeModel()
-    let result = budgetDrainCore(
-        model, runs, catalog,
-        "drain-headroom-run", "drain-headroom-session",
-        maxTurns: 4, maxModelRequests: 2, maxDrainModelRequests: 1, maxDrainTurns: 1
-    )
-    expect(result.isError() && match (result.error()) {
-        case Some(error) =>
-            error.kind == AgentErrorKind.BudgetExceeded &&
-                error.code == "budget.model_requests_exceeded" &&
-                model.workRequests == 2 && model.drainWireCalls == 0
-        case None => false
-    }, "work model requests stop at maxModelRequests while drain headroom " +
-        "stays untouched")
-}
-
-func drainBlockedAtCostBoundaryContract(): Unit {
+func costBoundarySuspendsWithoutExtraModelRequestContract(): Unit {
     let runs = MemoryRuns()
     let catalog = ToolCatalog()
     let model = BudgetProbeModel(usagePerCall: Some(ModelUsage(
         inputTokens: 100, outputTokens: 20
     )))
-    let result = budgetDrainCore(
+    let result = budgetRunCore(
         model, runs, catalog,
-        "drain-cost-boundary-run", "drain-cost-boundary-session",
-        maxTurns: 2, maxCostMicros: 280,
+        "cost-boundary-run", "cost-boundary-session",
+        ResourceBudget(maxWorkTurns: Some(4), maxCostMicros: Some(280)),
         pricing: Some(ModelPricing(
             inputMicrosPerMillion: Some(1000000),
             outputMicrosPerMillion: Some(2000000)
         ))
     )
-    let completed = completedSnapshotOrThrow(
-        result, "cost boundary must drain without provider request"
+    let (snapshot, reason) = suspendedOutcomeOrThrow(
+        result, "cost boundary must suspend without any extra provider request"
     )
     expect(
-        completed.status == RunState.Completed && model.drainWireCalls == 0 &&
-            completed.summary == "run drained at hard budget limit without " +
-                "finalization request",
-        "a cost-exhausted budget admits no drain finalization request"
+        snapshot.status == RunState.Suspended && model.drainWireCalls == 0 &&
+            match (reason) {
+                case SuspensionReason.BudgetExceeded(v) => v.dimension == BudgetDimension.Cost
+                case _ => false
+            },
+        "a cost-exhausted budget suspends cleanly without any extra model call"
     )
 }
 
-
-func drainPreflightBlocksNearCostBoundaryContract(): Unit {
-    // 240/280 spent after one work turn. The old at-limit probe would pass
-    // (240 < 280) and the drain request could push the run past the cap
-    // before accounting caught it. The worst-case preflight blocks here and
-    // delivers the durable checkpoint instead.
-    let runs = MemoryRuns()
-    let catalog = ToolCatalog()
-    let model = BudgetProbeModel(usagePerCall: Some(ModelUsage(
-        inputTokens: 200, outputTokens: 20
-    )))
-    let result = budgetDrainCore(
-        model, runs, catalog,
-        "drain-preflight-run", "drain-preflight-session",
-        maxTurns: 1, maxCostMicros: 280,
-        pricing: Some(ModelPricing(
-            inputMicrosPerMillion: Some(1000000),
-            outputMicrosPerMillion: Some(2000000)
-        ))
-    )
-    let completed = completedSnapshotOrThrow(
-        result, "near-boundary cost must drain without provider request"
-    )
-    expect(
-        completed.status == RunState.Completed && model.drainWireCalls == 0 &&
-            completed.summary == "run drained at hard budget limit without " +
-                "finalization request" &&
-            completed.costMicros == Some(240),
-        "the drain preflight blocks on worst-case cost before the cap is crossed"
-    )
-}
-
-func childBudgetPoolSettlesWorkPlusDrainContract(): Unit {
-    let parent = ExecutionBudget(
-        maxTotalInputTokens: 1000,
-        maxTotalOutputTokens: 1000,
-        maxCostMicros: 1000
-    )
+func childBudgetPoolSettlesUsageContract(): Unit {
+    let parent = ResourceLedger(budget: ResourceBudget(
+        maxInputTokens: Some(1000),
+        maxOutputTokens: Some(1000),
+        maxCostMicros: Some(1000)
+    ))
     let pool = ChildBudgetPool(parent, 4)
-    let childBudget = ExecutionBudget(
-        maxTotalInputTokens: 800,
-        maxTotalOutputTokens: 800,
-        maxCostMicros: 600
+    let childBudget = ResourceBudget(
+        maxInputTokens: Some(800),
+        maxOutputTokens: Some(800),
+        maxCostMicros: Some(600)
     )
     let lease = match (pool.reserve("child-1", childBudget)) {
         case Result.Ok(value) => value
@@ -4760,7 +4706,7 @@ func childBudgetPoolSettlesWorkPlusDrainContract(): Unit {
         )
     }
     let combined = ExecutionUsage(
-        inputTokens: 130, outputTokens: 70, costMicros: 280
+        inputTokens: 130, outputTokens: 70, costMicros: Some(280)
     )
     match (lease.settle(combined)) {
         case Result.Ok(_) => ()
@@ -4773,14 +4719,14 @@ func childBudgetPoolSettlesWorkPlusDrainContract(): Unit {
         snapshot.activeReservations == 0 &&
             snapshot.consumed.inputTokens == 130 &&
             snapshot.consumed.outputTokens == 70 &&
-            snapshot.consumed.costMicros == 280,
-        "child budget settlement covers work plus drain usage without residue"
+            snapshot.consumed.costMicros == Some(280),
+        "child budget settlement records exact usage without residue"
     )
 }
 
 func childBudgetPoolSchedulingGatesContract(): Unit {
-    let parent = ExecutionBudget(maxCostMicros: 1000)
-    let childBudget = ExecutionBudget(maxCostMicros: 100)
+    let parent = ResourceLedger(budget: ResourceBudget(maxCostMicros: Some(1000)))
+    let childBudget = ResourceBudget(maxCostMicros: Some(100))
     let capped = ChildBudgetPool(parent, 1)
     let first = capped.reserve("c-1", childBudget)
     expect(first.isOk(), "first child reserves")
@@ -4789,7 +4735,7 @@ func childBudgetPoolSchedulingGatesContract(): Unit {
         "child.max_children_exceeded",
         "the total children gate still blocks after the cap")
     let concurrent = ChildBudgetPool(parent, 8, maxConcurrentChildren: 1)
-    let unbounded = concurrent.reserve("d-3", ExecutionBudget())
+    let unbounded = concurrent.reserve("d-3", ResourceBudget())
     expect(unbounded.isError() && unbounded.error().getOrThrow().code ==
         "child.unbounded_cost_reservation",
         "unbounded cost children stay rejected under a bounded parent")
@@ -4799,17 +4745,17 @@ func childBudgetPoolSchedulingGatesContract(): Unit {
     expect(blocked.isError() && blocked.error().getOrThrow().code ==
         "child.max_concurrent_children_exceeded",
         "the concurrency gate still blocks a second live lease")
-    let overSettle = active.value().getOrThrow().settle(ExecutionUsage(costMicros: 101))
+    let overSettle = active.value().getOrThrow().settle(ExecutionUsage(costMicros: Some(101)))
     expect(overSettle.isError() && overSettle.error().getOrThrow().code ==
         "child.actual_usage_exceeds_reservation",
         "settling above the reserved child budget stays rejected")
-    let repeatedSettle = active.value().getOrThrow().settle(ExecutionUsage(costMicros: 80))
+    let repeatedSettle = active.value().getOrThrow().settle(ExecutionUsage(costMicros: Some(80)))
     expect(repeatedSettle.isError() && repeatedSettle.error().getOrThrow().code ==
         "child.budget_lease_settled",
         "an overspent lease is terminal instead of accepting replacement usage")
     let afterOverspend = concurrent.snapshot()
     expect(afterOverspend.activeReservations == 0 &&
-        afterOverspend.consumed.costMicros == 101,
+        afterOverspend.consumed.costMicros == Some(101),
         "overspent usage is accounted and its concurrency slot is released")
     expect(concurrent.reserve("d-4", childBudget).isOk(),
         "a terminal lease frees its concurrency slot for the next child")
@@ -4840,7 +4786,7 @@ func budgetModeOrthogonalToApprovalContract(): Unit {
         RunId("budget-approval-run"), SessionId("budget-approval-session"),
         "fixture", "go",
         capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceWrite)]),
-        budget: ResourceBudget(maxTurns: 2)
+        budget: ResourceBudget(maxWorkTurns: Some(2))
     )
     let first = core.start(request).value().getOrThrow()
     let firstApproval = match (first) {
@@ -4852,13 +4798,12 @@ func budgetModeOrthogonalToApprovalContract(): Unit {
         case AgentRunOutcome.AwaitingApproval(_, value) => value
         case _ => throw IllegalStateException("second approval must pause the run")
     }
-    let completed = core.decide(request, secondApproval, ApprovalDecision.Approve)
-    let snapshot = completedSnapshotOrThrow(completed, "approval resume completes")
+    let settled = core.decide(request, secondApproval, ApprovalDecision.Approve)
+    let (snapshot, _) = suspendedOutcomeOrThrow(settled, "approval resume suspends cleanly at turn cap")
     expect(
-        snapshot.status == RunState.Completed && snapshot.turns == 2 &&
-            model.drainWireCalls == 1 && tool.executions == 2,
-        "BudgetMode never blocks WaitingApproval and the drained run still " +
-            "finishes through the approval path"
+        snapshot.status == RunState.Suspended && snapshot.turns == 2 &&
+            model.drainWireCalls == 0 && tool.executions == 2,
+        "approval path remains orthogonal to finite budget and suspends cleanly without Drain"
     )
 }
 
@@ -4940,9 +4885,9 @@ func failedAttemptUsageObeysRequestBudgetContract(): Unit {
         "fixture",
         "reject over-limit failed usage",
         budget: ResourceBudget(
-            maxInputTokens: 1000,
-            maxOutputTokens: 100,
-            maxWallMillis: 5000,
+            maxRequestInputTokens: 1000,
+            maxRequestOutputTokens: 100,
+            maxWallMillis: Some(5000),
             maxIdleMillis: 1000
         ),
         pricing: Some(ModelPricing(
@@ -5268,7 +5213,7 @@ func incompleteToolSnapshotBlocksRecoveryContract(): Unit {
         ModelLaneRole.Main,
         "configured", request.model, "agent-core",
         ModelLaneCapabilitiesSnapshot(tools: true),
-        request.contextWindow, request.budget.maxOutputTokens,
+        request.contextWindow, request.budget.maxRequestOutputTokens,
         request.providerSafetyMargin,
         "conservative-v1", "never", "default",
         ToolSetSnapshot("missing-identity-tools", [ToolSnapshotEntry(
@@ -7163,19 +7108,23 @@ class MemoryRuns <: RunRepository {
     private let initialSaveLock = Mutex()
     private let snapshotEventLock = Mutex()
     private let blockInitialSave: Bool
+    private let retainHistoricalAttempts: Bool
     private var initialSaveEntered: Bool = false
     private var initialSaveReleased: Bool = false
+    private var lastEventSequence: Int64 = 0
 
     public init(
         failStreamTelemetry!: Bool = false,
         failClaimBeforeCommitAt!: Int64 = 0,
         failClaimAfterCommitAt!: Int64 = 0,
-        blockInitialSave!: Bool = false
+        blockInitialSave!: Bool = false,
+        retainHistoricalAttempts!: Bool = true
     ) {
         this.failStreamTelemetry = failStreamTelemetry
         this.failClaimBeforeCommitAt = failClaimBeforeCommitAt
         this.failClaimAfterCommitAt = failClaimAfterCommitAt
         this.blockInitialSave = blockInitialSave
+        this.retainHistoricalAttempts = retainHistoricalAttempts
     }
 
     public func save(snapshot: RunSnapshot): Result<Unit> {
@@ -7193,6 +7142,7 @@ class MemoryRuns <: RunRepository {
         }
         snapshotEventLock.lock()
         try {
+            if (!retainHistoricalAttempts) { snapshots.clear() }
             snapshots.add(snapshot)
             Result.Ok(())
         } finally { snapshotEventLock.unlock() }
@@ -7222,7 +7172,7 @@ class MemoryRuns <: RunRepository {
     public func events(runId: RunId, after: Int64): Result<EventPage> {
         snapshotEventLock.lock()
         try {
-            Result.Ok(EventPage(eventLog.toArray(), eventLog.size + 1))
+            Result.Ok(EventPage(eventLog.toArray(), lastEventSequence + 1))
         } finally { snapshotEventLock.unlock() }
     }
 
@@ -7244,9 +7194,7 @@ class MemoryRuns <: RunRepository {
                 "fixture rejects provisional stream telemetry"
             ))
         }
-        if ((!eventLog.isEmpty() &&
-            event.sequence != eventLog[eventLog.size - 1].sequence + 1) ||
-            (eventLog.isEmpty() && event.sequence != 1)) {
+        if (event.sequence != lastEventSequence + 1) {
             return Result.Err(
                 AgentError(
                     AgentErrorKind.Conflict,
@@ -7255,13 +7203,16 @@ class MemoryRuns <: RunRepository {
                 )
             )
         }
-        eventLog.add(event)
+        lastEventSequence = event.sequence
+        if (retainHistoricalAttempts || eventCode(event).startsWith("budget.")) {
+            eventLog.add(event)
+        }
         Result.Ok(())
         } finally { snapshotEventLock.unlock() }
     }
 
     public func saveContinuation(value: RunContinuation): Result<Unit> {
-        savedContinuation = Some(value)
+        savedContinuation = Some(if (value.isSealed()) { value } else { sealRunContinuation(value) })
         Result.Ok(())
     }
 
@@ -7295,8 +7246,7 @@ class MemoryRuns <: RunRepository {
         sessionId: SessionId
     ): Result<?RunContinuation> {
         match (savedContinuation) {
-            case Some(value) => if (value.sessionId.value == sessionId.value &&
-                value.kind == RunContinuationKind.RunningModel) {
+            case Some(value) => if (value.modelCheckpoint().isSome()) {
                 Result.Ok(Some(value))
             } else { Result.Ok(None) }
             case None => Result.Ok(None)
@@ -7325,6 +7275,9 @@ class MemoryRuns <: RunRepository {
             case Result.Ok(_) => ()
             case Result.Err(error) => return Result.Err(error)
         }
+        if (!retainHistoricalAttempts) {
+            modelAttempts.clear()
+        }
         modelAttempts.add(attempt)
         savedContinuation = Some(continuation)
         Result.Ok(())
@@ -7345,8 +7298,8 @@ class MemoryRuns <: RunRepository {
                 "restart continuation is missing"
             ))
         }
-        if (current.runningModel.isNone() ||
-            current.runningModel.getOrThrow().activeAttemptId.value != parent.id.value ||
+        if (current.modelCheckpoint().isNone() ||
+            current.modelCheckpoint().getOrThrow().activeAttemptId.value != parent.id.value ||
             attempt.parentAttemptId.isNone() ||
             attempt.parentAttemptId.getOrThrow().value != parent.id.value ||
             duplicateEvent.sequence != policyEvent.sequence + 1) {
@@ -7491,7 +7444,7 @@ class MemoryRuns <: RunRepository {
         activeAttemptId: ModelAttemptId
     ): Result<Unit> {
         match (savedContinuation) {
-            case Some(value) => match (value.runningModel) {
+            case Some(value) => match (value.modelCheckpoint()) {
                 case Some(checkpoint) => if (value.runId.value != runId.value ||
                     checkpoint.activeAttemptId.value != activeAttemptId.value) {
                     return Result.Err(AgentError(
@@ -7799,19 +7752,20 @@ func toolBudgetPreparationFailureContract(): Unit {
         capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
         parallelToolCalls: true
     ))
-    expect(
-        result.error().getOrThrow().code == "budget.tool_calls_exceeded",
-        "partial preparation preserves budget failure"
-    )
+    expect(match (result) {
+        case Result.Ok(AgentRunOutcome.Suspended(_, SuspensionReason.BudgetExceeded(violation))) =>
+            violation.code == "budget.tool_calls_exceeded"
+        case _ => false
+    }, "partial preparation suspends cleanly on explicit tool_calls budget exhaustion")
     let saved = runs.find(RunId("budget-preparation-run")).value().getOrThrow()
     expect(
-        saved.status == RunState.Failed && saved.toolCalls == 1 && tool.executions == 0,
+        saved.status == RunState.Suspended && saved.toolCalls == 1 && tool.executions == 0,
         "only admitted reservation charged and no tool effects executed"
     )
     let ids = transcriptToolResultIds(coreMessages(core, session))
     expect(
         ids.size == 2 && ids[0] == "queue-call-1" && ids[1] == "queue-call-2",
-        "failed preparation pairs every committed call in order"
+        "budget-suspended preparation pairs every committed call in order"
     )
     for (message in coreMessages(core, session)) {
         for (block in message.blocks where block.kind == ModelBlockKind.ToolResult) {
@@ -7821,10 +7775,15 @@ func toolBudgetPreparationFailureContract(): Unit {
             )
         }
     }
+    let runtimeAfterSuspend = registry.acquire(ThreadId(session.value), "agent-core").value().getOrThrow()
     expect(
-        registry.acquire(ThreadId(session.value), "agent-core")
-            .value().getOrThrow().activeRun().isNone(),
-        "failed tool preparation settles runtime owner"
+        runtimeAfterSuspend.activeRun().isNone(),
+        "suspended tool preparation releases live execution slot"
+    )
+    // Explicitly settle the suspended Run before starting a brand-new Run on the same Thread.
+    expect(
+        runtimeAfterSuspend.cancel(agentUtcMillis(), expectedRunId: Some(RunId("budget-preparation-run"))).isOk(),
+        "cancelling suspended Run releases thread cursor for a new Run"
     )
     // MemoryRuns has a single-run event log; the next Core shares the public
     // Thread registry but uses a fresh repository fixture for its own run.
@@ -7916,8 +7875,10 @@ func internalTotalBudgetContract(): Unit {
             runId, SessionId("total"), RunState.WaitingApproval
         )).value().getOrThrow()
         let parent = AgentRunRequest(runId, SessionId("total"), "fixture", "total",
-            budget: ResourceBudget(maxTotalInputTokens: inputLimit,
-                maxTotalOutputTokens: if (inputLimit == 0) { 10 } else { 0 }))
+            budget: ResourceBudget(
+                maxInputTokens: if (inputLimit == 0) { None } else { Some(inputLimit) },
+                maxOutputTokens: if (inputLimit == 0) { Some(10) } else { None }
+            ))
         let modelControl = ControlledModelPort(DetailedUsageModel(), runs: Some(runs))
         let _ = internalModelTestCore(modelControl, runs)
         let outcome = modelControl.executeInternal(
@@ -7967,7 +7928,7 @@ func standaloneInternalBudgetContract(): Unit {
     let provider = DetailedUsageModel()
     let control = ControlledModelPort(provider, runs: Some(runs))
     let parent = AgentRunRequest(RunId("standalone"), SessionId("standalone"), "fixture", "summary",
-        budget: ResourceBudget(maxTotalInputTokens: 50))
+        budget: ResourceBudget(maxInputTokens: Some(50)))
     let request = ModelRequest("fixture", [], requestId: "standalone-request", tools: [],
         parallelToolCalls: false, toolChoice: ModelToolChoice.NoTools)
     expect(control.executeInternal(request, InternalModelCallOptions(parent: Some(parent))).isError() &&

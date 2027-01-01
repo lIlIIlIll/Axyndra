@@ -2,8 +2,8 @@ package agent_rpc
 
 import agent_domain.*
 import agent_product.productBase64Bytes
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.unittest.*
 import std.unittest.testmacro.*
 

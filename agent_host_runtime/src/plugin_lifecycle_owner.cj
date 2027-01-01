@@ -15,8 +15,8 @@ import std.deriving.*
 import std.fs.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_PLUGIN_LIFECYCLE_TOOL = "host.plugin.lifecycle.start"
 class HostLifecycleOwnerSeal {}
@@ -400,6 +400,7 @@ public class HostPluginLifecycleLease {
     private let startupCancelled = AtomicBool(false)
     private let stdoutDone = AtomicBool(true)
     private let stderrDone = AtomicBool(true)
+    private let activeInvocations = AtomicInt64(0)
     private let monitorStop=AtomicBool(false)
     private var monitor: ?Future<Unit> = None
     private var stdoutPump: ?Future<Unit> = None
@@ -466,6 +467,8 @@ public class HostPluginLifecycleLease {
         // Join the cleanup Future as well as its terminal marker.
         try{match(returned){case Some(value)=>value.get();case None=>()};true}catch(_:Exception){false}
     }
+    func beginChannelInvocation(): Unit { let _ = activeInvocations.fetchAdd(1) }
+    func endChannelInvocation(): Unit { let _ = activeInvocations.fetchSub(1) }
     public func isActive(): Bool {
         lock.lock(); try { state == HostLifecycleLeaseState.Active && agentUtcMillis() < expiresAt }
         finally { lock.unlock() }
@@ -487,7 +490,8 @@ public class HostPluginLifecycleLease {
                         graceful = gracefulCleanup.isSome()
                         pending = state == HostLifecycleLeaseState.Opening || state == HostLifecycleLeaseState.Pending ||
                             state == HostLifecycleLeaseState.Sealed || state == HostLifecycleLeaseState.Activating
-                        exited = !opening && channel.isSome() && stdoutDone.load() && stderrDone.load()
+                        exited = !opening && channel.isSome() && stdoutDone.load() && stderrDone.load() &&
+                            activeInvocations.load() == 0 && (ioScopes.isEmpty() || (!stdout.hasBuffered() && !stderr.hasBuffered()))
                     } finally { lock.unlock() }
                     lock.lock(); let scopes = try { ioScopes.toArray() } finally { lock.unlock() }
                     for (scope in scopes) { scope.checkDeadline() }
@@ -649,7 +653,7 @@ public class HostPluginLifecycleLease {
         if (validateChannelServiceBinding(binding).isError()) { return hostLifecycleLeaseError("plugin.lifecycle_binding_invalid") }
         if (context.trustedControl || !isActive() || (!delegated && context.sessionId.value != targetThread.value) ||
             hostPluginInvocationAuthorityScope(context) != permissionDomain || context.cancellation.isCancelled() ||
-            (context.budget.deadlineMillis > 0 && agentUtcMillis() >= context.budget.deadlineMillis)) {
+            (ledgerDeadlineMillis(context.budget) > 0 && agentUtcMillis() >= ledgerDeadlineMillis(context.budget))) {
             return hostLifecycleLeaseError("plugin.lifecycle_invocation_stale")
         }
         let plan = grant.launchPlan
@@ -675,7 +679,7 @@ public class HostPluginLifecycleLease {
             return hostLifecycleLeaseError("plugin.lifecycle_capability_denied")
         }
         let resources = hostLifecycleResources(plan.field("resources").getOrThrow())
-        let ceiling = context.budget.processLimits
+        let ceiling = context.budget.budget().processLimits
         if (!hostLifecycleResourceFits(resources.maxOutputBytes, ceiling.maxOutputBytes) ||
             !hostLifecycleResourceFits(resources.addressSpaceBytes, ceiling.addressSpaceBytes) ||
             !hostLifecycleResourceFits(resources.fileSizeBytes, ceiling.fileSizeBytes) ||
@@ -692,7 +696,7 @@ public class HostPluginLifecycleLease {
 
     private func invocationScope(context: ToolInvocationContext, additionalDeadline!: Int64 = 0): Result<HostLifecycleIoScope> {
         var deadline = if (additionalDeadline > 0) { min(expiresAt, additionalDeadline) } else { expiresAt }
-        for (value in [context.cancellation.deadlineMillis, context.budget.deadlineMillis] where value > 0) {
+        for (value in [context.cancellation.deadlineMillis, ledgerDeadlineMillis(context.budget)] where value > 0) {
             deadline = min(deadline, value)
         }
         let scope = HostLifecycleIoScope(deadline, { => let _ = revoke() })
@@ -818,7 +822,7 @@ public class HostPluginLifecycleLease {
             parent.source.runId.value != actualContext.runId.value || parent.source.sessionId.value != actualContext.sessionId.value ||
             parent.source.epoch != actualContext.epoch || actualContext.sessionId.value != targetThread.value ||
             hostPluginInvocationAuthorityScope(actualContext) != permissionDomain || actualContext.cancellation.isCancelled() ||
-            (actualContext.budget.deadlineMillis > 0 && agentUtcMillis() >= actualContext.budget.deadlineMillis)) {
+            (ledgerDeadlineMillis(actualContext.budget) > 0 && agentUtcMillis() >= ledgerDeadlineMillis(actualContext.budget))) {
             return hostLifecycleLeaseError("managed_channel.actual_resource_required") }
         lock.lock()
         let available = try { let usable = if (pending) { state == HostLifecycleLeaseState.Pending || state == HostLifecycleLeaseState.Activating }
@@ -841,7 +845,7 @@ public class HostPluginLifecycleLease {
         for (capability in required) { if (!actualContext.capabilities.allows(capability.kind, resource: capability.resource)) {
             return hostLifecycleLeaseError("managed_channel.capability_denied") } }
         let resources = managedGrant.getOrThrow().actualProcessResources()
-        let ceiling = actualContext.budget.processLimits
+        let ceiling = actualContext.budget.budget().processLimits
         if (!hostLifecycleResourceFits(resources.maxOutputBytes, ceiling.maxOutputBytes) ||
             !hostLifecycleResourceFits(resources.addressSpaceBytes, ceiling.addressSpaceBytes) ||
             !hostLifecycleResourceFits(resources.fileSizeBytes, ceiling.fileSizeBytes) ||
@@ -1152,7 +1156,7 @@ public class HostPluginLifecycleLease {
             let started=MonoTime.now()
             while (!resourcesReleased()) {
                 if(rootContext.cancellation.isCancelled() ||
-                    (rootContext.budget.deadlineMillis>0 && agentUtcMillis()>=rootContext.budget.deadlineMillis)){
+                    (ledgerDeadlineMillis(rootContext.budget)>0 && agentUtcMillis()>=ledgerDeadlineMillis(rootContext.budget))){
                     let _=revoke();return hostLifecycleIoCancelled()}
                 let elapsed=(MonoTime.now()-started).toMilliseconds()
                 if(elapsed>=grace && elapsed-grace>=2000){return hostLifecycleIoUnknown()}
@@ -1601,7 +1605,7 @@ public class HostPluginLifecycleLease {
                 for(required in actual.child.operationPlan.requiredCapabilities){
                     if(!actual.childContext.capabilities.allows(required.kind,resource:required.resource)){
                         let _=revoke();return hostLifecycleLeaseError("managed_channel.capability_denied")}}
-                let resources=actual.actualProcessResources();let ceiling=actual.childContext.budget.processLimits
+                let resources=actual.actualProcessResources();let ceiling=actual.childContext.budget.budget().processLimits
                 if(!hostLifecycleResourceFits(resources.maxOutputBytes,ceiling.maxOutputBytes) ||
                     !hostLifecycleResourceFits(resources.addressSpaceBytes,ceiling.addressSpaceBytes) ||
                     !hostLifecycleResourceFits(resources.fileSizeBytes,ceiling.fileSizeBytes) ||
@@ -1811,7 +1815,7 @@ func hostLifecyclePreparedHostSource(context: ToolInvocationContext, prepared: P
     }
     hostLifecycleLeaseAssert(processCapability && extensionCapability)
     let resources = hostLifecycleResources(plan.field("resources").getOrThrow())
-    let ceiling = context.budget.processLimits
+    let ceiling = context.budget.budget().processLimits
     hostLifecycleLeaseAssert(hostLifecycleResourceFits(resources.maxOutputBytes, ceiling.maxOutputBytes) &&
         hostLifecycleResourceFits(resources.addressSpaceBytes, ceiling.addressSpaceBytes) &&
         hostLifecycleResourceFits(resources.fileSizeBytes, ceiling.fileSizeBytes) &&
@@ -1843,10 +1847,10 @@ func hostLifecycleResourceFits(requested: Int64, ceiling: Int64): Bool {
 // No new audit, operation, receipt, scheduler or source is minted here.
 func hostRequireLifecycleDurableOrigin(transaction: SqliteTransaction, prepared: PreparedToolInvocation,
     root: DirectToolCallRef, executing: Bool): Unit {
-    let rows = transaction.query("SELECT o.run_id,o.tool_call_item_id,o.normalized_plan,o.state,s.state," +
+    let rows = transaction.query("SELECT o.run_id,o.tool_call_item_id,o.normalized_plan,o.state,o.state," +
         "r.thread_id,r.turn_id,r.epoch,r.state,COALESCE(t.active_turn_id,''),call.payload,call.provenance," +
         "initial.kind,initial.provenance,initial.id,e.normalized_plan,turn.state,COALESCE(turn.active_run_id,'') " +
-        "FROM operations o JOIN operation_state_registers s ON s.operation_id=o.id " +
+        "FROM operations o " +
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.tool_call_item_id=o.tool_call_item_id " +
         "JOIN runs r ON r.id=o.run_id JOIN threads t ON t.id=r.thread_id JOIN turns turn ON turn.id=r.turn_id " +
         "JOIN items call ON call.id=o.tool_call_item_id AND call.thread_id=r.thread_id AND call.turn_id=r.turn_id " +

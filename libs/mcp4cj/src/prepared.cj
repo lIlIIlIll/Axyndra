@@ -1,8 +1,8 @@
 package mcp4cj
 
 import jsonrpc4cj.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let MCP_PREPARED_REQUEST_MAX_BYTES: Int64 = 8388608
 let MCP_PREPARED_DISPATCH_LIMIT: Int64 = 4096

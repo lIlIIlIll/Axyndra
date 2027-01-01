@@ -2,8 +2,8 @@ package shell_plugin
 
 import std.collection.*
 import std.io.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One reader per stream. Retain only one bounded frame and one 8 KiB block;
 // carry bytes after a newline into the next call without another channel read.

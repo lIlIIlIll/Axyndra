@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import std.io.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func memoryPolicyFields(value: AgentValue, fields: Array<String>): Unit {
     if (value.unifiedKind != ValueKind.Object || value.fields.size != fields.size) {

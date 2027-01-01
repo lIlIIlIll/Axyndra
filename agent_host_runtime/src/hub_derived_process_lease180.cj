@@ -12,8 +12,8 @@ import std.env.*
 import tool_runtime.*
 import std.sync.*
 import agent_domain.LogicalJsonOwnerReservation as HubProcessPhaseOwner180
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Created only by the actual executing hidden-child admission. This is an
 // explicit Derived service lease; it is not a Model grant, Managed job, IPC

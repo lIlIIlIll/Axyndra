@@ -1,8 +1,8 @@
 package agent_runtime
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.collection.*
 import std.sync.*
@@ -49,6 +49,19 @@ public interface ModelDecisionRuntimePort {
     func committedToolCallSources(runId: RunId): Result<Array<CommittedToolCallSource>>
 }
 
+struct MemoryAttemptIdentity {
+    let id: ModelAttemptId
+    let runId: RunId
+    let semanticRequestId: SemanticModelRequestId
+    let attemptNo: Int64
+    init(attempt: DurableModelAttempt) {
+        this.id = attempt.id
+        this.runId = attempt.runId
+        this.semanticRequestId = attempt.semanticRequestId
+        this.attemptNo = attempt.attemptNo
+    }
+}
+
 class MemoryDecisionEntry {
     let decision: ModelDecision
     var canonicalCommitted: Bool = false
@@ -61,7 +74,7 @@ class MemoryDecisionEntry {
 // never turns stream observations into decisions.
 public class InMemoryModelDecisionRuntimePort <: ModelDecisionRuntimePort {
     private let lock = Mutex()
-    private let attempts = ArrayList<DurableModelAttempt>()
+    private let attempts = ArrayList<MemoryAttemptIdentity>()
     private let decisions = ArrayList<MemoryDecisionEntry>()
 
     public init() {}
@@ -81,7 +94,7 @@ public class InMemoryModelDecisionRuntimePort <: ModelDecisionRuntimePort {
                     decisionPortConflict("model.attempt_identity_drift")
                 }
             }
-            attempts.add(attempt)
+            attempts.add(MemoryAttemptIdentity(attempt))
             Result.Ok(())
         } finally { lock.unlock() }
     }

@@ -3,8 +3,8 @@ package agent_domain
 import std.collection.*
 import std.convert.*
 import std.math.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let READ_VIEW_FINITE_DEADLINE_VERSION = "read-view-finite-deadline/v1"
 public let READ_VIEW_FINITE_DEADLINE_MAX_MILLIS: Int64 = 600000

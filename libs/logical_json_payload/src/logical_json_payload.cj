@@ -3,8 +3,8 @@ package logical_json_payload
 import std.collection.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure bounded framing/allocation primitives. The caller owns identity,
 // deadline, cancellation and any I/O. A reservation is never source authority.

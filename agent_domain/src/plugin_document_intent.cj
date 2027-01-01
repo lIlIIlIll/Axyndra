@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_PLUGIN_DOCUMENT_TOOL = "host.plugin.document"
 public let HOST_PLUGIN_DOCUMENT_FINGERPRINT = "host-plugin-document-v1"

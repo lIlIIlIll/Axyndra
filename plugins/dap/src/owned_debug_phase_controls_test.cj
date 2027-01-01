@@ -5,8 +5,8 @@ import std.collection.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Native finite-state controls only. These deliberately manufacture no
 // Prepared, Host Source, Store Known receipt, process, grant or physical ACK.

@@ -11,8 +11,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real independent package and business backend. Only external gh/git programs
 // are controlled fixtures; Runtime, bwrap, native endpoint, channel and SQLite
@@ -94,12 +94,12 @@ class GithubProductFixture {
     func name(local: String): String { "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".service.stdio." + local }
     func start(thread: String): Result<ToolInvocationResult> {
         product.startPluginService(SessionId(thread), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), "stdio", "session",
-            approvalDecision: ApprovalDecision.Approve, budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            approvalDecision: ApprovalDecision.Approve, budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
     }
     func call(thread: String, callId: String, local: String, input!: AgentValue = objectValue([]),
         capabilities!: CapabilitySet = productCapabilities()): Result<ToolInvocationResult> {
         product.vnext.executeCanonicalTool(SessionId(thread), capabilities, ToolCall(callId, name(local), input),
-            budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
     }
     func commands(): Array<AgentValue> {
         let data = File.readFrom(files.workspace + "/github-commands.jsonl")

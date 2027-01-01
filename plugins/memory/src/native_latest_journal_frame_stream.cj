@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let MEMORY_LATEST_JOURNAL_FRAME_MAGIC="AXYNDRJ3\n"
 let MEMORY_LATEST_JOURNAL_FRAME_HEADER_BYTES:Int64=16384

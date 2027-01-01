@@ -6,8 +6,8 @@ import agent_extension_runtime.*
 import tool_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // DATA-custody controls use the ORIGINAL process bank. There is no fabricated
 // prepared invocation, canonical Source, Item, Receipt or database seed here.

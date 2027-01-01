@@ -6,8 +6,8 @@ import agent_extension_runtime.*
 import agent_sdk.*
 import tool_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hostChildPreparationCurrent111(host: HostJavaScriptPluginHost, configuration: HostPrimitiveConfiguration111,
     generation: UInt64, localTool: String, context: ToolInvocationContext, binding: AgentValue, service!:String=""): Result<Unit> {

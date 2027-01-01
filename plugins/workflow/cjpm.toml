@@ -12,8 +12,11 @@ override-compile-option = "-O2"
 "agent_domain" = { path = "../../agent_domain", output-type = "static" }
 "agent_sdk" = { path = "../../agent_sdk", output-type = "static" }
 "pure_provider_runtime" = { path = "../../libs/pure_provider_runtime", output-type = "static" }
-"yjson" = { git = "https://github.com/lIlIIlIll/yjson.git", tag = "0.1.0", output-type = "static" }
-"yjson_support" = { path = "../../libs/yjson_support", output-type = "static" }
+"oros" = { path = "../../vendor/oros/src/core", output-type = "static" }
+"json_support" = { path = "../../libs/json_support", output-type = "static" }
+
+[test-dependencies]
+"oros_json_algorithms" = { path = "../../vendor/oros/src/json/json_algorithms", output-type = "static" }
 
 [target.x86_64-unknown-linux-gnu]
   [target.x86_64-unknown-linux-gnu.bin-dependencies]

@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func requirePluginDocumentLane(transaction: SqliteTransaction, thread: ThreadId, run: RunId, epoch: Int64): LaneId {
     let rows = transaction.query("SELECT b.lane_id FROM run_lane_bindings b " +

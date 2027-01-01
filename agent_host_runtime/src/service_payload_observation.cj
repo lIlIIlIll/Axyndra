@@ -3,7 +3,7 @@ package agent_host_runtime
 
 import agent_domain.*
 import tool_runtime.*
-import yjson_support.*
+import json_support.*
 
 func hostServicePayloadRetainedObservation(context: ToolInvocationContext, prepared: PreparedToolInvocation,
     value: AgentValue, owner: ?HostPluginLifecycleOwner): ?OperationObservation {

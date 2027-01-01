@@ -11,8 +11,8 @@ import std.collection.*
 import std.env.*
 import std.fs.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func contextRecoveryPlanFacts(): AgentValue {
     objectValue([ValueField("approval_hash", textValue("recovery-plan-data")),
@@ -43,7 +43,7 @@ class CutRecoveryCommitSink <: ThreadCommitSink {
         if (transition.modelLaneChange.isSome()) { barrier.reached("after_safe_cut") }
         Result.Ok(())
     }
-    public func recordOperationReceipt(run: RunId, receipt: VNextOperationReceipt): Result<Unit> { actual.recordOperationReceipt(run, receipt) }
+    public func recordOperationReceipt(run: RunId, receipt: OperationReceipt): Result<Unit> { actual.recordOperationReceipt(run, receipt) }
     public func recordRunTransition(thread: ThreadId, turn: SemanticTurnId, run: RunId, epoch: Int64,
         transition: RunTransition, observedAt: Int64): Result<Unit> {
         actual.recordRunTransition(thread, turn, run, epoch, transition, observedAt)
@@ -157,10 +157,10 @@ func maybeRunContextCutRecoveryWorker(): ?Int64 {
             contextSnapshot: selectedCutContext("ORIGINAL_CONTEXT"), capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
             toolContext: ToolContextDescriptor(planReviewControl: true), planContextFacts: contextRecoveryPlanFacts(),
             interactions: if (mode == "start") { Some(interactions) } else { None },
-            budget: ResourceBudget(maxTurns: 4, maxConcurrentTools: 1, maxToolCalls: 2))
+            budget: ResourceBudget(maxWorkTurns: Some(4), maxConcurrentTools: 1, maxToolCalls: Some(2)))
         let sink: AgentEventSink = { event =>
             match (event.payload) {
-                case AgentEventPayload.BudgetUpdated(usage) => if (usage.turns == 2) { barrier.reached("after_turn_reserved") }
+                case AgentEventPayload.BudgetUpdated(usage) => if (usage.workTurns == 2) { barrier.reached("after_turn_reserved") }
                 case AgentEventPayload.Extension(_, detail) => match (detail.field("code")) {
                     case Some(value) => if (value.unifiedKind == ValueKind.Text && value.text == "interaction.injected") {
                         barrier.reached("after_canonical_input") }
@@ -192,7 +192,7 @@ func maybeRunContextCutRecoveryWorker(): ?Int64 {
             while (!exists(Path(gate)) && MonoTime.now() < deadline) { sleep(Duration.millisecond * 2) }
             expect(exists(Path(gate)), "two actual reopen processes meet before resume within original sixty seconds")
         }
-        let restored = coreContextBoundaryRequestFromValue(contextBoundaryField(boundary.data(), "request"))
+        let restored = requestFromSnapshot(boundary.continuation.runId, SessionId(boundary.state.threadId.value), boundary.continuation.laneId, boundary.continuation.request.getOrThrow())
         expect(restored.toolContext.planReviewControl &&
             canonicalAgentValue(restored.planContextFacts) == canonicalAgentValue(contextRecoveryPlanFacts()) &&
             !restored.capabilities.allows(CapabilityKind.NetworkAccess),
@@ -246,8 +246,8 @@ class CutRecoveryBudgetRoundTripManifest107 <: ModelContextManifestRuntimePort {
             try {
                 let repository = SqliteRunRepository(reopened)
                 let boundary = repository.contextBoundary(request.runId).value().getOrThrow().getOrThrow()
-                let expected = contextBoundaryUsage(contextBoundaryField(boundary.data(), "usage"))
-                let restored = coreContextBoundaryRequestFromValue(contextBoundaryField(boundary.data(), "request"))
+                let expected = boundary.state.usage
+                let restored = requestFromSnapshot(boundary.continuation.runId, SessionId(boundary.state.threadId.value), boundary.continuation.laneId, boundary.continuation.request.getOrThrow())
                 expect(restored.toolContext.planReviewControl &&
                     canonicalAgentValue(restored.planContextFacts) == canonicalAgentValue(contextRecoveryPlanFacts()),
                     "genuine SQLite context cut and reopen retain the original nonempty plan data and review flag")
@@ -262,9 +262,9 @@ class CutRecoveryBudgetRoundTripManifest107 <: ModelContextManifestRuntimePort {
                 }
                 expect(typedBudgetCount > 0 && matchingBudget,
                     "original app event decoder reads the exact genuine current BudgetUpdated after cut/reopen")
-                reopened.transaction { tx => requireContextBoundaryBudget(tx, request.runId, contextBoundaryUsageValue(expected)) }
+                reopened.transaction { tx => requireContextBoundaryBudget(tx, request.runId, expected) }
                 expect(boundary.continuation.runId.value == request.runId.value &&
-                    contextBoundaryText(boundary.data(), "point") == "turn_reserved" &&
+                    boundary.state.point == ContextBoundaryPoint.TurnReserved &&
                     repository.pendingRecoveryContinuation(request.sessionId).value().getOrThrow().isNone(),
                     "budget data never supplies old RunningModel execution authority")
                 checked = true
@@ -306,12 +306,13 @@ func coreContextBoundaryBudgetJsonReopenCase107(changePlanFacts: Bool): Unit {
         let request = AgentRunRequest(RunId("cut-recovery-run"), SessionId("cut-recovery-thread"), "fixture", "original event codec after actual cut",
             contextSnapshot: selectedCutContext("ORIGINAL_CONTEXT"), capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
             toolContext: ToolContextDescriptor(planReviewControl: true), planContextFacts: contextRecoveryPlanFacts(),
-            interactions: Some(interactions), budget: ResourceBudget(maxTurns: 4, maxConcurrentTools: 1, maxToolCalls: 2))
+            interactions: Some(interactions), budget: ResourceBudget(maxWorkTurns: Some(4), maxConcurrentTools: 1, maxToolCalls: Some(2)))
         let outcome = core.start(request)
         let outcomeDescription = match (outcome) {
             case Result.Err(error) => error.describe()
             case Result.Ok(AgentRunOutcome.Completed(_)) => "Completed"
             case Result.Ok(AgentRunOutcome.AwaitingApproval(_, approval)) => "AwaitingApproval:" + approval.operationId.value
+            case Result.Ok(AgentRunOutcome.Suspended(_, _)) => "Suspended"
         }
         let runRows = database.query("SELECT state FROM runs WHERE id='cut-recovery-run'")
         let stateDescription = if (runRows.isEmpty()) { "missing" } else { runRows[0].required(0) }

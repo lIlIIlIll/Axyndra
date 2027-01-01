@@ -11,8 +11,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One actual request. The owning invocation retains this object BEFORE any
 // worker/credential resolution/launch, including failed-open cleanup debt.
@@ -143,7 +143,7 @@ class HostManagedHttpInvocation <: HostManagedServiceInvocation {
             } else { plan.field("window").getOrThrow() }
             agentUtcMillis() + hostLifecycleInt(window, "timeout_ms", 60000)
         } else { agentUtcMillis() + 120000 }
-        for (value in [context.cancellation.deadlineMillis, context.budget.deadlineMillis] where value > 0) { deadline = min(deadline, value) }
+        for (value in [context.cancellation.deadlineMillis, ledgerDeadlineMillis(context.budget)] where value > 0) { deadline = min(deadline, value) }
         until = deadline
     }
     private func binding(): AgentValue { parseUnifiedJson(bindingText.getOrThrow(), maxBytes: 196608) }
@@ -312,7 +312,7 @@ class HostManagedHttpInvocation <: HostManagedServiceInvocation {
             match (validate()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
             let limited = parseUnifiedJson(stringifyUnifiedJson(exchange.request), maxBytes: HOST_HTTP_STREAM_ENCODED_MAX_BYTES)
             limited.put("max_response_bytes", integerValue(exchange.maxBodyBytes))
-            let original = context.budget.processLimits
+            let original = context.budget.budget().processLimits
             let limits = ExecutionResourceLimits(maxOutputBytes: if (original.maxOutputBytes > 0) {
                     min(original.maxOutputBytes, exchange.maxIngressBytes) } else { exchange.maxIngressBytes },
                 addressSpaceBytes: original.addressSpaceBytes, fileSizeBytes: original.fileSizeBytes,
@@ -598,6 +598,10 @@ class HostManagedHttpInvocation <: HostManagedServiceInvocation {
         for (exchange in snapshot) {
             if (exchange.closeResources().isError() || !exchange.workerSettled.load()) { acknowledged = false }
         }
-        if (acknowledged) { Result.Ok(()) } else { hostLifecycleLeaseError("http.stream_cleanup_pending") }
+        if (!acknowledged) { return hostLifecycleLeaseError("http.stream_cleanup_pending") }
+        match (broker) {
+            case Some(value) => value.returnOwnedInvocationFrame159()
+            case None => Result.Ok(())
+        }
     }
 }

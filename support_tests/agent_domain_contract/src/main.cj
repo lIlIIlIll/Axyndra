@@ -1,8 +1,8 @@
 package agent_domain_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.collection.*
 import agent_domain.*
@@ -120,10 +120,10 @@ main(): Int64 {
         CapabilityKind.WorkspaceWrite, resource: "src/main.cj"
     ), "missing capability is denied")
 
-    let budget = ResourceBudget(maxTurns: 3, maxChildren: 1)
-    expect(budget.maxTurns == 3 && budget.maxChildren == 1,
+    let budget = ResourceBudget(maxWorkTurns: Some(3), maxChildren: 1)
+    expect(budget.maxWorkTurns == Some(3) && budget.maxChildren == 1,
            "resource budget")
-    expect(rejects({ => ResourceBudget(maxTurns: 0) }),
+    expect(rejects({ => ResourceBudget(maxWorkTurns: Some(-1)) }),
            "invalid budget rejected")
 
     let runId = RunId("run-1")

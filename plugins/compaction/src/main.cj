@@ -1,7 +1,7 @@
 package compaction_plugin
 
 import pure_provider_runtime.*
-import yjson_support.*
+import json_support.*
 
 main(): Int64 {
     runDocumentPolicyProvider("compaction", "1.1.0", ["summarize"], checkpointToolDefinitions173(), [],

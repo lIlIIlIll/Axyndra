@@ -4,7 +4,7 @@ import agent_domain.*
 import agent_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 // Real disk Runtime negatives/default compatibility ONLY. The existing
 // WaitingFailureFixture creates/attests an actual ordinary Direct read, not a

@@ -1,8 +1,8 @@
 package tool_runtime_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_runtime.*
 import agent_domain.*
@@ -408,18 +408,18 @@ func runNestedSlotDrainingContract(): Unit {
         "nested work is admitted while its live Run remains active"
     )
 
-    probe.mode = BudgetMode.Draining
-    match (context.withNestedToolSlot(OperationId("draining-parent"), { =>
+    probe.mode = BudgetMode.Exhausted
+    match (context.withNestedToolSlot(OperationId("exhausted-parent"), { =>
         probe.actionCalls += 1
         Result.Ok(())
     })) {
         case Result.Err(error) => expect(
-            error.code == "budget.drain_exhausted" &&
+            error.code == "budget.exceeded" &&
                 probe.schedulerCalls == 1 && probe.actionCalls == 1,
-            "Draining rejects nested work before scheduling or execution"
+            "Exhausted rejects nested work before scheduling or execution"
         )
         case Result.Ok(_) => throw IllegalStateException(
-            "nested work was admitted while its Run was draining"
+            "nested work was admitted while its Run budget was exhausted"
         )
     }
 }

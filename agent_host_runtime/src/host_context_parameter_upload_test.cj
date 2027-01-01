@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_extension_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real Session and process-wide allocation pool, no fake Source or Root.
 func contextUploadFixture(bytes:Int64):AgentValue{

@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let COMPACTION_SEMANTIC_SYSTEM_PROMPT = """
 COMPACTION_SEMANTIC_SUMMARIZER

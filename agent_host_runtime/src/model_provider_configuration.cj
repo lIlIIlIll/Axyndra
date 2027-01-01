@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is frozen policy data, not plugin authority. Actual dispatch still needs
 // the installed generation, operator HTTP grant and claimed Core Attempt.

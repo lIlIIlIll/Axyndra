@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import tool_runtime.*
 import agent_extension_runtime.JavaScriptToolDescriptor
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.unittest.*
 import std.unittest.testmacro.*
 

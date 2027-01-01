@@ -86,7 +86,9 @@ public class HostNativeProcessChannel <: ProcessChannel & HostManagedChannelPhys
             if(isStopping() || !owned.current()){
                 return hostProcessEnvironmentChannelError("managed_channel.actual_namespace_changed")}
             Result.Ok(value)
-        }catch(_:Exception){hostProcessEnvironmentChannelError("managed_channel.actual_payload_unavailable")}
+        }catch(_:Exception){
+            hostProcessEnvironmentChannelError("managed_channel.actual_payload_unavailable")
+        }
     }
 
     public init(command: process.ManagedProcess, cancellation: CancellationToken,

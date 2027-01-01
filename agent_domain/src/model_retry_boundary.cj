@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 
@@ -100,13 +100,22 @@ public func exactOutputLimitRecoveryBoundary(
     child: DurableModelAttempt,
     parent: DurableModelAttempt
 ): Result<Bool> {
-    if (previous.kind != RunContinuationKind.RunningModel ||
-        next.kind != RunContinuationKind.RunningModel) { return Result.Ok(false) }
+    let stored = match (previous.phase) {
+        case RunExecutionPhase.ModelEffectPending(cp) => cp
+        case _ => return Result.Ok(false)
+    }
+    let proposed = match (next.phase) {
+        case RunExecutionPhase.ModelEffectPending(cp) => cp
+        case _ => return Result.Ok(false)
+    }
+    let prevRequest = match (previous.request) {
+        case Some(value) => value
+        case None => return Result.Ok(false)
+    }
     try {
-        let stored = previous.runningModel.getOrThrow()
-        let proposed = next.runningModel.getOrThrow()
         if (previous.runId.value != next.runId.value ||
-            previous.sessionId.value != next.sessionId.value ||
+            previous.turnId.value != next.turnId.value ||
+            previous.laneId.value != next.laneId.value ||
             parent.runId.value != previous.runId.value || child.runId.value != next.runId.value ||
             stored.semanticRequestId.value != parent.semanticRequestId.value ||
             proposed.semanticRequestId.value != child.semanticRequestId.value ||
@@ -138,9 +147,9 @@ public func exactOutputLimitRecoveryBoundary(
             childDigest != proposed.semanticRequestDigest || childDigest != child.semanticRequestDigest) {
             throw IllegalArgumentException("recovery request digest does not match its frozen payload")
         }
-        let requested = previous.requestedPolicy.getOrThrow()
-        let capabilities = previous.modelCapabilitiesSnapshot.getOrThrow()
-        if (previous.resolverVersion != MODEL_POLICY_RESOLUTION_VERSION ||
+        let requested = prevRequest.requestedPolicy.getOrThrow()
+        let capabilities = prevRequest.modelCapabilitiesSnapshot.getOrThrow()
+        if (prevRequest.resolverVersion != MODEL_POLICY_RESOLUTION_VERSION ||
             capabilities.snapshotSchemaVersion != MODEL_CAPABILITY_SNAPSHOT_VERSION ||
             capabilities.capabilityFingerprint != modelCapabilitySnapshotFingerprint(
                 capabilities.snapshotSchemaVersion, capabilities.modelId, capabilities.thinking,
@@ -151,7 +160,7 @@ public func exactOutputLimitRecoveryBoundary(
         let streamIdle = retryBoundaryInteger(parent.policy, "stream_idle_ms")
         if (streamIdle < 1) { throw IllegalArgumentException("recovery stream idle interval is invalid") }
         let expectedParent = match (resolveModelAttemptPolicy(AttemptPolicyInput(
-            requested, capabilities, resolverVersion: previous.resolverVersion
+            requested, capabilities, resolverVersion: prevRequest.resolverVersion
         ))) {
             case Result.Ok(value) => value
             case Result.Err(error) => throw IllegalArgumentException(error.message)
@@ -160,7 +169,7 @@ public func exactOutputLimitRecoveryBoundary(
         let model = retryBoundaryText(stored.canonicalRequest, "model")
         let wireLimit = retryBoundaryInteger(stored.canonicalRequest, "wire_max_output_tokens")
         let toolChoice = retryBoundaryToolChoice(retryBoundaryText(stored.canonicalRequest, "tool_choice"))
-        if (model != previous.model || model != capabilities.modelId ||
+        if (model != prevRequest.model || model != capabilities.modelId ||
             wireLimit != expectedParent.output.effectiveWireLimit ||
             retryBoundaryText(stored.canonicalRequest, "thinking") !=
                 thinkingLevelCanonicalName(expectedParent.thinking.effective) ||
@@ -179,7 +188,7 @@ public func exactOutputLimitRecoveryBoundary(
             case None => return Result.Ok(false)
         }
         let expectedChild = match (resolveModelAttemptPolicy(AttemptPolicyInput(
-            requested, capabilities, recoveryCeiling: Some(ceiling), resolverVersion: previous.resolverVersion
+            requested, capabilities, recoveryCeiling: Some(ceiling), resolverVersion: prevRequest.resolverVersion
         ))) {
             case Result.Ok(value) => value
             case Result.Err(error) => throw IllegalArgumentException(error.message)

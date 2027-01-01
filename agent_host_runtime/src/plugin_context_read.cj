@@ -9,8 +9,8 @@ import std.collection.*
 import std.convert.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func hostPrepareContextRead(host: HostJavaScriptPluginHost, context: ToolInvocationContext,
     call: ToolCall): Result<AgentValue> {
@@ -45,22 +45,22 @@ public func hostPrepareContextRead(host: HostJavaScriptPluginHost, context: Tool
         binding.field("epoch").getOrThrow().asNumberText() != context.epoch.toString() ||
         httpIntentText(binding, "projection_digest") != contextReadProjectionDigest(context.contextProjection))) {
         return hostPluginResourceError("context.read_binding_invalid", "host-selected context directories lost their actual Run") }
-    let scopes = match (host.captureContextReadScopes()) {
-        case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
-    let collector = HostReadViewCollector(context, host, contextSelection: contextSelection,
-        scopes: if (contextSelection) { Some(scopes) } else { None }, pathIdentityAllowed: true, referenceRead: referenceRead)
-    let resources = match (collector.collect(args.field("resources").getOrThrow())) {
-        case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
-    // Classification comes from the host's existing workspace policy. A pure
-    // plugin request cannot opt out of review for sensitive or external data.
-    let canonical = objectValue([ValueField("schema", textValue(CONTEXT_READ_RESOURCE_SCHEMA)),
-        ValueField("binding", args.field("binding").getOrThrow()), ValueField("resources", resources),
-        ValueField("requires_approval", boolValue(collector.requiresApproval)), ValueField("read_scope_digest", textValue(scopes.digest))])
-    if (!contextReadResourcePlanValid(canonical)) {
-        return hostPluginResourceError("context.read_resource_limit", "resource metadata or total content exceeds the bounded context snapshot")
-    }
-    match (scopes.validate(host)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-    Result.Ok(canonical)
+    host.withContextReadScopes<AgentValue>({ scopes =>
+        let collector = HostReadViewCollector(context, host, contextSelection: contextSelection,
+            scopes: if (contextSelection) { Some(scopes) } else { None }, pathIdentityAllowed: true, referenceRead: referenceRead)
+        let resources = match (collector.collect(args.field("resources").getOrThrow())) {
+            case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
+        // Classification comes from the host's existing workspace policy. A pure
+        // plugin request cannot opt out of review for sensitive or external data.
+        let canonical = objectValue([ValueField("schema", textValue(CONTEXT_READ_RESOURCE_SCHEMA)),
+            ValueField("binding", args.field("binding").getOrThrow()), ValueField("resources", resources),
+            ValueField("requires_approval", boolValue(collector.requiresApproval)), ValueField("read_scope_digest", textValue(scopes.digest))])
+        if (!contextReadResourcePlanValid(canonical)) {
+            return hostPluginResourceError("context.read_resource_limit", "resource metadata or total content exceeds the bounded context snapshot")
+        }
+        match (scopes.validate(host)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+        Result.Ok(canonical)
+    })
 }
 
 
@@ -90,6 +90,7 @@ public func hostRegisterContextRead(catalog: ToolCatalog, host: HostJavaScriptPl
             hostSchemaProperty("recipient","string"),hostSchemaProperty("input_payload","object"),
             hostSchemaProperty("member_snapshot","object"),hostSchemaProperty("invocation_capability","string")], ["schema", "binding"])),
         Capability(CapabilityKind.WorkspaceRead), hostServiceOnly: true, neverReplay: true,
+        coreMetadataResolverClosed204: true,
         implementationVersion: HOST_CONTEXT_READ_IMPLEMENTATION, implementationFingerprint: HOST_CONTEXT_READ_IMPLEMENTATION,
         canonicalArgumentsResolver: Some({ context, call => hostPrepareContextRead(host, context, call) }),
         capabilityResolver: Some({ call => resolverContextReadCapabilities(call)[0] }),
@@ -259,42 +260,55 @@ class HostContextReadExecutor <: ToolExecutor & ToolApprovalPlanValidator {
             return hostPluginResourceError("context.read_source_invalid", "resource executor lost its exact Run, origin or operation")
         }
         match (hostReadViewCancellation(context)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        match (read.validateBoundary(context, prepared.operationPlan.canonicalArguments)) {
-            case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        let scopes = match (host.captureContextReadScopes()) {
-            case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
-        if (httpIntentText(prepared.operationPlan.canonicalArguments, "read_scope_digest") != scopes.digest) {
-            return hostPluginResourceError("context.read_scopes_changed", "read classification no longer matches its approved plan") }
-        operations.verifyContextReadExecuting(source, prepared.operationPlan)
+        prepared.withScopedPlanAndCallId({ _, plan =>
+            match (read.validateBoundary(context, plan.canonicalArguments)) {
+                case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+            match (host.withContextReadScopes<Unit>({ scopes =>
+                if (httpIntentText(plan.canonicalArguments, "read_scope_digest") != scopes.digest) {
+                    return hostPluginResourceError("context.read_scopes_changed", "read classification no longer matches its approved plan") }
+                Result.Ok(())
+            })) {
+                case Result.Err(error) => return Result.Err(error)
+                case Result.Ok(_) => ()
+            }
+            operations.verifyContextReadExecuting(source, plan)
+        })
     }
     public func execute(context: ToolInvocationContext, prepared: PreparedToolInvocation): Result<ToolResult> {
-        if (httpIntentText(prepared.operationPlan.canonicalArguments,"schema")==PLUGIN_PEER_READ111) {
+        let (dispatchSchema, isWindowRead, isRowJournalRead, isDocumentRead) = prepared.withScopedPlanAndCallId({ _, plan =>
+            let args = plan.canonicalArguments
+            (httpIntentText(args, "schema"),
+             pluginDocumentContextWindowReadRequestValid(args),
+             pluginDocumentRowJournalReadRequestValid(args),
+             pluginDocumentReadRequestValid(args))
+        })
+        if (dispatchSchema == PLUGIN_PEER_READ111) {
             match(reserve()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             try {return hostExecutePeerRead111(host,operations,context,prepared)}
             finally {lock.lock();active--;lock.unlock()} }
 
-        if(httpIntentText(prepared.operationPlan.canonicalArguments,"schema")==PLUGIN_DOCUMENT_CONTEXT_LATEST_JOURNAL_STREAM_READ_SCHEMA ||
-            httpIntentText(prepared.operationPlan.canonicalArguments,"schema")==PLUGIN_DOCUMENT_LATEST_JOURNAL_STREAM_READ_SCHEMA){
+        if(dispatchSchema == PLUGIN_DOCUMENT_CONTEXT_LATEST_JOURNAL_STREAM_READ_SCHEMA ||
+            dispatchSchema == PLUGIN_DOCUMENT_LATEST_JOURNAL_STREAM_READ_SCHEMA){
             match(reserve()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             try{return hostExecuteLatestJournalRead(host,operations,context,prepared,payloadArtifacts,{owner=>
                 lock.lock();try{retainedLatestJournalStreams.add(owner)}finally{lock.unlock()}})}
             finally{lock.lock();try{active--;collect()}finally{lock.unlock()}}
         }
-        if(pluginDocumentContextWindowReadRequestValid(prepared.operationPlan.canonicalArguments)){
+        if(isWindowRead){
             match(reserve()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             try{return hostExecuteDocumentContextWindowRead(host,operations,context,prepared,
                 payloadArtifacts:payloadArtifacts,retainPayload:Some({owner=>
                     lock.lock();try{retainedPayloads.add(owner)}finally{lock.unlock()}}))}
             finally{lock.lock();active--;lock.unlock()}
         }
-        if(pluginDocumentRowJournalReadRequestValid(prepared.operationPlan.canonicalArguments)){
+        if(isRowJournalRead){
             match(reserve()){case Result.Err(error)=>return Result.Err(error);case Result.Ok(_)=>()}
             try{return hostExecuteWindowDocumentRead(host,operations,context,prepared,documentObserver,
                 payloadArtifacts:payloadArtifacts,retainPayload:Some({owner=>
                     lock.lock();try{retainedPayloads.add(owner)}finally{lock.unlock()}}))}
             finally{lock.lock();active--;lock.unlock()}
         }
-        if (pluginDocumentReadRequestValid(prepared.operationPlan.canonicalArguments)) {
+        if (isDocumentRead) {
             match (reserve()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
             try { return hostExecuteDocumentRead(host, operations, context, prepared, documentObserver,
                 payloadArtifacts: payloadArtifacts, retainPayload: Some({ owner =>
@@ -318,17 +332,25 @@ class HostContextReadExecutor <: ToolExecutor & ToolApprovalPlanValidator {
         outcome
     }
     private func read(context: ToolInvocationContext, prepared: PreparedToolInvocation, directory: String): Result<ToolResult> {
-        let scopes = match (host.captureContextReadScopes()) {
-            case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
-        if (httpIntentText(prepared.operationPlan.canonicalArguments, "read_scope_digest") != scopes.digest) {
+        host.withContextReadScopes<ToolResult>({ scopes =>
+            readWithScopes(context, prepared, directory, scopes)
+        })
+    }
+    private func readWithScopes(context: ToolInvocationContext, prepared: PreparedToolInvocation, directory: String, scopes: HostContextReadScopes): Result<ToolResult> {
+        prepared.withScopedPlanAndCallId({ callId, plan =>
+            readWithScopedPlan(context, prepared, callId, plan, directory, scopes)
+        })
+    }
+    private func readWithScopedPlan(context: ToolInvocationContext, prepared: PreparedToolInvocation, callId: String, plan: NormalizedOperationPlan, directory: String, scopes: HostContextReadScopes): Result<ToolResult> {
+        if (httpIntentText(plan.canonicalArguments, "read_scope_digest") != scopes.digest) {
             return hostPluginResourceError("context.read_scopes_changed", "read classification no longer matches its approved plan") }
-        let bindingSchema = httpIntentText(prepared.operationPlan.canonicalArguments.field("binding").getOrThrow(), "schema")
+        let bindingSchema = httpIntentText(plan.canonicalArguments.field("binding").getOrThrow(), "schema")
         let referenceRead = bindingSchema == "axyndra.context-reference-read/v1"
         let selected = ["axyndra.context-provider-read/v1", "axyndra.context-reference-read/v1"].contains(bindingSchema)
         let readScopes: ?HostContextReadScopes = if (selected) { Some(scopes) } else { None }
         let values = ArrayList<AgentValue>(); let workspace = host.readTargetInspector(context.workspaceRoot)
         var index: Int64 = 0; var observed: Int64 = 0
-        for (resource in prepared.operationPlan.canonicalArguments.field("resources").getOrThrow().items) {
+        for (resource in plan.canonicalArguments.field("resources").getOrThrow().items) {
             match (validate(context, prepared)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
             let source = httpIntentText(resource, "source"); let witness = httpIntentText(resource, "witness")
             let info = match (workspace.inspectReadTarget(source)) { case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
@@ -400,19 +422,19 @@ class HostContextReadExecutor <: ToolExecutor & ToolApprovalPlanValidator {
                     try { String.fromUtf8(raw) } catch (_: Exception) { bodyError = "invalid_utf8"; "" }
                 } else { String.fromUtf8(raw) }
             }
-            let fields = ArrayList<ValueField>([ValueField("kind", if (textObservation) { textValue("file") } else { resource.field("kind").getOrThrow() }),
-                ValueField("source", textValue(source)), ValueField("path", resource.field("path").getOrThrow()),
-                ValueField("witness", textValue(witness)), ValueField("text", textValue(content)),
+            let fields = ArrayList<ValueField>([ValueField("kind", textValue(if (textObservation) { "file" } else { String.fromUtf8(httpIntentText(resource, "kind").toArray()) })),
+                ValueField("source", textValue(String.fromUtf8(source.toArray()))), ValueField("path", textValue(String.fromUtf8(httpIntentText(resource, "path").toArray()))),
+                ValueField("witness", textValue(String.fromUtf8(witness.toArray()))), ValueField("text", textValue(content)),
                 ValueField("sha256", textValue(if (textObservation) { rawDigest } else { modelPolicySha256Text(content) }))])
             if (httpIntentText(resource, "kind") == CONTEXT_READ_PATH_IDENTITY_KIND) {
-                fields.add(ValueField("is_directory", resource.field("is_directory").getOrThrow()))
+                fields.add(ValueField("is_directory", boolValue(resource.field("is_directory").getOrThrow().asBool())))
             }
             if (textObservation) { fields.add(ValueField("error", if (bodyError == "") { nullValue() } else { textValue(bodyError) })) }
             match (metadataEntries) { case Some(entries) => fields.add(ValueField("entries", entries)); case None => () }
             if (httpIntentText(resource, "kind") == "index") {
-                fields.add(ValueField("entries", resource.field("entries").getOrThrow()))
-                fields.add(ValueField("truncated", resource.field("truncated").getOrThrow()))
-                fields.add(ValueField("depth_limited", resource.field("depth_limited").getOrThrow()))
+                fields.add(ValueField("entries", parseUnifiedJson(stringifyUnifiedJson(resource.field("entries").getOrThrow()))))
+                fields.add(ValueField("truncated", boolValue(resource.field("truncated").getOrThrow().asBool())))
+                fields.add(ValueField("depth_limited", boolValue(resource.field("depth_limited").getOrThrow().asBool())))
             }
             let item = objectValue(fields.toArray())
             let encoded = stringifyUnifiedJson(item)
@@ -422,7 +444,7 @@ class HostContextReadExecutor <: ToolExecutor & ToolApprovalPlanValidator {
             observed += encoded.size + 1; values.add(item); index++
         }
         match (validate(context, prepared)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        Result.Ok(ToolResult(prepared.call.callId, objectValue([ValueField("schema", textValue("axyndra.context-read-result/v1")),
+        Result.Ok(ToolResult(callId, objectValue([ValueField("schema", textValue("axyndra.context-read-result/v1")),
             ValueField("resources", listValue(values.toArray()))])))
     }
 }

@@ -4,8 +4,8 @@ import logical_json_payload as payload
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_READONLY_DELEGATION_VERSION = "readonly-delegation/v1"
 public let HOST_DERIVED_MAX_DEPTH: Int64 = 8

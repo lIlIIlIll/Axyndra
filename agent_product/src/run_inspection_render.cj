@@ -1,8 +1,8 @@
 package agent_product
 
 import agent_app_protocol.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func renderRunInspection(page: AppRunInspectionPage): String {
     var output = "Run " + page.runId.value + "\n"

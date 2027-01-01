@@ -10,8 +10,8 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func workspacePluginOpen(root: String, mode: ApprovalMode): ProductRuntime {
     openProduct(config: ProductConfig(workspaceRoot: root + "/workspace", settingsRoot: root + "/settings",
@@ -36,7 +36,7 @@ func workspacePluginInstall(product: ProductRuntime, root: String): ProductPlugi
     record
 }
 func workspacePluginCall(product: ProductRuntime, record: ProductPluginRecord, thread: String,
-    localName: String, arguments: AgentValue, budget: ExecutionBudget): ToolResult {
+    localName: String, arguments: AgentValue, budget: ResourceLedger): ToolResult {
     match (product.vnext.executeCanonicalTool(SessionId(thread), CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke),
         Capability(CapabilityKind.WorkspaceRead)]), ToolCall(thread, "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + "." + localName,
         arguments), budget: budget)) {
@@ -46,7 +46,7 @@ func workspacePluginCall(product: ProductRuntime, record: ProductPluginRecord, t
     }
 }
 func workspacePluginPlan(product: ProductRuntime, record: ProductPluginRecord, thread: String, patch: String): AgentValue {
-    let budget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1)
+    let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1))
     let result = workspacePluginCall(product, record, thread, "edit", objectValue([ValueField("input", textValue(patch))]), budget)
     if (result.isError || result.output.field("applied").getOrThrow().asBool() || budget.snapshot().toolCalls != 3 || budget.snapshot().activeTools != 0) {
         throw IllegalStateException("hashline package must propose through two serial durable children")
@@ -82,10 +82,10 @@ class PluginWorkspaceTests {
         try {
             let record = workspacePluginInstall(product, root)
             let read = workspacePluginCall(product, record, "workspace-read", "read", objectValue([
-                ValueField("path", textValue("first.txt"))]), ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+                ValueField("path", textValue("first.txt"))]), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
             @Expect(!read.isError); @Expect(read.output.field("content").getOrThrow().text, "[first.txt#F27C]\n1:before\n2:")
             let glob = workspacePluginCall(product, record, "workspace-glob", "glob", objectValue([
-                ValueField("pattern", textValue("*.txt"))]), ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+                ValueField("pattern", textValue("*.txt"))]), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
             @Expect(!glob.isError); @Expect(glob.output.field("count").getOrThrow().asNumberText(), "2")
             let session = product.applicationSession(sessionId: Some(SessionId("workspace-model-search")))
             product.fixtureProbe.getOrThrow().enqueueToolCallReply("workspace-model-search", "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".grep",
@@ -176,16 +176,16 @@ class PluginWorkspaceTests {
         try {
             let record = workspacePluginInstall(product, root)
             let stale = workspacePluginCall(product, record, "workspace-stale", "edit", objectValue([
-                ValueField("input", textValue("[first.txt#0000]\nSWAP 1:\n+after"))]), ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+                ValueField("input", textValue("[first.txt#0000]\nSWAP 1:\n+after"))]), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
             @Expect(stale.isError); @Expect(stale.output.field("error").getOrThrow().text, "edit.stale_anchor")
             @Expect(database.scalarInt("SELECT COUNT(*) FROM operation_effect_records e JOIN operations o ON o.id=e.operation_id " +
                 "JOIN runs r ON r.id=o.run_id WHERE r.thread_id='workspace-stale' AND e.tool_id='host.file.plan.propose'"), 0)
             SymbolicLink.create(root + "/workspace/escape.txt", to: root + "/outside.txt")
             let escaped = workspacePluginCall(product, record, "workspace-escape", "read", objectValue([
-                ValueField("path", textValue("escape.txt"))]), ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+                ValueField("path", textValue("escape.txt"))]), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
             @Expect(escaped.isError); @Expect(escaped.output.field("error").getOrThrow().text, "read_view.resource_invalid")
             let proposed = workspacePluginCall(product, record, "workspace-create-preview", "write", objectValue([
-                ValueField("path", textValue("new.txt")), ValueField("content", textValue("new content"))]), ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+                ValueField("path", textValue("new.txt")), ValueField("content", textValue("new content"))]), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
             @Expect(!proposed.isError); @Expect(!exists(Path(root + "/workspace/new.txt")))
             let noWrite = product.vnext.executeCanonicalTool(SessionId("workspace-no-write"), CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead)]),
                 ToolCall("workspace-no-write", "apply_file_plan", workspacePlanArgs(proposed.output.field("application_plan").getOrThrow())))

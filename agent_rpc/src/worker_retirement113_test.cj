@@ -9,8 +9,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This deliberately is an ordinary callback, not a physical StdOut witness.
 // It holds the real RPC worker inside its final callback to distinguish a

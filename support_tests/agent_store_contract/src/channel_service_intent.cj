@@ -6,8 +6,8 @@ import std.time.*
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // SQLite/runtime facts only: no process is opened by this contract. The
 // Product lease owner separately proves that the bound channel is still live.
@@ -195,8 +195,8 @@ class ChannelIntentStoreFixture {
     func admit(): Result<OperationId> { store.prepareDerivedOperation(child, parent, run, source, key, childPlan) }
     func execute(): Unit { httpContractRequire(store.markExecuting(child, run, childPlan, 34, false), "ParentIntent child executing") }
     func handoff(): Unit { httpContractRequire(store.markExecutionHandoff(child, run, thread, 35), "ParentIntent child handoff") }
-    func receipt(outcome: OperationOutcome): VNextOperationReceipt {
-        VNextOperationReceipt("receipt-channel-child", child, outcome,
+    func receipt(outcome: OperationOutcome): OperationReceipt {
+        OperationReceipt("receipt-channel-child", child, outcome,
             objectValue([ValueField("observed", textValue("bounded channel result"))]), objectValue([]), 36)
     }
     func close(): Unit { database.close(); remove(root, recursive: true) }
@@ -249,7 +249,7 @@ func completeChannelContractStartup(database: SqliteDatabase, sink: SqliteThread
         Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call.callId, result))),
         "receipt-channel-startup", 13, expectedRunId: Some(run), expectedEpoch: Some(admission.run.epoch)),
         "startup Receipt and ToolResult are one real canonical commit")
-    expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()),
+    expect(isStoreResolutionCommitted(resolved),
         "startup canonical commit succeeded")
     httpContractRequire(runtime.finish(RunState.Completed, 1000), "startup Run completes before later channel intent")
     expect(database.scalarInt("SELECT COUNT(*) FROM runs WHERE id='channel-startup-run' AND state='completed'") == 1 &&
@@ -458,7 +458,7 @@ func channelServiceCancellationScenario(committed: Bool, stage: String): Unit {
                 Result<ToolInvocationResult>.Err(AgentError(AgentErrorKind.Cancelled, "channel.cancelled", "owned channel cancelled")),
                 "receipt-channel-parent", 42, expectedRunId: Some(fixture.run), expectedEpoch: Some(fixture.epoch)),
                 "parent cancellation canonical receipt")
-            expect(parentResult.semanticCommit.isSome() && isStoreCommitted(parentResult.semanticCommit.getOrThrow()),
+            expect(isStoreResolutionCommitted(parentResult),
                 "cancelled parent has actual ToolResult and Receipt")
         }
         httpContractRequire(fixture.runtime.ownTask("channel-settlement", task), "runtime owns channel cleanup worker")

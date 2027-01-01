@@ -5,7 +5,7 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 // An empty real Store: these descriptive references deliberately have no
 // canonical Source, admitted read, successful child or Receipt behind them.

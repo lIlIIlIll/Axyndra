@@ -6,8 +6,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An explicit operator selection is configuration. All selected resources
 // still pass the actual Run policy, including each read in a composition.
@@ -23,7 +23,9 @@ class ProductInitialContextSelection {
     let journalPreparationSchema: String
     let windowProtocol: Bool
     let preparationProvider: String
-    let componentSources: ?ProductContextComponentSnapshot
+    let hasComponentSources: Bool
+    private let componentSourcesDigest: String
+    private var componentSourcesValue: ?ProductContextComponentSnapshot
     private let runtime: ?ProductPluginRuntime
     private let componentKinds: Array<String>
     private let settingsRoot: String
@@ -41,7 +43,27 @@ class ProductInitialContextSelection {
         this.windowProtocol = value.field("version").getOrThrow().asNumberText() == "7"
         this.preparationProvider = httpIntentText(value, "preparation_provider")
         this.preparationProtocol = ["2","3","4"].contains(value.field("version").getOrThrow().asNumberText())
-        this.runtime = runtime; this.componentKinds = kinds.clone(); this.componentSources = sources
+        this.runtime = runtime; this.componentKinds = kinds.clone()
+        this.hasComponentSources = sources.isSome()
+        this.componentSourcesValue = sources
+        this.componentSourcesDigest = match (sources) {
+            case Some(captured) => match (captured.copyDigest()) {
+                case PluginRegistryResult.Ok(bytes) =>
+                    try { String.fromUtf8(Array<UInt8>(bytes.byteCount, { idx => bytes.byteAt(idx) })) }
+                    finally { bytes.close() }
+                case PluginRegistryResult.Err(_) => ""
+            }
+            case None => ""
+        }
+    }
+    func componentSources(): ?ProductContextComponentSnapshot { componentSourcesValue }
+    func close(): Unit {
+        match (componentSourcesValue) {
+            case Some(value) =>
+                componentSourcesValue = None
+                value.close()
+            case None => ()
+        }
     }
     func componentProfile(): AgentValue { parseUnifiedJson(frozen).field("component_sources").getOrThrow() }
     func resources(): AgentValue { parseUnifiedJson(frozen).field("resources").getOrThrow() }
@@ -54,10 +76,19 @@ class ProductInitialContextSelection {
         objectValue(fields.toArray())
     }
     func current(): Result<Unit> {
-        match (componentSources) {
-            case Some(sources) => match (sources.validate(runtime.getOrThrow(), componentKinds)) {
-                case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-            case None => ()
+        if (hasComponentSources) {
+            match (componentSourcesValue) {
+                case Some(sources) => match (sources.validate(runtime.getOrThrow(), componentKinds)) {
+                    case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+                case None =>
+                    let current = try { runtime.getOrThrow().contextComponentSnapshot(componentKinds) }
+                        catch (_: Exception) { return initialContextError("context.component_sources_changed") }
+                    try {
+                        if (componentSourcesDigest == "" || !current.digestEquals(componentSourcesDigest)) {
+                            return initialContextError("context.component_sources_changed")
+                        }
+                    } finally { current.close() }
+            }
         }
         match (initialContextConfigText(settingsRoot)) {
             case Result.Ok(value) => if (modelPolicySha256Text(value) == digest) { Result.Ok(()) }
@@ -181,18 +212,22 @@ class ProductInitialContextPreparation <: InitialContextPreparationInputPort159 
             epoch: active.epoch, contextProjection: active.contextSnapshot, cancellation: active.cancellation)
         let selections = match (loadInitialContextSelections(settingsRoot, runtime: Some(runtime))) {
             case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
-        match (preflightInitialContextSelections(host, selections, prompt)) {
-            case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        if (selections.size == 1) { return prepareOne(selections[0], prompt, context, active) }
-        let plans = ArrayList<InitialContextPreparation>()
-        for (selection in selections) {
-            match (prepareOne(selection, prompt, context, active)) {
-                case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => plans.add(value) }
+        try {
+            match (preflightInitialContextSelections(host, selections, prompt)) {
+                case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+            if (selections.size == 1) { return prepareOne(selections[0], prompt, context, active) }
+            let plans = ArrayList<InitialContextPreparation>()
+            for (selection in selections) {
+                match (prepareOne(selection, prompt, context, active)) {
+                    case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => plans.add(value) }
+            }
+            let multiple = ProductInitialContextMultipleSequence(host, selections, plans.toArray(), active, context.cancellation)
+            return Result.Ok(InitialContextPreparation(multiple.first(), validity: { => multiple.validate() },
+                sequence: Some(ContextReadSequence.scoped240(multiple.maximumReads, { current, facts => multiple.advance(current, facts) },
+                    transition: Some({ old, next => multiple.validateTransition(old, next) })))))
+        } finally {
+            for (selection in selections) { selection.close() }
         }
-        let multiple = ProductInitialContextMultipleSequence(host, selections, plans.toArray(), active, context.cancellation)
-        return Result.Ok(InitialContextPreparation(multiple.first(), validity: { => multiple.validate() },
-            sequence: Some(ContextReadSequence.scoped240(multiple.maximumReads, { current, facts => multiple.advance(current, facts) },
-                transition: Some({ old, next => multiple.validateTransition(old, next) })))))
     }
     private func prepareOne(selection: ProductInitialContextSelection, prompt: String,
         context: ToolInvocationContext, active: InitialContextPreparationInput159): Result<InitialContextPreparation> {
@@ -218,7 +253,7 @@ class ProductInitialContextPreparation <: InitialContextPreparationInputPort159 
                 case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
             let sequence = ProductInitialContextSequence(host, selection, actual, active, prompt, context.cancellation, ids, inputs)
             return Result.Ok(InitialContextPreparation(sequence.first(), validity: { => sequence.validate() },
-                sequence: Some(ContextReadSequence.scoped240(if (selection.componentSources.isSome()) { 3 } else { 2 }, { current, facts => sequence.advance(current, facts) }))))
+                sequence: Some(ContextReadSequence.scoped240(if (selection.hasComponentSources) { 3 } else { 2 }, { current, facts => sequence.advance(current, facts) }))))
         }
         let prepared = match (productContextProviderReadInput159(host, selection.namespace, selection.provider,
             active, selection.resources(), selection.query(prompt), context.cancellation, [], ids.nextInvocationId(),

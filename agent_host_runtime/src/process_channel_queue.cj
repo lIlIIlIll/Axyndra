@@ -17,6 +17,16 @@ public class HostProcessChannelQueue {
 
     public init() {}
 
+    public func hasBuffered(): Bool {
+        lock.lock()
+        try {
+            while (!chunks.isEmpty() && offset == chunks[0].size) {
+                chunks.remove(at: 0); offset = 0
+            }
+            !chunks.isEmpty()
+        } finally { lock.unlock() }
+    }
+
     public func append(bytes: Array<Byte>): Bool {
         while (true) {
             lock.lock()

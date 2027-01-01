@@ -4,7 +4,7 @@ import agent_domain.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
+import oros.json.*
 
 private func resolverInputExpired(input: ToolResolverInput): Bool {
     try { let _ = input.kind([]); false } catch (_: IllegalStateException) { true }

@@ -5,8 +5,8 @@ import agent_runtime.*
 import std.collection.*
 import std.deriving.*
 import std.sync.*
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 
 // A deliberately filtered, immutable view.  It never reads the host
 // environment; composition roots must explicitly provide every visible value.
@@ -433,8 +433,8 @@ public class ToolInvocationContext {
             } finally { toolSnapshotLock159.unlock() }
         }
     }
-    private var invocationData_budget159: Option<ExecutionBudget> = None<ExecutionBudget>
-    public prop budget: ExecutionBudget {
+    private var invocationData_budget159: Option<ResourceLedger> = None<ResourceLedger>
+    public prop budget: ResourceLedger {
         get() {
             toolSnapshotLock159.lock()
             try {
@@ -588,7 +588,7 @@ public class ToolInvocationContext {
         cancellation!: CancellationToken = CancellationSource().token,
         approvalModeOverride!: ?ApprovalMode = None,
         outputSink!: ToolOutputSink = NoopToolOutputSink(),
-        budget!: ExecutionBudget = ExecutionBudget(),
+        budget!: ResourceLedger = ResourceLedger(budget: ResourceBudget()),
         budgetModeFn!: ?() -> BudgetMode = None,
         contextProjection!: InvocationContextProjection = InvocationContextProjection(),
         toolSetSnapshot!: ?ToolSetSnapshot = None,
@@ -809,7 +809,7 @@ public class ToolInvocationContext {
             invocationData_outputSink159.getOrThrow()
         } finally { toolSnapshotLock159.unlock() }
     }
-    private func retainedData_budget159(): ExecutionBudget {
+    private func retainedData_budget159(): ResourceLedger {
         toolSnapshotLock159.lock()
         try {
             if (retainedInvocationChildren159 <= 0) { throw IllegalStateException("no retained invocation data owner") }
@@ -1026,7 +1026,7 @@ public class ToolInvocationContext {
         invocationData_modelFaultCounters180 = None<Option<ModelStreamFaultCounters180>>
         invocationData_approvalModeOverride159 = None<InvocationValue_approvalModeOverride159>
         invocationData_outputSink159 = None<ToolOutputSink>
-        invocationData_budget159 = None<ExecutionBudget>
+        invocationData_budget159 = None<ResourceLedger>
         invocationData_budgetModeFn159 = None<InvocationValue_budgetModeFn159>
         invocationData_contextProjection159 = None<InvocationContextProjection>
         invocationData_trustedControl159 = None<Bool>
@@ -1369,13 +1369,30 @@ public class ToolInvocationContext {
         } finally { endInvocationAction159() }
     }
 
+    // Derived plugin service children outside readonly delegation do not inherit
+    // nested-tool scheduler or budget callbacks, but still execute inside the
+    // exact same Run's Catalog/plan DATA ownership boundary.
+    public func inheritPlanDataOwnershipFrom204(parent: ToolInvocationContext): Result<Unit> {
+        beginInvocationAction159()
+        try {
+            parent.beginInvocationAction159()
+            try {
+                let outcome204 = inheritPlanDataOwnershipFrom204Action159(parent)
+                match (outcome204) {
+                    case Result.Ok(_) => inheritCatalogRootFrame204(parent)
+                    case Result.Err(_) => () }
+                outcome204
+            } finally { parent.endInvocationAction159() }
+        } finally { endInvocationAction159() }
+    }
+
     private func inheritCatalogRootFrame204(parent: ToolInvocationContext): Unit {
         let original = parent.catalogRootFrame204()
         toolSnapshotLock159.lock()
         try { catalogInvocationRoot204 = Some(original) } finally { toolSnapshotLock159.unlock() }
     }
 
-    private func inheritExecutionControlFromAction159(parent: ToolInvocationContext): Result<Unit> {
+    private func validateDerivedParentContext159(parent: ToolInvocationContext): Result<Unit> {
         requireLiveInvocationView159()
         if (refEq(this, parent) || trustedControl || runId.value != parent.runId.value || sessionId.value != parent.sessionId.value ||
             epoch != parent.epoch || !refEq(cancellation, parent.cancellation) || !refEq(budget, parent.budget) ||
@@ -1405,6 +1422,31 @@ public class ToolInvocationContext {
         }
         for (cap in capabilities.values where !parent.capabilities.allows(cap.kind, resource: cap.resource)) {
             return Result.Err(AgentError(AgentErrorKind.PermissionDenied, "tool.derived_capability_widened", "derived capabilities exceed the parent"))
+        }
+        Result.Ok(())
+    }
+
+    private func inheritPlanDataOwnershipFrom204Action159(parent: ToolInvocationContext): Result<Unit> {
+        match (validateDerivedParentContext159(parent)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
+        }
+        parent.executionControlLock.lock()
+        let paidFailure = try { parent.paidExecutionFailureSink173 } finally { parent.executionControlLock.unlock() }
+        executionControlLock.lock()
+        try {
+            if (paidExecutionFailureSink173.isSome()) {
+                return Result.Err(AgentError(AgentErrorKind.Conflict, "tool.derived_control_already_bound", "child already has execution control"))
+            }
+            paidExecutionFailureSink173 = paidFailure
+            Result.Ok(())
+        } finally { executionControlLock.unlock() }
+    }
+
+    private func inheritExecutionControlFromAction159(parent: ToolInvocationContext): Result<Unit> {
+        match (validateDerivedParentContext159(parent)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
         }
         // Never hold two context locks. Configuration is immutable after the
         // host installs it, before the child becomes visible to an executor.
@@ -1494,11 +1536,11 @@ public class ToolInvocationContext {
         action: () -> Result<Unit>
     ): Result<Unit> {
         requireLiveInvocationView159()
-        if (currentBudgetMode() == BudgetMode.Draining) {
+        if (currentBudgetMode() == BudgetMode.Exhausted) {
             return Result.Err(AgentError(
                 AgentErrorKind.BudgetExceeded,
-                "budget.drain_exhausted",
-                "nested tool work is not permitted while the run is draining"
+                "budget.exceeded",
+                "nested tool work is not permitted after the run budget is exhausted"
             ))
         }
         executionControlLock.lock()

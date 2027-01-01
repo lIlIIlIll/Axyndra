@@ -11,8 +11,8 @@ import agent_host_runtime.*
 import agent_runtime.*
 import process4cj.*
 import std.env.*
-import yjson_support.*
-import yjson.*
+import json_support.*
+import oros.json.*
 
 // Each actual formatter receives its own port. The owner never redirects a
 // process descriptor or changes a global Console to serve concurrent clients.

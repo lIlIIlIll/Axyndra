@@ -6,8 +6,8 @@ import tool_runtime.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func serviceReadonlyTestLocalName(): String { "t_" + modelPolicySha256Text("remote.echo:雪") }
 func serviceReadonlyAssertPlans(database: SqliteDatabase, name: String, childName: String, count: Int64): Unit {

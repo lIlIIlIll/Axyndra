@@ -1,8 +1,8 @@
 package agent_store
 import agent_domain.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Called from the same original requireExactParentIntent flow on actual
 // child admission, executing, handoff and settlement. This only proves

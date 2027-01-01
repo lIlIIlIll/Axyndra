@@ -15,9 +15,9 @@ import std.unittest.*
 
 import std.unittest.testmacro.*
 
-import yjson.*
+import oros.json.*
 
-import yjson_support.*
+import json_support.*
 
 
 

@@ -7,8 +7,8 @@ import agent_extension_runtime.nativeControlMetadataCapacity113
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 @Test
 class ActualPeerWaitBorrowCustody171Tests {

@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Descriptive-only shape tests; no Source, actual Root, Receipt or artifact
 // is constructed or claimed by these values.

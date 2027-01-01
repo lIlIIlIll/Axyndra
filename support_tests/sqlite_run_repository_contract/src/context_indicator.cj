@@ -37,8 +37,9 @@ func maintenanceContextIndicatorContract(root: String): Unit {
         expect(totals.lastInputTokens == 240000 && totals.lastOutputTokens == 100 && totals.lastRequestDurationMillis == 1000,
             "maintenance and zero-usage compaction cannot replace the user context indicator")
         contextIndicatorSnapshot(database, repository, "chat", 6, RunKind.Chat, 42, 2, 1)
-        contextIndicatorSnapshot(database, repository, "local-only", 7, RunKind.Agent, 0, 0, 0)
-        // A newer request-less snapshot cannot select a bogus last-input value.
+        // A newer request-less failed Run cannot select a bogus last-input value.
+        database.execute("INSERT INTO runs(id,thread_id,turn_id,epoch,state,lane_snapshot,skill_snapshot,budget,usage,started_at_millis) " +
+            "VALUES('local-only','thread-1','turn-1',7,'failed','{}','{}','{}','{}',7)")
         expect(repository.save(RunSnapshot(RunId("local-only"), session, RunState.Failed,
             lastInputTokens: 999, lastOutputTokens: 999, lastRequestDurationMillis: 999)).isOk(), "local-only snapshot persists")
     } finally { database.close() }

@@ -11,9 +11,9 @@ import agent_plugin_registry.pluginScopeEquals
 
 import agent_plugin_registry.{pluginImportError, pluginScopeEquals}
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_client.*
 import agent_app_protocol.*
@@ -540,8 +540,12 @@ public class ProductRuntime {
         if (initializeContext) {
             let selections = match (loadInitialContextSelections(settingsRoot, runtime: Some(pluginRuntime))) {
                 case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
-            match (preflightInitialContextSelections(vnext.javascriptPlugins, selections, prompt)) {
-                case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+            try {
+                match (preflightInitialContextSelections(vnext.javascriptPlugins, selections, prompt)) {
+                    case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
+            } finally {
+                for (selection in selections) { selection.close() }
+            }
         }
         let scopedPrompt = match (requestScopedPromptBuildResult(
             targetSession,
@@ -681,9 +685,14 @@ public class ProductRuntime {
             executionLaneId: executionLaneId, queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113,
             planContextFacts: scopedPrompt.contextFacts, planRequestCustody204: scopedPrompt.takeRequestCustody204(),
             budget: ResourceBudget(
-                maxInputTokens: contextLimit,
-                maxOutputTokens: outputLimit,
-                maxWallMillis: match (operatorOptions180) { case Some(options) => if (options.wallTimeoutMillis > 0) { options.wallTimeoutMillis } else { wallTimeoutMillis }; case None => wallTimeoutMillis },
+                maxRequestInputTokens: contextLimit,
+                maxRequestOutputTokens: outputLimit,
+                maxWallMillis: match (operatorOptions180) {
+                    case Some(options) =>
+                        let w = if (options.wallTimeoutMillis > 0) { options.wallTimeoutMillis } else { wallTimeoutMillis }
+                        if (w > 0) { Some(w) } else { None }
+                    case None => if (wallTimeoutMillis > 0) { Some(wallTimeoutMillis) } else { None }
+                },
                 maxContextMessages: requestCompaction.requestMaxMessages
             )
         ))
@@ -915,6 +924,14 @@ public class ProductRuntime {
         catalog.definitions(threadId: threadId)
     }
 
+    public func withTools<T>(
+        capabilities!: ?CapabilitySet = None,
+        threadId!: ?ThreadId = None,
+        action!: (Array<ModelToolDefinition>) -> T
+    ): T {
+        catalog.withDefinitions(capabilities: capabilities, threadId: threadId, action: action)
+    }
+
     // Closed publication observation: no descriptor, schema, callback, array
     // or String is exported from the mounted Catalog's actual visibility.
     public func hasPublishedTool159e(name: String, threadId!: ?ThreadId = None): Bool {
@@ -1020,7 +1037,7 @@ public class ProductRuntime {
     // are still enforced by the same lifecycle manager and ToolPipeline.
     public func startPluginService(targetThread: SessionId, namespace: String, serviceId: String, route: String,
         approvalDecision!: ApprovalDecision,
-        budget!: ExecutionBudget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1),
+        budget!: ResourceLedger = productLedger(maxToolCalls: Some(1), maxConcurrentTools: 1),
         cancellation!: domain.CancellationToken = domain.CancellationSource().token,
         operatorOptions180!: ?ProductOperatorOptions180 = None<ProductOperatorOptions180>,
         callerCancellation180!: ?domain.CancellationToken = None<domain.CancellationToken>
@@ -1038,8 +1055,12 @@ public class ProductRuntime {
             // Transport selection comes from the exact installed package's operator
             // configuration. A package may request both capabilities; neither one
             // selects a backend or substitutes for a current configuration grant.
-            let httpConfiguration: ?ProductPluginHttpConfiguration = match (loadPluginHttpConfiguration(settingsRoot,
-                productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.ContentDigest)))) {
+            let httpConfiguration: ?ProductPluginHttpConfiguration = match (withProductRegistryCopiedText83(
+                record.descriptor.copyText(PluginDescriptorText.Namespace), { ns =>
+                    withProductRegistryCopiedText83(record.descriptor.copyText(PluginDescriptorText.ContentDigest), { digest =>
+                        loadPluginHttpConfiguration(settingsRoot, ns, digest)
+                    })
+                })) {
                 case Result.Ok(value) => Some(value)
                 case Result.Err(error) =>
                     if (error.code == "plugin.http_configuration_missing") { None }
@@ -1055,8 +1076,14 @@ public class ProductRuntime {
                 }
             }
             let channelConfiguration: ?ProductPluginLifecycleConfiguration = if (httpConfiguration.isNone()) {
-                let selected = match (loadPluginLifecycleConfiguration(settingsRoot,
-                    productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.ContentDigest)), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Root)))) {
+                let selected = match (withProductRegistryCopiedText83(
+                    record.descriptor.copyText(PluginDescriptorText.Namespace), { ns =>
+                        withProductRegistryCopiedText83(record.descriptor.copyText(PluginDescriptorText.ContentDigest), { digest =>
+                            withProductRegistryCopiedText83(record.descriptor.copyText(PluginDescriptorText.Root), { root =>
+                                loadPluginLifecycleConfiguration(settingsRoot, ns, digest, root)
+                            })
+                        })
+                    })) {
                     case Result.Err(error) => return Result.Err(error)
                     case Result.Ok(value) => value
                 }
@@ -1080,7 +1107,9 @@ public class ProductRuntime {
                 match (ensureExecutionReady(cancellation: Some(startupCaller180.token))) {
                     case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => ()
                 }
-                let generation = vnext.javascriptPlugins.instanceGeneration(productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)))
+                let generation = withProductRegistryCopiedText83(record.descriptor.copyText(PluginDescriptorText.Namespace), { ns =>
+                    vnext.javascriptPlugins.instanceGeneration(ns)
+                })
                 let manager = match (managedPluginServiceManager()) {
                     case Result.Err(error) => return Result.Err(error)
                     case Result.Ok(value) => value
@@ -1109,7 +1138,7 @@ public class ProductRuntime {
 
     public func refreshPluginService(targetThread: SessionId, namespace: String, serviceId: String,
         approvalDecision!: ApprovalDecision,
-        budget!: ExecutionBudget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)): Result<ToolInvocationResult> {
+        budget!: ResourceLedger = productLedger(maxToolCalls: Some(1), maxConcurrentTools: 1)): Result<ToolInvocationResult> {
         managedPluginServiceLock.lock()
         let selected = try { managedPluginServices } finally { managedPluginServiceLock.unlock() }
         let manager = match (selected) { case Some(value) => value; case None => return lifecycleLeaseError("plugin.service_not_active") }
@@ -1242,8 +1271,10 @@ public class ProductRuntime {
             if (cancellation.isCancelled()) { return pluginProcessError("context.update_source_stale", "context update caller withdrew") }
             match (host.servicePackage(namespace, binding.generation)) {
                 case Result.Err(_) => pluginProcessError("context.update_source_stale", "content provider was revoked or replaced")
-                case Result.Ok(value) => if (value.textEquals(PluginDescriptorText.ContentDigest, binding.digest)) { Result.Ok(()) }
+                case Result.Ok(value) => try {
+                    if (value.textEquals(PluginDescriptorText.ContentDigest, binding.digest)) { Result.Ok(()) }
                     else { pluginProcessError("context.update_source_stale", "content provider identity changed") }
+                } finally { value.close() }
             }
         })
     }
@@ -1299,10 +1330,12 @@ public class ProductRuntime {
         pluginRuntime.inspect(root)
     }
 
-    // inspect() gives the importer its own descriptor. Only the independently
-    // paid namespace is handed to the mutation; never consume a record's borrowed descriptor here.
-    private func takeInspectedNamespace(descriptor: OwnedPluginPackageDescriptor): String {
-        try { productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Namespace)) }
+    // inspect() gives the importer its own descriptor. Only the scoped
+    // namespace is handed to the synchronous mutation; never adopt into global
+    // escaped copies or consume a record's borrowed descriptor here.
+    private func withInspectedNamespace<T>(descriptor: OwnedPluginPackageDescriptor,
+        action: (String) -> T): T {
+        try { withProductRegistryCopiedText83(descriptor.copyText(PluginDescriptorText.Namespace), action) }
         finally { descriptor.close() }
     }
 
@@ -1315,10 +1348,9 @@ public class ProductRuntime {
             case PluginRegistryResult.Ok(value) => value
             case PluginRegistryResult.Err(error) => return PluginRegistryResult.Err(error)
         }
-        importProductPlugin(
-            takeInspectedNamespace(descriptor),
-            { => pluginRuntime.importLocal(root, scope) }
-        )
+        withInspectedNamespace(descriptor, { namespace =>
+            importProductPlugin(namespace, { => pluginRuntime.importLocal(root, scope) })
+        })
     }
 
     public func importPluginSource(
@@ -1362,10 +1394,9 @@ public class ProductRuntime {
                         case PluginRegistryResult.Ok(value) => value
                         case PluginRegistryResult.Err(error) => return PluginRegistryResult.Err(error)
                     }
-                    importProductPlugin(
-                        takeInspectedNamespace(descriptor),
-                        { => pluginRuntime.importAcquiredSource(acquired, scope) }
-                    )
+                    withInspectedNamespace(descriptor, { namespace =>
+                        importProductPlugin(namespace, { => pluginRuntime.importAcquiredSource(acquired, scope) })
+                    })
                 } finally {
                     acquirer.cleanup(acquired)
                 }
@@ -1485,10 +1516,16 @@ public class ProductRuntime {
     // An interruption before publication leaves the registry empty; after
     // publication the ordinary startup path sees the requested records.
     func installFirstDistribution(entries: Array<DistributionPluginInstall>): PluginRegistryResult<Unit> {
-        match (pluginRuntime.installFirstDistribution(entries)) {
+        match (installFirstDistributionRegistryOnly(entries)) {
             case PluginRegistryResult.Err(error) => return PluginRegistryResult.Err(error)
             case PluginRegistryResult.Ok(_) => ()
         }
+        activateFirstDistribution()
+    }
+    func installFirstDistributionRegistryOnly(entries: Array<DistributionPluginInstall>): PluginRegistryResult<Unit> {
+        pluginRuntime.installFirstDistribution(entries)
+    }
+    func activateFirstDistribution(): PluginRegistryResult<Unit> {
         // Keep all process starts outside the Registry mutex and writer fence.
         let records = pluginRuntime.startupEffectiveRecords()
         try {
@@ -1509,11 +1546,11 @@ public class ProductRuntime {
             case PluginRegistryResult.Ok(value) => value
         }
         try {
-            // Measured: width 1 costs 12.4 s (nine serial mounts), width 3 costs
-            // 2.4-2.8 s per window, width 9 costs 5.9 s for one window. Total wall
-            // clock is 10.0-12.6 s either way because the mounts contend on the
-            // same disk; the widest window is the best of the three measured.
-            let width: Int64 = 9
+            // Bound concurrent mounts to 2 so simultaneous content-plugin
+            // handshakes (16 MiB floor each), launch inspections (4 MiB+ each)
+            // and unsealed runtime copies stay safely inside the 160 MiB DATA
+            // bank and 272 MiB runtime copy budget even under an Owner broker.
+            let width: Int64 = 2
             var index: Int64 = 0
             while (index < records.size) {
                 var end = index + width
@@ -1566,6 +1603,7 @@ public class ProductRuntime {
         operation: () -> PluginRegistryResult<ProductPluginRecord>
     ): PluginRegistryResult<ProductPluginRecord> {
         let effectiveBefore = pluginRuntime.get(namespace)
+        try {
         let originalMounted = mountedProductPluginInstances()
         try {
         match (effectiveBefore) {
@@ -1600,6 +1638,7 @@ public class ProductRuntime {
                 PluginRegistryResult.Err(error)
             case PluginRegistryResult.Ok(record) =>
                 let effectiveAfter = pluginRuntime.get(namespace)
+                try {
                 let effectiveChanged = match ((effectiveBefore, effectiveAfter)) {
                     case (Some(previous), Some(current)) =>
                         !pluginScopeEquals(previous.scope, current.scope) ||
@@ -1647,9 +1686,11 @@ public class ProductRuntime {
                         }
                         PluginRegistryResult.Err(error)
                 }
+                } finally { match (effectiveAfter) { case Some(value) => value.close(); case None => () } }
         }
         } finally { mounted.close() }
         } finally { originalMounted.close() }
+        } finally { match (effectiveBefore) { case Some(value) => value.close(); case None => () } }
     }
     private func replaceActiveProductPlugin(
         id: String,
@@ -1872,7 +1913,10 @@ public class ProductRuntime {
                         case PluginRegistryResult.Ok(value) => value
                         case PluginRegistryResult.Err(error) => return PluginRegistryResult.Err(error)
                     }
-                    if (productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Namespace)) != productRegistryCopyText83(current.descriptor.copyText(PluginDescriptorText.Namespace))) {
+                    let sameNamespace = try {
+                        descriptor.sameText(PluginDescriptorText.Namespace, current.descriptor, PluginDescriptorText.Namespace)
+                    } finally { descriptor.close() }
+                    if (!sameNamespace) {
                         return productRegistryFailure83(pluginRuntime, 
                             "plugin.update_id_mismatch",
                             "updated source package namespace does not match the imported plugin"
@@ -2330,7 +2374,7 @@ public class ProductRuntime {
     }
 
     public func invokeShellTool(sessionId: SessionId, arguments: AgentValue,
-        readOnly!: Bool=false, budget!: ExecutionBudget=ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1),
+        readOnly!: Bool=false, budget!: ResourceLedger=productLedger(maxToolCalls:Some(2),maxConcurrentTools:1),
         operatorOptions180!: ?ProductOperatorOptions180 = None<ProductOperatorOptions180>,
         callerCancellation180!: ?domain.CancellationToken = None<domain.CancellationToken>
     ): Result<ProductNativeToolInvocation> {
@@ -2346,7 +2390,7 @@ public class ProductRuntime {
     }
 
     public func invokeProgramTool(sessionId: SessionId, code: String,
-        budget!: ExecutionBudget=ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1),
+        budget!: ResourceLedger=productLedger(maxToolCalls:Some(3),maxConcurrentTools:1),
         operatorOptions180!: ?ProductOperatorOptions180 = None<ProductOperatorOptions180>,
         callerCancellation180!: ?domain.CancellationToken = None<domain.CancellationToken>
     ): Result<ProductNativeToolInvocation> {
@@ -3027,61 +3071,66 @@ public class ProductRuntime {
     public func pendingContextBoundary(sessionId: SessionId): Result<?RunContextBoundary> {
         runs.pendingContextBoundary(sessionId)
     }
-    public func contextBoundaryRequest(value: RunContextBoundary, interactions: ?AgentInteractionSource, ownedEvents!: ?OwnedAgentEventSink = None<OwnedAgentEventSink>): Result<AgentRunRequest> {
-        try { Result.Ok(coreContextBoundaryRequestFromValue(contextBoundaryField(value.data(), "request"), interactions: interactions, ownedEvents: ownedEvents)) }
-            catch (error: Exception) { Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
-                "context.boundary_request_invalid", error.message)) }
+    public func contextBoundaryRequest(
+        value: RunContextBoundary,
+        interactions: ?AgentInteractionSource,
+        toolContext!: ?ToolContextDescriptor = None,
+        ownedEvents!: ?OwnedAgentEventSink = None<OwnedAgentEventSink>
+    ): Result<AgentRunRequest> {
+        try {
+            let liveToolContext = match (toolContext) {
+                case Some(ctx) => ctx
+                case None => productToolContext(workspace.rootPath(), planReviewControl:
+                    value.request.toolContextPayload.field("plan_review_control").getOrDefault({ => boolValue(false) }).asBool())
+            }
+            Result.Ok(requestFromSnapshot(
+                value.continuation.runId,
+                SessionId(value.state.threadId.value),
+                value.continuation.laneId,
+                value.request,
+                interactions: interactions,
+                toolContext: liveToolContext,
+                ownedEvents: ownedEvents
+            ))
+        } catch (error: Exception) {
+            Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
+                "context.boundary_request_invalid", error.message))
+        }
     }
 
     public func continuationRequest(
         value: RunContinuation,
+        sessionId: SessionId,
         interactions: ?AgentInteractionSource,
         toolContext!: ?ToolContextDescriptor = None,
         ownedEvents!: ?OwnedAgentEventSink = None<OwnedAgentEventSink>,
         planRequestCustody204!: ?PlanRequestCustody204 = None
     ): Result<AgentRunRequest> {
-        try { Result.Ok(AgentRunRequest(
-            value.runId,
-            value.sessionId,
-            value.model,
-            value.prompt,
-            system: value.system,
-            thinking: value.thinking,
-            userRequestedThinking: match (value.requestedPolicy) {
-                case Some(policy) => policy.userRequestedThinking
-                case None => Option<ThinkingLevel>.None
-            },
-            thinkingSource: match (value.requestedPolicy) {
-                case Some(policy) => policy.thinkingSource
-                case None => ThinkingPreferenceSource.ModelDefault
-            },
-            modelCapabilitiesSnapshot: value.modelCapabilitiesSnapshot,
-            resolverVersion: value.resolverVersion,
-            capabilities: value.capabilities,
-            budget: value.budget,
-            interactions: interactions,
-            approvalModeOverride: productApprovalModeFromName(value.approvalMode),
-            autoRetry: value.autoRetry,
-            serviceTier: value.serviceTier,
-            pricing: value.pricing,
-            imageInputs: value.imageInputs,
-            structuredOutput: value.structuredOutput,
-            cachePolicy: value.cachePolicy,
-            cacheKey: value.cacheKey,
-            parallelToolCalls: value.parallelToolCalls,
-            toolContext: match (toolContext) { case Some(value) => value
-                case None => productToolContext(workspace.rootPath(), planReviewControl:
-                    value.toolContextPayload.field("plan_review_control").getOrDefault({ => boolValue(false) }).asBool()) },
-            contextSnapshot: if (value.contextSnapshotPayload.unifiedKind == ValueKind.Object && value.contextSnapshotPayload.fields.isEmpty()) {
-                InvocationContextProjection()
-            } else { contextSnapshotFromValue(value.contextSnapshotPayload) },
-            contextWindow: value.contextWindow,
-            providerSafetyMargin: value.providerSafetyMargin,
-            executionLaneId: value.executionLaneId,
-            ownedEvents: ownedEvents,
-            planContextFacts: value.toolContextPayload.field("plan_context_facts").getOrDefault({ => objectValue([]) }),
-            planRequestCustody204: planRequestCustody204
-        )) } catch (_: Exception) {
+        let reqSnap = match (value.request) {
+            case Some(s) => s
+            case None => return Result.Err(AgentError(
+                AgentErrorKind.RecoveryRequired,
+                "run.request_snapshot_missing",
+                "durable continuation has no frozen RunRequestSnapshot"
+            ))
+        }
+        let effectiveToolContext = match (toolContext) {
+            case Some(tc) => tc
+            case None => productToolContext(workspace.rootPath(), planReviewControl:
+                reqSnap.toolContextPayload.field("plan_review_control").getOrDefault({ => boolValue(false) }).asBool())
+        }
+        try {
+            Result.Ok(requestFromSnapshot(
+                value.runId,
+                sessionId,
+                value.laneId,
+                reqSnap,
+                interactions: interactions,
+                toolContext: effectiveToolContext,
+                ownedEvents: ownedEvents,
+                planRequestCustody204: planRequestCustody204
+            ))
+        } catch (_: Exception) {
             Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
                 "context.snapshot_unsupported_or_invalid",
                 "durable recovery request contains an unsupported or invalid context snapshot"))
@@ -3109,32 +3158,52 @@ public class ProductRuntime {
         match (token.check()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         let continuation = match (runs.continuation(previous.runId)) {
             case Result.Ok(value) => value; case Result.Err(error) => return Result.Err(error) }
-        if (continuation.kind != RunContinuationKind.WaitingApproval ||
-            continuation.runId.value != previous.runId.value || continuation.sessionId.value != previous.sessionId.value ||
-            continuation.approval.operationId.value != approval.operationId.value ||
-            continuation.approval.sessionId != approval.sessionId || continuation.approval.callId != approval.callId ||
-            continuation.approval.argumentHash != approval.argumentHash || continuation.approval.toolName != approval.toolName ||
-            canonicalAgentValue(continuation.toolContextPayload) != canonicalAgentValue(productToolContextValue(previous.toolContext, planContextFacts: previous.planContextFacts))) {
+        let approvalCp = match (continuation.approvalCheckpoint()) {
+            case Some(cp) => cp
+            case None => return pluginProcessError("application.approval_request_stale", "continuation is not waiting approval")
+        }
+        let reqSnap = match (continuation.request) {
+            case Some(s) => s
+            case None => return pluginProcessError("application.approval_request_stale", "continuation request snapshot missing")
+        }
+        if (continuation.runId.value != previous.runId.value ||
+            approvalCp.request.operationId.value != approval.operationId.value ||
+            approvalCp.request.sessionId != approval.sessionId || approvalCp.request.callId != approval.callId ||
+            approvalCp.request.argumentHash != approval.argumentHash || approvalCp.request.toolName != approval.toolName ||
+            canonicalAgentValue(reqSnap.toolContextPayload) != canonicalAgentValue(productToolContextValue(previous.toolContext, planContextFacts: previous.planContextFacts))) {
             return pluginProcessError("application.approval_request_stale", "approval differs from its canonical request") }
         try {
-            let rows = vnextDatabase.query("SELECT c.payload,r.skill_snapshot FROM runs r " +
+            let rows = vnextDatabase.query("SELECT f.payload,r.skill_snapshot,f.request_snapshot_digest,s.payload FROM runs r " +
                 "JOIN threads t ON t.id=r.thread_id JOIN turns turn ON turn.id=r.turn_id " +
-                "JOIN run_continuations c ON c.run_id=r.id JOIN operations o ON o.run_id=r.id " +
+                "JOIN run_continuations c ON c.run_id=r.id " +
+                "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+                "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+                "JOIN operations o ON o.run_id=r.id " +
                 "WHERE r.id=? AND r.thread_id=? AND r.epoch=? AND r.state='waiting_approval' " +
                 "AND r.finished_at_millis IS NULL AND t.active_turn_id=turn.id AND turn.active_run_id=r.id " +
                 "AND turn.state='active' AND o.id=? AND o.state='waiting_approval' AND c.phase='waiting_approval'",
                 [SqlParameter.Text(previous.runId.value), SqlParameter.Text(previous.sessionId.value),
                     SqlParameter.Int64Value(activeEpoch), SqlParameter.Text(approval.operationId.value)])
             if (rows.size != 1) { return pluginProcessError("application.approval_request_stale", "approval lost its durable owner") }
-            let durable = decodeDurableRunContinuation(rows[0].required(0))
-            let frozen = match (optionalRunRequestSnapshotFromDurableContinuation(durable)) { case Some(value) => value
-                case None => return pluginProcessError("application.approval_request_stale", "approval request projection is missing") }
+            let durable = decodeRunContinuationFact(
+                rows[0].required(0),
+                requestPayload: rows[0][3],
+                expectedRequestDigest: rows[0][2]
+            )
+            let durableApproval = match (durable.approvalCheckpoint()) {
+                case Some(cp) => cp
+                case None => return pluginProcessError("application.approval_request_stale", "durable approval checkpoint missing")
+            }
+            let durableReq = match (durable.request) {
+                case Some(s) => s
+                case None => return pluginProcessError("application.approval_request_stale", "approval request snapshot missing")
+            }
             if (durable.runId.value != previous.runId.value || durable.turnId.value != activeTurn.value ||
-                durable.pendingOperationId.isNone() || durable.pendingOperationId.getOrThrow().value != approval.operationId.value ||
-                durable.pendingApprovalId.isNone() || durable.pendingApprovalId.getOrThrow().value != "legacy-approval-" + approval.operationId.value ||
-                canonicalAgentValue(frozen.field("skill_stack").getOrThrow()) != canonicalAgentValue(continuation.contextSnapshotPayload) ||
-                canonicalAgentValue(decodeStoredValue(rows[0].required(1))) != canonicalAgentValue(continuation.contextSnapshotPayload) ||
-                canonicalAgentValue(contextSnapshotValue(activeContext)) != canonicalAgentValue(continuation.contextSnapshotPayload)) {
+                durableApproval.operationId.value != approval.operationId.value ||
+                durableApproval.approvalId.value != "approval-" + approval.operationId.value ||
+                canonicalAgentValue(durableReq.contextSnapshotPayload) != canonicalAgentValue(reqSnap.contextSnapshotPayload) ||
+                canonicalAgentValue(decodeStoredValue(rows[0].required(1))) != canonicalAgentValue(reqSnap.contextSnapshotPayload) ||
+                canonicalAgentValue(contextSnapshotValue(activeContext)) != canonicalAgentValue(reqSnap.contextSnapshotPayload)) {
                 return pluginProcessError("application.approval_request_stale", "approval context or epoch changed") }
         } catch (_: Exception) {
             return pluginProcessError("application.approval_request_stale", "approval durable binding is unavailable") }
@@ -3143,7 +3212,7 @@ public class ProductRuntime {
             case Result.Ok(current) => match (current.check()) {
                 case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         }
-        continuationRequest(continuation, previous.interactions, toolContext: Some(previous.toolContext),
+        continuationRequest(continuation, previous.sessionId, previous.interactions, toolContext: Some(previous.toolContext),
             planRequestCustody204: previous.planRequestCustody204)
     }
 
@@ -3151,34 +3220,53 @@ public class ProductRuntime {
         request: AgentRunRequest,
         approval: ApprovalRequest
     ): Result<Unit> {
-        runs.saveContinuation(RunContinuation(
-            request.runId,
-            request.sessionId,
-            request.model,
-            request.prompt,
-            approval,
-            system: request.system,
-            thinking: request.thinking,
-            capabilities: request.capabilities,
-            budget: request.budget,
-            approvalMode: productApprovalModeName(request.approvalModeOverride),
-            autoRetry: request.autoRetry,
-            serviceTier: request.serviceTier,
-            pricing: request.pricing,
-            imageInputs: request.imageInputs,
-            structuredOutput: request.structuredOutput,
-            cachePolicy: request.cachePolicy,
-            cacheKey: request.cacheKey,
-            parallelToolCalls: request.parallelToolCalls,
-            requestedPolicy: Some(request.requestedPolicy),
-            modelCapabilitiesSnapshot: Some(request.modelCapabilitiesSnapshot),
-            resolverVersion: request.resolverVersion,
-            contextSnapshotPayload: contextSnapshotValue(request.contextSnapshot),
-            contextWindow: request.contextWindow,
-            providerSafetyMargin: request.providerSafetyMargin,
-            toolContextPayload: productToolContextValue(request.toolContext, planContextFacts: request.planContextFacts),
-            executionLaneId: request.executionLaneId
-        ))
+        let snapshot = runRequestSnapshotFrom(request)
+        match (runs.continuation(request.runId)) {
+            case Result.Ok(existing) =>
+                let preservedParentDigest: ?String = match (existing.approvalCheckpoint()) {
+                    case Some(existingCp) =>
+                        if (existingCp.operationId.value == approval.operationId.value) {
+                            existingCp.parentContinuationDigest
+                        } else { None }
+                    case None => None
+                }
+                let nextPhase = RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+                    ApprovalId("approval-" + approval.operationId.value),
+                    approval,
+                    parentContinuationDigest: preservedParentDigest
+                ))
+                runs.saveContinuation(RunContinuation(
+                    existing.runId,
+                    existing.laneId,
+                    existing.turnId,
+                    existing.stepOrdinal,
+                    nextPhase,
+                    existing.compositionSnapshotId,
+                    existing.modelLaneSnapshotId,
+                    request: if (existing.request.isSome()) { existing.request } else { Some(snapshot) },
+                    contextManifestId: existing.contextManifestId,
+                    toolBatch: existing.toolBatch,
+                    toolLoopState: existing.toolLoopState,
+                    workDebt: existing.workDebt,
+                    recoveryPolicyVersion: existing.recoveryPolicyVersion
+                ))
+            case Result.Err(_) =>
+                let nextPhase = RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+                    ApprovalId("approval-" + approval.operationId.value),
+                    approval
+                ))
+                let turnId = SemanticTurnId("turn-" + request.runId.value)
+                runs.saveContinuation(RunContinuation(
+                    request.runId,
+                    request.executionLaneId,
+                    turnId,
+                    0,
+                    nextPhase,
+                    CompositionSnapshotId("composition-" + request.runId.value),
+                    ModelLaneSnapshotId("lane-" + request.runId.value),
+                    request: Some(snapshot)
+                ))
+        }
     }
 
     public func sessionReference(sessionId: SessionId): String {
@@ -3339,20 +3427,26 @@ public class ProductRuntime {
         }
         let toolValues = ArrayList<AgentValue>()
         let capabilities = requestCapabilities(readOnly, sessionId: Some(sessionId))
-        for (definition in catalog.definitionsFor(capabilities, threadId: Some(ThreadId(sessionId.value)))) {
-            toolValues.add(
-                objectValue(
-                    [
-                        ValueField("name", textValue(definition.name)),
-                        ValueField(
-                            "description",
-                            textValue(definition.description)
-                        ),
-                        ValueField("inputSchema", definition.inputSchema)
-                    ]
-                )
-            )
-        }
+        catalog.withDefinitions(
+            capabilities: Some(capabilities),
+            threadId: Some(ThreadId(sessionId.value)),
+            action: { definitions =>
+                for (definition in definitions) {
+                    toolValues.add(
+                        objectValue(
+                            [
+                                ValueField("name", textValue(definition.name)),
+                                ValueField(
+                                    "description",
+                                    textValue(definition.description)
+                                ),
+                                ValueField("inputSchema", definition.inputSchema)
+                            ]
+                        )
+                    )
+                }
+            }
+        )
         let system = scope.prompt.text
         let request = objectValue(
             [
@@ -3567,9 +3661,28 @@ public class ProductRuntime {
             case Result.Err(error) => return Result.Err(error)
         }
         try {
-            vnextDatabase.execute(
-                "UPDATE threads SET status='closed' WHERE id=" + sqliteText(sessionId.value)
-            )
+            vnextDatabase.transaction { tx =>
+                let rows = tx.query(
+                    "SELECT status,revision,active_turn_id FROM threads WHERE id=?",
+                    [SqlParameter.Text(sessionId.value)]
+                )
+                if (rows.size != 1) {
+                    throw IllegalStateException("session thread was not found")
+                }
+                if (rows[0][2].isSome()) {
+                    throw IllegalStateException("cannot archive Thread with an active Turn")
+                }
+                if (rows[0].required(0) != "closed") {
+                    tx.execute(
+                        "UPDATE threads SET status='closed',revision=revision+1 " +
+                            "WHERE id=? AND revision=? AND active_turn_id IS NULL",
+                        [SqlParameter.Text(sessionId.value), SqlParameter.Int64Value(Int64.parse(rows[0].required(1)))]
+                    )
+                    if (tx.query("SELECT changes()")[0].required(0) != "1") {
+                        throw IllegalStateException("thread archive CAS conflict")
+                    }
+                }
+            }
             Result.Ok(())
         } catch (error: Exception) {
             Result.Err(AgentError(
@@ -3581,20 +3694,37 @@ public class ProductRuntime {
     }
 
     public func restoreSession(sessionId: SessionId): Result<Unit> {
+        match (threadRuntimes.releaseInactive(ThreadId(sessionId.value))) {
+            case Result.Ok(_) => ()
+            case Result.Err(error) => return Result.Err(error)
+        }
         try {
-            if (vnextDatabase.scalarInt(
-                "SELECT COUNT(*) FROM threads WHERE id=" + sqliteText(sessionId.value) +
-                    " AND status='closed'"
-            ) == 0) {
+            let found = vnextDatabase.transaction<Bool>({ tx =>
+                let rows = tx.query(
+                    "SELECT revision,active_turn_id FROM threads WHERE id=? AND status='closed'",
+                    [SqlParameter.Text(sessionId.value)]
+                )
+                if (rows.isEmpty()) { return false }
+                if (rows[0][1].isSome()) {
+                    throw IllegalStateException("archived thread unexpectedly holds an active Turn")
+                }
+                tx.execute(
+                    "UPDATE threads SET status='open',revision=revision+1 " +
+                        "WHERE id=? AND status='closed' AND revision=? AND active_turn_id IS NULL",
+                    [SqlParameter.Text(sessionId.value), SqlParameter.Int64Value(Int64.parse(rows[0].required(0)))]
+                )
+                if (tx.query("SELECT changes()")[0].required(0) != "1") {
+                    throw IllegalStateException("thread restore CAS conflict")
+                }
+                true
+            })
+            if (!found) {
                 return Result.Err(AgentError(
                     AgentErrorKind.InvalidInput,
                     "session.archive_not_found",
                     "archived session was not found"
                 ))
             }
-            vnextDatabase.execute(
-                "UPDATE threads SET status='open' WHERE id=" + sqliteText(sessionId.value)
-            )
             Result.Ok(())
         } catch (error: Exception) {
             Result.Err(AgentError(
@@ -3765,7 +3895,7 @@ public class ProductRuntime {
             oversizedToolResultTokens: settings.oversizedToolResultTokens
         )
         let budget = ResourceBudget(
-            maxInputTokens: settings.maxInputTokens,
+            maxRequestInputTokens: settings.maxInputTokens,
             maxContextMessages: settings.requestMaxMessages
         )
         let toolTokens = catalog.estimateDefinitionsTokens204(productCapabilities(), Some(ThreadId(sessionId.value)))
@@ -4237,7 +4367,7 @@ public class ProductRuntime {
             parallelToolCalls: false,
             toolContext: requestToolContext180(operatorOptions180, None<ToolContextDescriptor>),
             budget: ResourceBudget(
-                maxInputTokens: if (fixtureProbe.isSome()) { match (metadata) {
+                maxRequestInputTokens: if (fixtureProbe.isSome()) { match (metadata) {
                     case Some(value) => match (value.contextWindow) {
                         case Some(limit) => limit
                         case None => compactionSettings.resolvedForModel(
@@ -4249,9 +4379,9 @@ public class ProductRuntime {
                     ).maxInputTokens
                 } } else { min(capabilities.contextWindowTokens,
                     compactionSettings.resolvedForModel(summaryModel).maxInputTokens) },
-                maxOutputTokens: max(1, maxOutputTokens),
-                maxModelRequests: if (retryControl.isEnabled()) { 2 } else { 1 },
-                maxWallMillis: max(1, timeoutMillis)
+                maxRequestOutputTokens: max(1, maxOutputTokens),
+                maxModelRequests: Some(if (retryControl.isEnabled()) { 2 } else { 1 }),
+                maxWallMillis: Some(max(1, timeoutMillis))
             )
         )
     }

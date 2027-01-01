@@ -5,7 +5,7 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 class NativeStreamRetrievalResult {
     let score:Int64

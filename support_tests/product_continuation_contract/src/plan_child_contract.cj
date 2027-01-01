@@ -14,8 +14,8 @@ import std.io.*
 import process4cj as process
 import agent_plugin_registry
 import agent_app_protocol.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real Native task -> task -> per-call owned process dispatch must retain one immutable approval and
 // shared action budget. The unsatisfied final check deliberately keeps it open.
@@ -409,13 +409,13 @@ func childPlanCanonicalDepth204(database: SqliteDatabase, run: String, expected:
     let observer = bank.acquire(131072)
     let observed = try { database.readTransaction<Bool> { tx: SqliteTransaction =>
         let parameters = [SqlParameter.Text(run)]
-        let count = Int64.parse(tx.query("SELECT COUNT(*) FROM run_continuation_facts WHERE run_id=?", parameters)[0].required(0))
+        let count = Int64.parse(tx.query("SELECT COUNT(*) FROM run_continuation_facts WHERE run_id=? AND phase <> 'tombstone'", parameters)[0].required(0))
         if (count < 0 || count > (Int64.Max - 131072) / 4096) {
             throw IllegalStateException("depth observation row invoice overflow")
         }
         let metadata = 131072 + count * 4096
         observer.ensureRetainedPeak(metadata)
-        let revisions = tx.query("SELECT revision,length(CAST(payload AS BLOB)) FROM run_continuation_facts WHERE run_id=? ORDER BY revision", parameters)
+        let revisions = tx.query("SELECT revision,length(CAST(payload AS BLOB)) FROM run_continuation_facts WHERE run_id=? AND phase <> 'tombstone' ORDER BY revision", parameters)
         var found = false
         for (revision in revisions) {
             let bytes = Int64.parse(revision.required(1))
@@ -438,10 +438,15 @@ func childPlanObserveFactRow204(tx: SqliteTransaction, run: String, revision: In
     expected: String, observer: LogicalJsonOwnerReservation, metadata: Int64): Bool {
     let raw = metadata + bytes * 4
     observer.ensureRetainedPeak(raw)
-    let rows = tx.query("SELECT payload FROM run_continuation_facts WHERE run_id=? AND revision=?",
+    let rows = tx.query(
+        "SELECT f.payload,f.request_snapshot_digest,s.payload FROM run_continuation_facts f " +
+            "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+            "WHERE f.run_id=? AND f.revision=?",
         [SqlParameter.Text(run), SqlParameter.Int64Value(revision)])
     expect(rows.size == 1, "the same read snapshot retains its exact immutable continuation fact")
     let source = rows[0].required(0)
+    let reqDigest = rows[0][1]
+    let reqPayload = rows[0][2]
     let framed = source.toArray()
     expect(framed.size == bytes, "the prepaid canonical payload extent is unchanged in the same transaction")
     let graph = preparedFramedValueCopyPeak204(framed)
@@ -449,21 +454,15 @@ func childPlanObserveFactRow204(tx: SqliteTransaction, run: String, revision: In
     // Complete durable decode, its request projection, canonical
     // re-encoding/checksum work and original raw cells overlap here.
     observer.ensureRetainedPeak(raw + graph * 2)
-    childPlanObserveDepthFrame204(source, expected)
+    childPlanObserveDepthFrame204(source, reqPayload, reqDigest, expected)
 }
-func childPlanObserveDepthFrame204(source: String, expected: String): Bool {
-    let durable = decodeDurableRunContinuation(source)
-    match (optionalRunRequestSnapshotFromDurableContinuation(durable)) {
-        case Some(snapshot) => match (snapshot.field("budget")) {
-            case Some(budget) => match (budget.field("max_depth")) {
-                case Some(depth) =>
-                    expect(depth.unifiedKind == ValueKind.Number && depth.asNumberText() == expected,
-                        "actual immutable accepted request retains the complete inherited depth ceiling")
-                    true
-                case None => throw IllegalStateException("actual request budget omitted its depth field")
-            }
-            case None => throw IllegalStateException("actual request projection omitted its full ResourceBudget")
-        }
+func childPlanObserveDepthFrame204(source: String, reqPayload: ?String, reqDigest: ?String, expected: String): Bool {
+    let durable = decodeRunContinuationFact(source, requestPayload: reqPayload, expectedRequestDigest: reqDigest)
+    match (durable.request) {
+        case Some(snapshot) =>
+            expect(snapshot.initialBudget.maxDepth.toString() == expected,
+                "actual immutable accepted request retains the complete inherited depth ceiling")
+            true
         case None => false
     }
 }
@@ -549,10 +548,10 @@ func childPlanStrictDepthFrame204(product: ProductRuntime, session: SessionId): 
         case Result.Ok(value) => value
     }
     let source = base.budget
-    let budget = ResourceBudget(maxInputTokens: source.maxInputTokens, maxOutputTokens: source.maxOutputTokens,
-        requestOutputBudget: Some(source.requestOutputBudget), maxTotalInputTokens: source.maxTotalInputTokens,
-        maxTotalOutputTokens: source.maxTotalOutputTokens, maxModelRequests: source.maxModelRequests, maxTurns: source.maxTurns,
-        maxDrainModelRequests: source.maxDrainModelRequests, maxDrainTurns: source.maxDrainTurns,
+    let budget = ResourceBudget(maxRequestInputTokens: source.maxRequestInputTokens, maxRequestOutputTokens: source.maxRequestOutputTokens,
+        requestOutputBudget: Some(source.requestOutputBudget), maxInputTokens: source.maxInputTokens,
+        maxOutputTokens: source.maxOutputTokens, maxTotalTokens: source.maxTotalTokens,
+        maxModelRequests: source.maxModelRequests, maxWorkTurns: source.maxWorkTurns,
         maxToolCalls: source.maxToolCalls, maxWallMillis: source.maxWallMillis, maxIdleMillis: source.maxIdleMillis,
         maxChildren: source.maxChildren, maxDepth: 1, maxConcurrentChildren: source.maxConcurrentChildren,
         maxContextMessages: source.maxContextMessages, maxConcurrentTools: source.maxConcurrentTools,

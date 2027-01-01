@@ -2,8 +2,8 @@ package agent_domain
 
 import logical_json_payload as payload
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.deriving.*
 
 public enum Result<T> {
@@ -659,23 +659,49 @@ public func priceModelUsage(
         0,
         usage.inputTokens - usage.cacheReadTokens - usage.cacheWriteTokens
     )
-    var weightedMicros: Int64 = 0
     let categories = [
         (regularInput, pricing.inputMicrosPerMillion),
         (usage.outputTokens, pricing.outputMicrosPerMillion),
         (usage.cacheReadTokens, pricing.cacheReadMicrosPerMillion),
         (usage.cacheWriteTokens, pricing.cacheWriteMicrosPerMillion)
     ]
+    var wholeMicros: Int64 = 0
+    var remainderMillionths: Int64 = 0
     for ((tokens, rate) in categories) {
         if (tokens == 0) {
             continue
         }
         match (rate) {
-            case Some(value) => weightedMicros += tokens * value
+            case Some(value) =>
+                if (value < 0) { return None }
+                let qT = tokens / 1000000
+                let rT = tokens % 1000000
+                let qR = value / 1000000
+                let rR = value % 1000000
+                // tokens * value / 1_000_000 = qT*value + (rT*qR) + (rT*rR)/1_000_000
+                let term1 = saturatedBudgetMul(qT, value)
+                let term2 = saturatedBudgetMul(rT, qR)
+                let remProd = rT * rR // rT < 1e6, rR < 1e6 => < 1e12, cannot overflow Int64
+                wholeMicros = saturatedBudgetAdd(wholeMicros, term1)
+                wholeMicros = saturatedBudgetAdd(wholeMicros, term2)
+                wholeMicros = saturatedBudgetAdd(wholeMicros, remProd / 1000000)
+                remainderMillionths += remProd % 1000000
+                if (remainderMillionths >= 1000000) {
+                    wholeMicros = saturatedBudgetAdd(wholeMicros, remainderMillionths / 1000000)
+                    remainderMillionths = remainderMillionths % 1000000
+                }
             case None => return None
         }
     }
-    Some((weightedMicros + 500000) / 1000000)
+    if (remainderMillionths >= 500000) {
+        wholeMicros = saturatedBudgetAdd(wholeMicros, 1)
+    }
+    Some(wholeMicros)
+}
+
+func saturatedBudgetMul(left: Int64, right: Int64): Int64 {
+    if (left <= 0 || right <= 0) { return 0 }
+    if (left > Int64.Max / right) { Int64.Max } else { left * right }
 }
 
 public class ModelReply {
@@ -829,97 +855,102 @@ public class ExecutionResourceLimits {
     }
 }
 
-public class ResourceBudget {
-    public let maxInputTokens: Int64
-    public let maxOutputTokens: Int64
-    // Canonical per-request output policy. maxOutputTokens remains a source-
-    // compatible alias for requestOutputBudget.hardLimit.
+public struct ResourceBudget {
+    // Run-total work limits. None means unlimited; Some(0) means zero quota.
+    public let maxWorkTurns: ?Int64
+    public let maxModelRequests: ?Int64
+    public let maxToolCalls: ?Int64
+    public let maxInputTokens: ?Int64
+    public let maxOutputTokens: ?Int64
+    public let maxTotalTokens: ?Int64
+    public let maxCostMicros: ?Int64
+    public let deadlineMillis: ?Int64
+    public let maxWallMillis: ?Int64
+
+    // Local per-request and execution safety limits, independent of Run totals.
+    public let maxRequestInputTokens: Int64
+    public let maxRequestOutputTokens: Int64
     public let requestOutputBudget: RequestOutputBudget
-    // Per-request token ceilings above are context/model protocol limits.
-    // These optional totals are the cumulative Run budget; zero is unbounded.
-    public let maxTotalInputTokens: Int64
-    public let maxTotalOutputTokens: Int64
-    public let maxModelRequests: Int64
-    public let maxTurns: Int64
-    // Control-plane finalization requests allowed after the work-turn budget
-    // is exhausted. Separate ledger bucket from maxModelRequests: work can
-    // never consume this headroom and drain can never consume work's.
-    public let maxDrainModelRequests: Int64
-    // Control-plane finalization turns allowed after the work-turn budget is
-    // exhausted. Strictly bounded so graceful draining can never loop.
-    public let maxDrainTurns: Int64
-    public let maxToolCalls: Int64
-    public let maxWallMillis: Int64
+    public let maxContextMessages: Int64
+    public let maxConcurrentTools: Int64
     public let maxIdleMillis: Int64
     public let maxChildren: Int64
     public let maxDepth: Int64
     public let maxConcurrentChildren: Int64
-    public let maxContextMessages: Int64
-    public let maxConcurrentTools: Int64
-    public let maxCostMicros: Int64
-    public let deadlineMillis: Int64
     public let processLimits: ExecutionResourceLimits
 
     public init(
-        maxInputTokens!: Int64 = 100000,
-        maxOutputTokens!: Int64 = 100000,
+        maxWorkTurns!: ?Int64 = None,
+        maxModelRequests!: ?Int64 = None,
+        maxToolCalls!: ?Int64 = None,
+        maxInputTokens!: ?Int64 = None,
+        maxOutputTokens!: ?Int64 = None,
+        maxTotalTokens!: ?Int64 = None,
+        maxCostMicros!: ?Int64 = None,
+        deadlineMillis!: ?Int64 = None,
+        maxWallMillis!: ?Int64 = None,
+        maxRequestInputTokens!: Int64 = 100000,
+        maxRequestOutputTokens!: Int64 = 100000,
         requestOutputBudget!: ?RequestOutputBudget = None,
         minVisibleResponseTokens!: Int64 = DEFAULT_VISIBLE_RESPONSE_TOKENS,
-        maxTotalInputTokens!: Int64 = 0,
-        maxTotalOutputTokens!: Int64 = 0,
-        maxModelRequests!: Int64 = 64,
-        maxTurns!: Int64 = 32,
-        maxDrainModelRequests!: Int64 = 2,
-        maxDrainTurns!: Int64 = 2,
-        maxToolCalls!: Int64 = 64,
-        maxWallMillis!: Int64 = 600000,
+        maxContextMessages!: Int64 = 0,
+        maxConcurrentTools!: Int64 = 4,
         maxIdleMillis!: Int64 = 120000,
         maxChildren!: Int64 = 8,
         maxDepth!: Int64 = 4,
         maxConcurrentChildren!: Int64 = 4,
-        maxContextMessages!: Int64 = 0,
-        maxConcurrentTools!: Int64 = 4,
-        maxCostMicros!: Int64 = 0,
-        deadlineMillis!: Int64 = 0,
         processLimits!: ExecutionResourceLimits = ExecutionResourceLimits()
     ) {
         let effectiveOutputBudget = match (requestOutputBudget) {
             case Some(value) => value
             case None => RequestOutputBudget(
-                maxOutputTokens,
+                maxRequestOutputTokens,
                 minVisibleResponseTokens: minVisibleResponseTokens
             )
         }
-        if (maxInputTokens < 1 || effectiveOutputBudget.hardLimit < 1 ||
+        if (isNegativeOptionalLimit(maxWorkTurns) || isNegativeOptionalLimit(maxModelRequests) ||
+            isNegativeOptionalLimit(maxToolCalls) || isNegativeOptionalLimit(maxInputTokens) ||
+            isNegativeOptionalLimit(maxOutputTokens) || isNegativeOptionalLimit(maxTotalTokens) ||
+            isNegativeOptionalLimit(maxCostMicros) || isNegativeOptionalLimit(deadlineMillis) ||
+            isNegativeOptionalLimit(maxWallMillis) ||
+            maxRequestInputTokens < 1 || effectiveOutputBudget.hardLimit < 1 ||
             effectiveOutputBudget.minVisibleResponseTokens < 0 ||
-            maxModelRequests < 1 || maxDrainModelRequests < 1 || maxTurns < 1 || maxDrainTurns < 1 || maxToolCalls < 1 ||
-            // maxWallMillis == 0 means no wall-clock limit (a stream that
-            // keeps emitting tokens is never cut off; only idle hangs are).
-            maxWallMillis < 0 || maxIdleMillis < 1 || maxChildren < 0 || maxDepth < 0 || maxConcurrentChildren < 1 ||
-            maxContextMessages < 0 || maxConcurrentTools < 1 || maxCostMicros < 0 || deadlineMillis < 0 ||
-            maxTotalInputTokens < 0 || maxTotalOutputTokens < 0) {
+            maxIdleMillis < 1 || maxChildren < 0 || maxDepth < 0 ||
+            maxConcurrentChildren < 1 || maxContextMessages < 0 || maxConcurrentTools < 1) {
             throw IllegalArgumentException("resource budget values are out of range")
         }
-        this.maxInputTokens = maxInputTokens
-        this.maxOutputTokens = effectiveOutputBudget.hardLimit
-        this.requestOutputBudget = effectiveOutputBudget
-        this.maxTotalInputTokens = maxTotalInputTokens
-        this.maxTotalOutputTokens = maxTotalOutputTokens
+        this.maxWorkTurns = maxWorkTurns
         this.maxModelRequests = maxModelRequests
-        this.maxTurns = maxTurns
-        this.maxDrainModelRequests = maxDrainModelRequests
-        this.maxDrainTurns = maxDrainTurns
         this.maxToolCalls = maxToolCalls
+        this.maxInputTokens = maxInputTokens
+        this.maxOutputTokens = maxOutputTokens
+        this.maxTotalTokens = maxTotalTokens
+        this.maxCostMicros = maxCostMicros
+        this.deadlineMillis = deadlineMillis
         this.maxWallMillis = maxWallMillis
+        this.maxRequestInputTokens = maxRequestInputTokens
+        this.maxRequestOutputTokens = effectiveOutputBudget.hardLimit
+        this.requestOutputBudget = effectiveOutputBudget
+        this.maxContextMessages = maxContextMessages
+        this.maxConcurrentTools = maxConcurrentTools
         this.maxIdleMillis = maxIdleMillis
         this.maxChildren = maxChildren
         this.maxDepth = maxDepth
         this.maxConcurrentChildren = maxConcurrentChildren
-        this.maxContextMessages = maxContextMessages
-        this.maxConcurrentTools = maxConcurrentTools
-        this.maxCostMicros = maxCostMicros
-        this.deadlineMillis = deadlineMillis
         this.processLimits = processLimits
+    }
+
+    public func hasExplicitWorkBudget(): Bool {
+        maxWorkTurns.isSome() || maxModelRequests.isSome() || maxToolCalls.isSome() ||
+            maxInputTokens.isSome() || maxOutputTokens.isSome() || maxTotalTokens.isSome() ||
+            maxCostMicros.isSome() || deadlineMillis.isSome() || maxWallMillis.isSome()
+    }
+}
+
+func isNegativeOptionalLimit(value: ?Int64): Bool {
+    match (value) {
+        case Some(limit) => limit < 0
+        case None => false
     }
 }
 
@@ -1169,276 +1200,7 @@ public class ApprovalRequest {
     }
 }
 
-@Derive[Equatable]
-public enum RunContinuationKind {
-    WaitingApproval | RunningModel
-}
 
-// Provider-neutral durable checkpoint. canonicalRequest contains every
-// semantic ModelRequest field; transport-only retry bookkeeping is stored in
-// the explicit identity fields below and is excluded from its digest.
-public class RunningModelCheckpoint {
-    public let semanticRequestId: SemanticModelRequestId
-    public let canonicalRequest: AgentValue
-    public let semanticRequestDigest: String
-    public let wirePolicyDigest: String
-    public let originalAttemptId: ModelAttemptId
-    public let activeAttemptId: ModelAttemptId
-    public let stableTurnId: String
-    public let stableRequestId: String
-    public let requestStartedAtMillis: Int64
-    public let modelRequests: Int64
-    public let workModelRequests: Int64
-    public let drainModelRequests: Int64
-    public let requestBudgetClass: BudgetChargeClass
-    public let inputTokens: Int64
-    public let outputTokens: Int64
-    public let reasoningTokens: Int64
-    public let cacheReadTokens: Int64
-    public let cacheWriteTokens: Int64
-    public let costMicros: ?Int64
-    public let lastInputTokens: Int64
-    public let lastOutputTokens: Int64
-    public let lastRequestDurationMillis: Int64
-    public let toolCalls: Int64
-    public let turns: Int64
-    public let consecutiveCapabilityDenials: Int64
-    public let lastCapabilityDeniedTool: String
-
-    public init(
-        semanticRequestId: SemanticModelRequestId,
-        canonicalRequest: AgentValue,
-        semanticRequestDigest: String,
-        wirePolicyDigest: String,
-        originalAttemptId: ModelAttemptId,
-        activeAttemptId: ModelAttemptId,
-        stableTurnId: String,
-        stableRequestId: String,
-        requestStartedAtMillis: Int64,
-        modelRequests!: Int64 = 0,
-        workModelRequests!: Int64 = 0,
-        drainModelRequests!: Int64 = 0,
-        requestBudgetClass!: BudgetChargeClass = BudgetChargeClass.Work,
-        inputTokens!: Int64 = 0,
-        outputTokens!: Int64 = 0,
-        reasoningTokens!: Int64 = 0,
-        cacheReadTokens!: Int64 = 0,
-        cacheWriteTokens!: Int64 = 0,
-        costMicros!: ?Int64 = None,
-        lastInputTokens!: Int64 = 0,
-        lastOutputTokens!: Int64 = 0,
-        lastRequestDurationMillis!: Int64 = 0,
-        toolCalls!: Int64 = 0,
-        turns!: Int64 = 0,
-        consecutiveCapabilityDenials!: Int64 = 0,
-        lastCapabilityDeniedTool!: String = ""
-    ) {
-        if (canonicalRequest.unifiedKind != ValueKind.Object ||
-            semanticRequestDigest.trimAscii() == "" || wirePolicyDigest.trimAscii() == "" ||
-            stableTurnId.trimAscii() == "" || stableRequestId.trimAscii() == "" ||
-            requestStartedAtMillis < 0 || modelRequests < 0 ||
-            workModelRequests < 0 || drainModelRequests < 0 || inputTokens < 0 ||
-            outputTokens < 0 || reasoningTokens < 0 || cacheReadTokens < 0 ||
-            cacheWriteTokens < 0 || lastInputTokens < 0 || lastOutputTokens < 0 ||
-            lastRequestDurationMillis < 0 || toolCalls < 0 || turns < 0 ||
-            consecutiveCapabilityDenials < 0 || match (costMicros) {
-                case Some(value) => value < 0
-                case None => false
-            }) {
-            throw IllegalArgumentException("running model checkpoint is invalid")
-        }
-        this.semanticRequestId = semanticRequestId
-        this.canonicalRequest = canonicalRequest
-        this.semanticRequestDigest = semanticRequestDigest
-        this.wirePolicyDigest = wirePolicyDigest
-        this.originalAttemptId = originalAttemptId
-        this.activeAttemptId = activeAttemptId
-        this.stableTurnId = stableTurnId
-        this.stableRequestId = stableRequestId
-        this.requestStartedAtMillis = requestStartedAtMillis
-        this.modelRequests = modelRequests
-        this.workModelRequests = workModelRequests
-        this.drainModelRequests = drainModelRequests
-        this.requestBudgetClass = requestBudgetClass
-        this.inputTokens = inputTokens
-        this.outputTokens = outputTokens
-        this.reasoningTokens = reasoningTokens
-        this.cacheReadTokens = cacheReadTokens
-        this.cacheWriteTokens = cacheWriteTokens
-        this.costMicros = costMicros
-        this.lastInputTokens = lastInputTokens
-        this.lastOutputTokens = lastOutputTokens
-        this.lastRequestDurationMillis = lastRequestDurationMillis
-        this.toolCalls = toolCalls
-        this.turns = turns
-        this.consecutiveCapabilityDenials = consecutiveCapabilityDenials
-        this.lastCapabilityDeniedTool = lastCapabilityDeniedTool
-    }
-}
-
-// Everything needed to resume a run at either durable boundary.
-// Process-local interaction/cancellation objects are intentionally excluded.
-public class RunContinuation {
-    public let kind: RunContinuationKind
-    public let runId: RunId
-    public let sessionId: SessionId
-    public let model: String
-    public let prompt: String
-    public let system: String
-    public let thinking: ThinkingLevel
-    public let capabilities: CapabilitySet
-    public let budget: ResourceBudget
-    public let approvalMode: String
-    public let autoRetry: Bool
-    public let serviceTier: String
-    public let pricing: ?ModelPricing
-    public let imageInputs: Array<ModelImage>
-    public let structuredOutput: ?StructuredOutputSpec
-    public let cachePolicy: ModelCachePolicy
-    public let cacheKey: String
-    public let parallelToolCalls: Bool
-    public let approval: ApprovalRequest
-    public let requestedPolicy: ?RequestedModelPolicy
-    public let modelCapabilitiesSnapshot: ?ModelExecutionCapabilitiesSnapshot
-    public let resolverVersion: UInt32
-    public let contextSnapshotPayload: AgentValue
-    public let contextWindow: Int64
-    public let providerSafetyMargin: Int64
-    public let toolContextPayload: AgentValue
-    public let runningModel: ?RunningModelCheckpoint
-    public let executionLaneId: LaneId
-
-    public init(
-        runId: RunId,
-        sessionId: SessionId,
-        model: String,
-        prompt: String,
-        approval: ApprovalRequest,
-        system!: String = "",
-        thinking!: ThinkingLevel = ThinkingLevel.Medium,
-        capabilities!: CapabilitySet = CapabilitySet(),
-        budget!: ResourceBudget = ResourceBudget(),
-        approvalMode!: String = "",
-        autoRetry!: Bool = true,
-        serviceTier!: String = "",
-        pricing!: ?ModelPricing = None,
-        imageInputs!: Array<ModelImage> = [],
-        structuredOutput!: ?StructuredOutputSpec = None,
-        cachePolicy!: ModelCachePolicy = ModelCachePolicy.Default,
-        cacheKey!: String = "",
-        parallelToolCalls!: Bool = false,
-        requestedPolicy!: ?RequestedModelPolicy = None,
-        modelCapabilitiesSnapshot!: ?ModelExecutionCapabilitiesSnapshot = None,
-        resolverVersion!: UInt32 = MODEL_POLICY_RESOLUTION_VERSION,
-        contextSnapshotPayload!: AgentValue = objectValue([]),
-        contextWindow!: Int64 = 0,
-        providerSafetyMargin!: Int64 = 1024,
-        toolContextPayload!: AgentValue = objectValue([]),
-        executionLaneId!: LaneId = LaneId("main")
-    ) {
-        if (model.trimAscii() == "" || prompt.trimAscii() == "") {
-            throw IllegalArgumentException("run continuation model and prompt must not be empty")
-        }
-        this.kind = RunContinuationKind.WaitingApproval
-        this.runId = runId
-        this.sessionId = sessionId
-        this.model = model
-        this.prompt = prompt
-        this.system = system
-        this.thinking = thinking
-        this.capabilities = capabilities
-        this.budget = budget
-        this.approvalMode = approvalMode
-        this.autoRetry = autoRetry
-        this.serviceTier = serviceTier
-        this.pricing = pricing
-        this.imageInputs = imageInputs
-        this.structuredOutput = structuredOutput
-        this.cachePolicy = cachePolicy
-        this.cacheKey = cacheKey.trimAscii()
-        this.parallelToolCalls = parallelToolCalls
-        this.approval = approval
-        this.requestedPolicy = requestedPolicy
-        this.modelCapabilitiesSnapshot = modelCapabilitiesSnapshot
-        this.resolverVersion = resolverVersion
-        this.contextSnapshotPayload = contextSnapshotPayload
-        this.contextWindow = contextWindow
-        this.providerSafetyMargin = providerSafetyMargin
-        this.toolContextPayload = toolContextPayload
-        this.runningModel = None
-        this.executionLaneId = executionLaneId
-    }
-
-    public init(
-        kind: RunContinuationKind,
-        runId: RunId,
-        sessionId: SessionId,
-        model: String,
-        prompt: String,
-        runningModel: RunningModelCheckpoint,
-        requestedPolicy: RequestedModelPolicy,
-        modelCapabilitiesSnapshot: ModelExecutionCapabilitiesSnapshot,
-        system!: String = "",
-        thinking!: ThinkingLevel = ThinkingLevel.Medium,
-        capabilities!: CapabilitySet = CapabilitySet(),
-        budget!: ResourceBudget = ResourceBudget(),
-        approvalMode!: String = "",
-        autoRetry!: Bool = true,
-        serviceTier!: String = "",
-        pricing!: ?ModelPricing = None,
-        imageInputs!: Array<ModelImage> = [],
-        structuredOutput!: ?StructuredOutputSpec = None,
-        cachePolicy!: ModelCachePolicy = ModelCachePolicy.Default,
-        cacheKey!: String = "",
-        parallelToolCalls!: Bool = false,
-        resolverVersion!: UInt32 = MODEL_POLICY_RESOLUTION_VERSION,
-        contextSnapshotPayload!: AgentValue = objectValue([]),
-        contextWindow!: Int64 = 0,
-        providerSafetyMargin!: Int64 = 1024,
-        toolContextPayload!: AgentValue = objectValue([]),
-        executionLaneId!: LaneId = LaneId("main")
-    ) {
-        if (kind != RunContinuationKind.RunningModel || model.trimAscii() == "" ||
-            prompt.trimAscii() == "") {
-            throw IllegalArgumentException("running model continuation is invalid")
-        }
-        this.kind = kind
-        this.runId = runId
-        this.sessionId = sessionId
-        this.model = model
-        this.prompt = prompt
-        this.system = system
-        this.thinking = thinking
-        this.capabilities = capabilities
-        this.budget = budget
-        this.approvalMode = approvalMode
-        this.autoRetry = autoRetry
-        this.serviceTier = serviceTier
-        this.pricing = pricing
-        this.imageInputs = imageInputs
-        this.structuredOutput = structuredOutput
-        this.cachePolicy = cachePolicy
-        this.cacheKey = cacheKey.trimAscii()
-        this.parallelToolCalls = parallelToolCalls
-        // Compatibility field; callers must branch on kind before reading it.
-        this.approval = ApprovalRequest(
-            OperationId("running-model-" + runningModel.activeAttemptId.value),
-            "running-model", "running_model",
-            Capability(CapabilityKind.NetworkAccess),
-            sessionId: sessionId.value,
-            argumentHash: runningModel.semanticRequestDigest
-        )
-        this.requestedPolicy = Some(requestedPolicy)
-        this.modelCapabilitiesSnapshot = Some(modelCapabilitiesSnapshot)
-        this.resolverVersion = resolverVersion
-        this.contextSnapshotPayload = contextSnapshotPayload
-        this.contextWindow = contextWindow
-        this.providerSafetyMargin = providerSafetyMargin
-        this.toolContextPayload = toolContextPayload
-        this.runningModel = Some(runningModel)
-        this.executionLaneId = executionLaneId
-    }
-}
 
 // Written before applying a decision. The complete binding prevents a stale
 // UI or another session from changing either the decision or its target on a
@@ -1671,6 +1433,7 @@ public class RunSnapshot {
     public let summary: String
     public let error: ?AgentError
     public let modelRequests: Int64
+    public let internalModelCalls: Int64
     public let usage: ModelUsage
     public let inputTokens: Int64
     public let outputTokens: Int64
@@ -1678,12 +1441,14 @@ public class RunSnapshot {
     public let cacheReadTokens: Int64
     public let cacheWriteTokens: Int64
     public let costMicros: ?Int64
+    public let hasUnknownCost: Bool
     public let lastInputTokens: Int64
     public let lastOutputTokens: Int64
     public let lastRequestDurationMillis: Int64
     public let toolCalls: Int64
     public let turns: Int64
     public let structuredOutput: ?AgentValue
+    public let suspensionReason: ?SuspensionReason
 
     public init(
         runId: RunId,
@@ -1693,6 +1458,7 @@ public class RunSnapshot {
         summary!: String = "",
         error!: ?AgentError = None,
         modelRequests!: Int64 = 0,
+        internalModelCalls!: Int64 = 0,
         inputTokens!: Int64 = 0,
         outputTokens!: Int64 = 0,
         toolCalls!: Int64 = 0,
@@ -1701,12 +1467,14 @@ public class RunSnapshot {
         cacheReadTokens!: Int64 = 0,
         cacheWriteTokens!: Int64 = 0,
         costMicros!: ?Int64 = None,
+        hasUnknownCost!: Bool = false,
         lastInputTokens!: Int64 = 0,
         lastOutputTokens!: Int64 = 0,
         lastRequestDurationMillis!: Int64 = 0,
         usage!: ?ModelUsage = None,
         structuredOutput!: ?AgentValue = None,
-        kind!: RunKind = RunKind.Agent
+        kind!: RunKind = RunKind.Agent,
+        suspensionReason!: ?SuspensionReason = None
     ) {
         let resolvedUsage = match (usage) {
             case Some(value) => value
@@ -1719,7 +1487,7 @@ public class RunSnapshot {
                 costMicros: costMicros
             )
         }
-        if (sequence < 0 || modelRequests < 0 || toolCalls < 0 || turns < 0 ||
+        if (sequence < 0 || modelRequests < 0 || internalModelCalls < 0 || toolCalls < 0 || turns < 0 ||
             lastInputTokens < 0 || lastOutputTokens < 0 || lastRequestDurationMillis < 0) {
             throw IllegalArgumentException("run snapshot counters must not be negative")
         }
@@ -1731,19 +1499,22 @@ public class RunSnapshot {
         this.summary = summary
         this.error = error
         this.modelRequests = modelRequests
+        this.internalModelCalls = internalModelCalls
         this.usage = resolvedUsage
         this.inputTokens = resolvedUsage.inputTokens
         this.outputTokens = resolvedUsage.outputTokens
         this.reasoningTokens = resolvedUsage.reasoningTokens
         this.cacheReadTokens = resolvedUsage.cacheReadTokens
         this.cacheWriteTokens = resolvedUsage.cacheWriteTokens
-        this.costMicros = resolvedUsage.costMicros
+        this.costMicros = if (hasUnknownCost) { None } else { resolvedUsage.costMicros }
+        this.hasUnknownCost = hasUnknownCost
         this.lastInputTokens = lastInputTokens
         this.lastOutputTokens = lastOutputTokens
         this.lastRequestDurationMillis = lastRequestDurationMillis
         this.toolCalls = toolCalls
         this.turns = turns
         this.structuredOutput = structuredOutput
+        this.suspensionReason = suspensionReason
     }
 }
 
@@ -1799,7 +1570,7 @@ public class EventPage {
 }
 
 
-public class OperationReceipt {
+public class WorkspaceMutationReceipt {
     public let operationId: OperationId
     public let committed: Bool
     public let detail: AgentValue

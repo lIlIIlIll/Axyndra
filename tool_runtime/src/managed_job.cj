@@ -3,8 +3,8 @@ package tool_runtime
 import agent_domain.*
 import agent_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func managedInvocationAuthorityScope(context: ToolInvocationContext,
     ceiling!: ?CapabilitySet = None): String {

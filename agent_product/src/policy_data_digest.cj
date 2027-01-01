@@ -5,8 +5,8 @@ import agent_extension_runtime.reserveNativeObservationBuffer
 import std.collection.*
 import std.convert.*
 import stdx.crypto.digest.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Streams exactly canonicalAgentValue's framing and sorted object fields.
 // The immutable source is already charged by its query owner. No second

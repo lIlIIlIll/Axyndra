@@ -4,8 +4,8 @@ import agent_domain.*
 import std.unittest.*
 import std.collection.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func peerResumePayload111(value:AgentValue):AgentValue {
     let raw=encodeAgentValue(value);let digest=modelPolicySha256Text(raw)
@@ -123,16 +123,18 @@ class WorkflowPeerResumePolicy111Tests {
     @TestCase
     func actualPureDispatcherSelectsOnlyMemberReadsWithoutBodyOrAuthority():Unit {
         let business=peerResumeQuery111("scout").field("input").getOrThrow()
-        for(target in ["custom-label","Main","all"]){
-            business.put("to",textValue(target));let before=encodeAgentValue(business)
-            let result=workflowChildPolicy111("prepare_child",objectValue([
-                ValueField("schema",textValue("axyndra.primitive-read-query/v1")),ValueField("tool",textValue("hub")),
-                ValueField("input",business)]))
-            @Expect(httpIntentExactFields(result,["peer_read"]))
-            let selected=result.field("peer_read").getOrThrow()
-            if(target=="custom-label"){@Expect(httpIntentExactFields(selected,["recipient"]))
-                @Expect(httpIntentText(selected,"recipient"),target)}else{@Expect(selected.unifiedKind,ValueKind.Null)}
-            @Expect(encodeAgentValue(business),before)
+        for(toolName in ["hub","hub_messages"]){
+            for(target in ["custom-label","Main","all"]){
+                business.put("to",textValue(target));let before=encodeAgentValue(business)
+                let result=workflowChildPolicy111("prepare_child",objectValue([
+                    ValueField("schema",textValue("axyndra.primitive-read-query/v1")),ValueField("tool",textValue(toolName)),
+                    ValueField("input",business)]))
+                @Expect(httpIntentExactFields(result,["peer_read"]))
+                let selected=result.field("peer_read").getOrThrow()
+                if(target=="custom-label"){@Expect(httpIntentExactFields(selected,["recipient"]))
+                    @Expect(httpIntentText(selected,"recipient"),target)}else{@Expect(selected.unifiedKind,ValueKind.Null)}
+                @Expect(encodeAgentValue(business),before)
+            }
         }
         let query=peerResumeQuery111("scout")
         @Expect(canonicalAgentValue(workflowChildPolicy111("prepare_child",query)),

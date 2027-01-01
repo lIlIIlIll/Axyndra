@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func liveKnownRequireHistoricalCausalPrefixOwned(tx:SqliteTransaction,parent:OperationId,run:RunId,
     binding:AgentValue,link:ContextReadFactLink,key:String,initialFence:String,initialRevision:Int64,

@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Same-TX receipt relationship only. This helper is deliberately package-
 // internal and grants no Source, child admission, effect, retry or settlement.
@@ -80,7 +80,6 @@ func readPluginLivePolicyReceiptRow(tx:SqliteTransaction,rowid:Int64,parentOpera
         "JOIN operations parent ON parent.id=a.parent_operation_id AND parent.run_id=o.run_id AND parent.tool_call_item_id=o.tool_call_item_id "+
         "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.tool_call_item_id=o.tool_call_item_id "+
         "AND CAST(e.normalized_plan AS BLOB)=CAST(o.normalized_plan AS BLOB) "+
-        "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state "+
         "JOIN operation_receipts receipt ON receipt.operation_id=o.id AND receipt.id=e.reserved_receipt_id "+
         "WHERE a.rowid=? AND a.parent_operation_id=? AND o.run_id=?"
     journalStreamCheck(guard)

@@ -6,8 +6,8 @@ import legacy_extension_host.*
 import agent_sdk.*
 import legacy_extension_sdk.*
 import agent_testkit.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import tool_runtime.*
 import workspace_search_extension.*
 import workspace_write_extension.*

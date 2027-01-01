@@ -1,8 +1,8 @@
 package dap_plugin
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Business selection only. configured_processes is descriptive Host metadata;
 // its service ID never supplies permission or a Source. Host independently

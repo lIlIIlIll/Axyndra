@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Private fixed-curl preparation; never an executable/argv contribution point.
 // Only an admitted executor may resolve and supply credential values. The

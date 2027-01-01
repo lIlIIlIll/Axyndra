@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The actual installed configuration chooses the original invocation ceiling.
 // The Provider may propose a result but cannot select a service, capability,

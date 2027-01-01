@@ -3,8 +3,8 @@ package workspace_plugin
 import agent_domain.*
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func workspaceViewRelative(path: String): String {
     let normalized = Path(path).normalize().toString()

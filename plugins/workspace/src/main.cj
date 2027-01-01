@@ -3,8 +3,8 @@ package workspace_plugin
 import agent_domain.*
 import std.env.*
 import process4cj.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 var workspaceHostReadView = false
 

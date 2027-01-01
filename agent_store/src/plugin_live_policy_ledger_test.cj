@@ -5,8 +5,8 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Allocation/codec tests only. The rows below are generic audit payloads;
 // they are not fabricated Sources, approvals or successful child receipts.

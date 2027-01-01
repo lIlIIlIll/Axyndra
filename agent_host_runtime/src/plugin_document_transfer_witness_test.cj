@@ -4,8 +4,8 @@ import agent_domain.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Private bridge contracts only. These real files/witnesses are not Root,
 // Source, Receipt, a published artifact or an execution grant.

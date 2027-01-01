@@ -7,8 +7,8 @@ import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Explicit opt-in to a generic structural stream. Both protocol schemas come
 // from the same current operator bytes, not a Native callback or a registry.

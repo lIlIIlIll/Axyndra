@@ -2,8 +2,8 @@ package dap_plugin
 
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func dapOwnedDebugDirectory():JsonNode{
     jsonObject([JsonObjectEntry("tools",jsonArray([jsonObject([

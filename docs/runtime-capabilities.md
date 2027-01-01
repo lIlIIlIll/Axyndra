@@ -31,7 +31,7 @@
 | Extension-author SDK | `agent_sdk/src/extension.cj` | Versioned authoring contract for cooperative extensions; defines no Agent execution, approval, or persistence authority | `compatibility.md`, `extension_runtime_contract` |
 | Internal embedding facade | `agent_embed/src/sdk.cj` | `AgentBuilder` 显式注入 Provider/Store/Policy/Budget 并组装既有 AgentCore；与 extension-author `agent_sdk` 是不同入口 | `sdk_contract` |
 | Headless/JSONL | `agent_embed/src/headless.cj`, `agent_app` | typed exit status、UTF-8 JSONL、可插入 redactor、审批 continuation/cancel | `sdk_contract`, `artifact_contract` |
-| Public SDK testkit | `axyndra_agent_testkit` | deterministic clock/ID/cancellation、pure Native data-handler contract harness、experimental named fault plan；JSON 值由 yjson 提供 | `testkit_consumer`, `testkit_extension_contract` |
+| Public SDK testkit | `axyndra_agent_testkit` | deterministic clock/ID/cancellation、pure Native data-handler contract harness、experimental named fault plan；JSON 值由 oros.json 提供 | `testkit_consumer`, `testkit_extension_contract` |
 | Internal Agent testkit | `agent_testkit` | scripted Model/Tool/policy、Run/Operation port doubles、audit recorder、benchmark 分位数；仅内部测试依赖 | `testkit_contract`, `chaos_contract`, `extensions_contract` |
 | Coding Agent tools | `agent_product` | read/search/edit/shell 受 workspace、approval、operation receipt 与 audit 约束 | `product_contract`, `worktree_contract` |
 | Planning/Subagent/Task | `agent_core`, `agent_runtime`, `task_runtime`, `run_control` | 子任务仍使用 AgentCore；权限、取消和预算不因委派消失；`subagent_runtime` 目前只是 workspace 外的说明占位 | `orchestration_contract`, `task_persistence_contract` |

@@ -10,8 +10,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This observes the existing aggregate through its actual allocation API.
 // A failed probe closes its own attempted reservation and releases no other owner.
@@ -181,7 +181,7 @@ class PluginProgramInputAttachmentLifecycleTests {
         try {
             @Expect(inputAttachmentSixtyFourMiBAvailable())
             let code = "return await fetch(\"https://forbidden.invalid\");"
-            let budget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1))
             let result = f.completed(f.direct("input-attachment-error-charge", f.input(code: code), budget))
             try {
                 @Expect(result.isError); @Expect(result.payloadLease.isSome())

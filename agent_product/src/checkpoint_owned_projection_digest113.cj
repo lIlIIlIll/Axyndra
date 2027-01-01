@@ -5,8 +5,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_extension_runtime.reserveNativeObservationBuffer
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Exact original canonicalAgentValue framing of the original neutral model
 // codec. Two complete cursor passes retain only per-message numeric lengths.

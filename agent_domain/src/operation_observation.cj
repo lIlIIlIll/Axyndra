@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Diagnostic data attached to an existing canonical error/Receipt. Its content
 // is never authorization, verification or a new source of execution identity.

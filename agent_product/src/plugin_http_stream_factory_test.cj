@@ -10,8 +10,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Actual curl, bwrap, gateway and HTTP bytes. These tests do not claim a
 // canonical Operation, plugin IPC or MCP integration; that is the next layer.

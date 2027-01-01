@@ -6,8 +6,8 @@ import agent_ports.*
 import tool_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public class CoreContinuationPreparation {
     let request: AgentRunRequest
@@ -75,24 +75,23 @@ func continuationRequestSnapshot(request: AgentRunRequest, lane: ModelLane): Age
     for (image in request.imageInputs) { blocks.add(ModelBlock(ModelBlockKind.Image, image: Some(image))) }
     let caps = request.modelCapabilitiesSnapshot; let b = request.budget
     let budget = objectValue([
-        ValueField("maxInputTokens", integerValue(b.maxInputTokens)),
-        ValueField("maxOutputTokens", integerValue(b.maxOutputTokens)),
-        ValueField("maxTotalInputTokens", integerValue(b.maxTotalInputTokens)),
-        ValueField("maxTotalOutputTokens", integerValue(b.maxTotalOutputTokens)),
-        ValueField("maxModelRequests", integerValue(b.maxModelRequests)),
-        ValueField("maxTurns", integerValue(b.maxTurns)),
-        ValueField("maxDrainModelRequests", integerValue(b.maxDrainModelRequests)),
-        ValueField("maxDrainTurns", integerValue(b.maxDrainTurns)),
-        ValueField("maxToolCalls", integerValue(b.maxToolCalls)),
-        ValueField("maxWallMillis", integerValue(b.maxWallMillis)),
+        ValueField("maxWorkTurns", continuationOptionalInt(b.maxWorkTurns)),
+        ValueField("maxModelRequests", continuationOptionalInt(b.maxModelRequests)),
+        ValueField("maxToolCalls", continuationOptionalInt(b.maxToolCalls)),
+        ValueField("maxInputTokens", continuationOptionalInt(b.maxInputTokens)),
+        ValueField("maxOutputTokens", continuationOptionalInt(b.maxOutputTokens)),
+        ValueField("maxTotalTokens", continuationOptionalInt(b.maxTotalTokens)),
+        ValueField("maxCostMicros", continuationOptionalInt(b.maxCostMicros)),
+        ValueField("deadlineMillis", continuationOptionalInt(b.deadlineMillis)),
+        ValueField("maxWallMillis", continuationOptionalInt(b.maxWallMillis)),
+        ValueField("maxRequestInputTokens", integerValue(b.maxRequestInputTokens)),
+        ValueField("maxRequestOutputTokens", integerValue(b.maxRequestOutputTokens)),
         ValueField("maxIdleMillis", integerValue(b.maxIdleMillis)),
         ValueField("maxChildren", integerValue(b.maxChildren)),
         ValueField("maxDepth", integerValue(b.maxDepth)),
         ValueField("maxConcurrentChildren", integerValue(b.maxConcurrentChildren)),
         ValueField("maxContextMessages", integerValue(b.maxContextMessages)),
         ValueField("maxConcurrentTools", integerValue(b.maxConcurrentTools)),
-        ValueField("maxCostMicros", integerValue(b.maxCostMicros)),
-        ValueField("deadlineMillis", integerValue(b.deadlineMillis)),
         ValueField("min_visible", integerValue(b.requestOutputBudget.minVisibleResponseTokens)),
         ValueField("process_limits", objectValue([ValueField("maxOutputBytes", integerValue(b.processLimits.maxOutputBytes)), ValueField("addressSpaceBytes", integerValue(b.processLimits.addressSpaceBytes)), ValueField("fileSizeBytes", integerValue(b.processLimits.fileSizeBytes)), ValueField("openFiles", integerValue(b.processLimits.openFiles)), ValueField("processes", integerValue(b.processLimits.processes)), ValueField("cpuSeconds", integerValue(b.processLimits.cpuSeconds))]))])
     let pricing = match (request.pricing) { case None => nullValue(); case Some(p) => objectValue([
@@ -105,7 +104,7 @@ func continuationRequestSnapshot(request: AgentRunRequest, lane: ModelLane): Age
         ValueField("lane_id", textValue(request.executionLaneId.value)),
         ValueField("model_input", modelRequestSnapshotValue(ModelRequest(request.model, [ModelMessage(ModelRole.User, blocks.toArray())],
             system: request.system, tools: coreModelToolDefinitions(lane.toolSet), thinking: request.thinking,
-            maxOutputTokens: request.budget.maxOutputTokens, streaming: true, parallelToolCalls: request.parallelToolCalls,
+            maxOutputTokens: request.budget.maxRequestOutputTokens, streaming: true, parallelToolCalls: request.parallelToolCalls,
             serviceTier: request.serviceTier, cachePolicy: request.cachePolicy, structuredOutput: request.structuredOutput, cacheKey: request.cacheKey))),
         ValueField("model_capabilities", textValue(canonicalModelCapabilitySnapshotPayload(caps.snapshotSchemaVersion, caps.modelId,
             caps.thinking, caps.modelMaxOutputTokens, caps.endpointMaxOutputTokens, configurationDigest: caps.configurationDigest))),

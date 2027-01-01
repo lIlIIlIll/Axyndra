@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.io.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func memoryContextReferenceRows(value: AgentValue): Array<AgentValue> {
     let hits = memoryPolicyList(value, "hits"); let ids = HashSet<String>()

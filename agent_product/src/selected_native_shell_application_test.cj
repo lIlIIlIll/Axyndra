@@ -8,8 +8,8 @@ import std.collection.*
 import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func selectShellFrontendFixture(f: ShellServiceProductFixture): Unit {
     let directory=f.files.settings+"/plugins"
@@ -68,7 +68,11 @@ class SelectedNativeShellApplicationTests {
             @Expect(first.stdout,"first")
             let second=lifecycleTestRequire(app.executeBash("printf \"$NATIVE_SAMPLE\""))
             @Expect(second.stdout,"retained")
-            @Expect(f.childReceipts(),2)
+            let nonzero=lifecycleTestRequire(app.executeBash("printf out; printf err >&2; (exit 7)"))
+            @Expect(nonzero.exitCode,7)
+            @Expect(nonzero.stdout,"out")
+            @Expect(nonzero.stderr,"err")
+            @Expect(f.childReceipts(),3)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM model_decisions"),0)
         }finally{f.close()}
     }
@@ -137,7 +141,7 @@ class SelectedNativeShellRetentionTests {
             let before=f.database.scalarInt("SELECT COUNT(*) FROM operations")
             lifecycleTestRequire(actual.cancel())
             let result=actual.start(f.input("printf forbidden > cancelled-before-root.txt"),
-                ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1))
+                ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(2),maxConcurrentTools:1)))
             @Expect(result.isError())
             actual.recordFailure(result.error().getOrThrow())
             @Expect(actual.output().error().getOrThrow().kind,AgentErrorKind.Cancelled)

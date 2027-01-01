@@ -8,17 +8,17 @@
 - ProductIds、retry jitter、broker token 和产品 Base64 已迁移到产品自有实现；provider/MCP HTTP transport 仍保持当前 stdx 实现，尚未切换。
 - Wirestack 的 redirect raw-response、x-api-key never-indexed 和独立 write/read I/O budget 补丁只在 detached 本地 checkout 中验证；审计到的远程 SHA 尚未包含固定提交。因此按本规格停止在依赖准入之前，不修改 provider/MCP manifest，也不宣称 stdx-free closure 或运行验收通过。
 
-本规格定义把 Axyndra 当前 stdx HTTP、SSE 和 JSON 使用迁移到 Wirestack、sse4cj 和 yjson 时的适配归属、迁移顺序和准入合同。依赖、pin、workspace 闭包、宿主 executable 和 SDK/native 前置见 [依赖与 stdx 审计](dependencies.md)。
+本规格定义把 Axyndra 当前 stdx HTTP、SSE 和 JSON 使用迁移到 Wirestack、sse4cj 和 oros.json 时的适配归属、迁移顺序和准入合同。依赖、pin、workspace 闭包、宿主 executable 和 SDK/native 前置见 [依赖与 stdx 审计](dependencies.md)。
 
 ## 前置条件
 
 迁移开始前必须同时满足以下条件：
 
 - 选定并记录一组 Cangjie SDK、stdx 和 native 物料。`scripts/check_sdk.sh` 的最低版本检查、`scripts/sdk_paths.sh` 对 `libstdx.net.http.so` 的检查、`scripts/prepare_native_deps.sh` 对 C11/Linux compiler capability 的检查都保持不变；只有 release gate 启用精确版本复现。
-- yjson 使用 release tag 0.1.0，锁文件解析为 commit c91859feb77aeba392a1fad0f99d731df66be831；llm4cj 使用 release tag v0.2.0，锁文件解析为 commit fd83641c4f39fc5c299298187028e581e7a8616c；所有受影响 lockfile 同步更新并经过 pin gate。相邻 ../yjson、../llm4cj、../Wirestack 和 ../sse4cj 工作树只能作为源码对照，不能直接写进 Axyndra manifest。
-- yjson 0.1.0 tag 的 schema、JSON Pointer、JSON Path 和 JSON Patch 算法源码已嵌入 libs/yjson_support；不再依赖开发机 sibling path，也不新增独立 yjson_algorithms Git 依赖。
+- Oros 与 llm4cj 使用仓内锁定源码，详见 [依赖来源](dependencies.md)。
+- Schema、JSON Pointer、JSON Path 和 JSON Patch 使用 `oros_json_algorithms`。
 - HTTP、SSE、JSON 的行为合同先有可执行 fixture 或现有合同入口，再提交适配。候选库的 API 可见不等于 TLS、取消、EOF、预算、错误分类或 native 物料已经验收。
-- 迁移只沿依赖方向向下调用。Wirestack、sse4cj 和 yjson 不依赖 Axyndra 的 Agent DTO、provider 名称、MCP 产品错误码或产品 schema。
+- 迁移只沿依赖方向向下调用。Wirestack、sse4cj 和 oros.json 不依赖 Axyndra 的 Agent DTO、provider 名称、MCP 产品错误码或产品 schema。
 
 ## 适配归属
 
@@ -50,9 +50,9 @@ MCP server/client 不为了复用 provider adapter 而共用产品错误模型�
 
 llm4cj 相对 sse4cj 是上层。SSE framing 接入由 llm4cj 自己吸收，provider terminal、tool-call、usage、reasoning、error context、stream budget 和 protocol dialect 保留在 llm4cj。Axyndra 继续消费 `LlmWireStreamDecoder.push` 与 `finish`，不增加“解码 SSE → 重编码 SSE → 再交给 llm4cj”的管线，也不复制 llm4cj 的 provider state machine。
 
-### `yjson_support` 拥有 Axyndra JSON 适配
+### `json_support` 拥有 Axyndra JSON 适配
 
-yjson 是通用 JSON/parser/schema library。Axyndra 的业务字段、`AgentValue`、SDK public fields、schema path/keyword 投影和对象/数组可观察语义继续由 `libs/yjson_support` 与调用方拥有。yjson 不引入 Agent 类型，也不为上层暴露私有 backing storage。
+oros.json 是通用 JSON/parser/schema library。Axyndra 的业务字段、`AgentValue`、SDK public fields、schema path/keyword 投影和对象/数组可观察语义继续由 `libs/json_support` 与调用方拥有。oros.json 不引入 Agent 类型，也不为上层暴露私有 backing storage。
 
 ## 候选能力对照
 
@@ -89,21 +89,21 @@ Wirestack 的 `HttpClientBuilder` 还会选择系统 resolver，并要求 resolv
 
 ### JSON
 
-这是已接入 yjson 后的 API/包拓扑整理，不是首次把 stdx JSON 换成 yjson。Axyndra seam 固定在 `libs/yjson_support/src/json_support.cj`，迁移不得绕过 SDK/public testkit 的冻结消费者和 API baseline。
+通用 JSON 节点使用 `oros.json.JsonNode`，业务边界集中在 `libs/json_support/src/json_support.cj`。
 
 | 当前用法 | 候选公开 API | 适配与所有者 | 准入状态和证据 | 源码证据 |
 | --- | --- | --- | --- | --- |
-| JsonKind、string/bool/numberText | yjson JsonKind.Null/Boolean/Number/String/Array/Object；JsonValueView.asString/asBool/asNumberText；JsonNode 静态构造器 | yjson_support 继续提供 UnifiedJsonKind、text、boolValue、numberText，业务代码继续使用 AgentValue = JsonNode。 | 已通过 yjson 0.1.0 tag 的 clean check、workspace unit tests 和产品合同验证。 | 当前：libs/yjson_support/src/json_support.cj |
-| YJson.parse + JsonReadConfig | JsonNode.parse(text, config: JsonReadOptions)，也有 bytes 入口 | parseUnifiedJson 把旧 maxBytes 映射到 maxInputBytes、maxStringBytes、maxBufferedValueBytes，保留 Reject duplicate、Preserve number literal 和 maxDepth；不保留旧配置 alias。 | 已通过 yjson_support、jsonrpc4cj 和产品回归合同验证。 | 当前：libs/yjson_support/src/json_support.cj；release：yjson 0.1.0 |
-| YJson.stringify/value/nullValue 与旧构造器 | JsonNode.toJson()；JsonNode.boolean/string/number/array/object；JsonNode.nullValue | 数字使用文本入口，禁止经 Float64 往返；对象字段顺序由上层保留；jsonObject 在 Axyndra seam 拒绝 duplicate key。 | 已通过 workspace unit tests、JSON-RPC 数字 ID 和产品回归合同验证。 | 当前：libs/yjson_support/src/json_support.cj；release：yjson 0.1.0 |
-| 对象/数组内部容器 | 公开 JsonArray.size/get/add；JsonObject.size/nameAt/valueAt/put | 不调用 yjson 包内 values()/entries()，也不要求 yjson 暴露 backing storage。UnifiedJsonAccess.items 继续保持 live alias。 | 已通过 yjson_support 和依赖该 seam 的 workspace tests 验证。 | 当前：libs/yjson_support/src/json_support.cj；release：yjson 0.1.0 |
-| schema | yjson_support 内嵌的 JsonSchema.fromValue(JsonValueView)；validate(JsonValueView): JsonSchemaResult；JsonSchemaViolation.instancePath/schemaPath/code/message | yjson_support.validateUnifiedJsonSchema 把 violation 映射回既有 path/keyword/message。保留 required 的 $ 与类型错误的 $["name"] 语义，不要求通用库直接输出产品 JSONPath。 | 已通过 yjson 0.1.0 tag 算法源码和 yjson_support 合同测试验证。 | 当前：libs/yjson_support/src/json_support.cj 及其内嵌算法源码 |
+| JsonKind、string/bool/numberText | oros.json JsonKind.Null/Boolean/Number/String/Array/Object；JsonValueView.asString/asBool/asNumberText；JsonNode 静态构造器 | json_support 继续提供 UnifiedJsonKind、text、boolValue、numberText，业务代码继续使用 AgentValue = JsonNode。 | 已通过 oros.json 0.1.0 tag 的 clean check、workspace unit tests 和产品合同验证。 | 当前：libs/json_support/src/json_support.cj |
+| Json.parse + JsonReadConfig | JsonNode.parse(text, config: JsonReadOptions)，也有 bytes 入口 | parseUnifiedJson 把旧 maxBytes 映射到 maxInputBytes、maxStringBytes、maxBufferedValueBytes，保留 Reject duplicate、Preserve number literal 和 maxDepth；不保留旧配置 alias。 | 已通过 json_support、jsonrpc4cj 和产品回归合同验证。 | 当前：libs/json_support/src/json_support.cj；release：oros.json 0.1.0 |
+| Json.stringify/value/nullValue 与旧构造器 | JsonNode.toJson()；JsonNode.boolean/string/number/array/object；JsonNode.nullValue | 数字使用文本入口，禁止经 Float64 往返；对象字段顺序由上层保留；jsonObject 在 Axyndra seam 拒绝 duplicate key。 | 已通过 workspace unit tests、JSON-RPC 数字 ID 和产品回归合同验证。 | 当前：libs/json_support/src/json_support.cj；release：oros.json 0.1.0 |
+| 对象/数组内部容器 | 公开 JsonArray.size/get/add；JsonObject.size/nameAt/valueAt/put | 不调用 oros.json 包内 values()/entries()，也不要求 oros.json 暴露 backing storage。UnifiedJsonAccess.items 继续保持 live alias。 | 已通过 json_support 和依赖该 seam 的 workspace tests 验证。 | 当前：libs/json_support/src/json_support.cj；release：oros.json 0.1.0 |
+| schema | `oros_json_algorithms.JsonSchema.fromValue` | `json_support.validateUnifiedJsonSchema` 映射首个错误的路径与关键字；诊断文本由 Oros 提供。 | `json_support` 契约测试 | `libs/json_support` |
 
 JSON 线有三个硬门槛：
 
-1. `items` 的 live alias 是现有行为。没有上层合同决定前，不改为 snapshot，也不要求 yjson 打开私有 storage。
-2. yjson 0.1.0 tag 的算法源码已随 yjson_support 一起编译和发布。不能删除 schema validation 以换取可编译，也不能把开发机 sibling path 写入 product manifest。
-3. 新 yjson 必须与兼容的 llm4cj v0.2.0 release 一起核对。其 JsonNode.parse/JsonReadOptions 映射可直接复用；manifest 与 lockfile 使用 release tag，不使用 branch = "main"；macros 的 path/test-dependency 闭包另行审计。
+1. `items` 的 live alias 是现有行为。没有上层合同决定前，不改为 snapshot，也不要求 oros.json 打开私有 storage。
+2. 数值精确不等于字面无损。需要保留 `-0` 的协议使用原始 token 或 `readNumberLiteral()`，不能依赖普通 DOM 恢复原文。
+3. 模型编解码器、SDK 和插件必须引用同一个 Oros 包。
 
 JSON-RPC 数字 ID 还必须保留现有合同：`1e3` 和 `1000` 的编码文本不同但关联判等；`9007199254740992` 与 `9007199254740993` 不因 Float64 舍入而相等。复用 `libs/jsonrpc4cj/src/jsonrpc_test.cj`，不要用浮点中间值。
 
@@ -113,7 +113,7 @@ JSON-RPC 数字 ID 还必须保留现有合同：`1e3` 和 `1000` 的编码文�
 2. **provider HTTP**：在 `model_adapters` 适配 Wirestack client/body/cancellation/TLS，并先通过 provider timeout/cancel/security/redirect 合同。Retry/fallback 仍属于 provider。
 3. **MCP HTTP**：在 `libs/mcp4cj` 适配 client/server body 与 graceful shutdown；`agent_mcp` 只更新产品配置和错误映射。provider HTTP 和 MCP HTTP 的实现互不依赖，可以分别准入。
 4. **SSE 复用**：先解决 sse4cj package-level stdx dependency 和非法 UTF-8/EOF 行为差异，再让 llm4cj 吸收 framing；不在 Axyndra 增加重复编解码。
-5. **JSON 独立迁移线**：先确认 schema 来源、live alias、number/duplicate/depth/size 语义，再选择相容 yjson/llm4cj pins，统一受影响 package lock。JSON 不因 HTTP/SSE 替换而同步升级。
+5. **JSON 独立迁移线**：先确认 schema 来源、live alias、number/duplicate/depth/size 语义，再选择相容 oros.json/llm4cj pins，统一受影响 package lock。JSON 不因 HTTP/SSE 替换而同步升级。
 6. **最终 stdx 闭包复核**：重算源码 import、8 个 workspace 传递包、support-test target、SDK path、native/link 和 candidate package 动态库。安全随机数由 `process4cj.fillSecureRandom` 提供，仍需把 C shim 和 native 物料纳入最终发布闭包。
 
 ## 行为验收合同
@@ -154,7 +154,7 @@ JSON-RPC 数字 ID 还必须保留现有合同：`1e3` 和 `1000` 的编码文�
 
 ### 7. JSON parsing, limits, and schema
 
-在 `libs/yjson_support` 及其现有 consumer 中验证：
+在 `libs/json_support` 及其现有 consumer 中验证：
 
 - `{"n":1e0,"ok":true}` 保留 number text `1e0`；
 - `{"z":1,"a":2,"m":3}` 保持字段顺序；
@@ -184,7 +184,7 @@ JSON-RPC 数字 ID 还必须保留现有合同：`1e3` 和 `1000` 的编码文�
 原生 provider 安全合同的入口是 `bash support_tests/native_provider_security_contract/check.sh`，需要 Python 3、OpenSSL CLI、Cangjie SDK 和匹配的 stdx。JSON 线可使用：
 
 ```sh
-scripts/pinned_cangjie cjpm test -m libs/yjson_support --no-color
+scripts/pinned_cangjie cjpm test -m libs/json_support --no-color
 scripts/pinned_cangjie cjpm test -m libs/jsonrpc4cj --no-color
 python3 -B scripts/check_sdk_compatibility.py
 ```

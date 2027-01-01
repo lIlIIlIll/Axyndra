@@ -10,8 +10,8 @@ import std.fs.*
 import std.io.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Distribution is an explicit host installation choice. It supplies package
 // defaults, never capabilities, credentials, an approval or a second registry.
@@ -114,7 +114,8 @@ private func inspectDistributionPackages(product: ProductRuntime, root: String, 
                             names.add(namespace)
                         } finally { if (!retained) { descriptor.close() } }
                 }
-            } catch (_: Exception) { if (failure.isNone()) { failure = Some("distribution.invalid") } }
+            } catch (_: LogicalJsonPayloadError) { if (failure.isNone()) { failure = Some("extension.payload_capacity") } }
+            catch (_: Exception) { if (failure.isNone()) { failure = Some("distribution.invalid") } }
             finally { pending[i] = None }
         }
         match (failure) { case Some(code) => return distributionError(code); case None => () }
@@ -247,8 +248,12 @@ private func applyDistributionDefaultsFrame(product: ProductRuntime, directory: 
                     productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Root)),
                     descriptor, entry.field("enabled").getOrThrow().asBool()))
             } else {
-                let installed = match (product.importDistributionDefault(
-                    productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Root)), httpIntentText(entry, "namespace"))) {
+                let installed = match (distributionRetryRegistryBusy<ProductPluginRecord>({ =>
+                    product.importDistributionDefault(
+                        productRegistryCopyText83(descriptor.copyText(PluginDescriptorText.Root)),
+                        httpIntentText(entry, "namespace")
+                    )
+                })) {
                     case PluginRegistryResult.Ok(value) => value
                     case PluginRegistryResult.Err(error) => try { return distributionError(error.code) } finally { error.close() } }
                 try {
@@ -262,13 +267,28 @@ private func applyDistributionDefaultsFrame(product: ProductRuntime, directory: 
             }
         }
         if (!firstAssembly.isEmpty()) {
-            match (product.installFirstDistribution(firstAssembly.toArray())) {
+            match (distributionRetryRegistryBusy<Unit>({ =>
+                product.installFirstDistributionRegistryOnly(firstAssembly.toArray())
+            })) {
+                case PluginRegistryResult.Err(error) => try { return distributionError(error.code) } finally { error.close() }
+                case PluginRegistryResult.Ok(_) => ()
+            }
+            // Release all preflight descriptors and cell payments BEFORE
+            // launching bundled plugin processes so they do not overlap on
+            // the 160 MiB DATA bank during startup handshakes.
+            for (descriptor in descriptors) { descriptor.close() }
+            descriptors.clear()
+            for (payment in cellPayments) { payment.close() }
+            cellPayments.clear()
+            match (distributionRetryRegistryBusy<Unit>({ => product.activateFirstDistribution() })) {
                 case PluginRegistryResult.Err(error) => try { return distributionError(error.code) } finally { error.close() }
                 case PluginRegistryResult.Ok(_) => ()
             }
         }
         for (namespace in enabledNamespaces) {
-            match (product.setPluginEnabled(namespace, true, PluginInstallScope.User)) {
+            match (distributionRetryRegistryBusy<ProductPluginRecord>({ =>
+                product.setPluginEnabled(namespace, true, PluginInstallScope.User)
+            })) {
                 case PluginRegistryResult.Err(error) => try { return distributionError(error.code) } finally { error.close() }
                 case PluginRegistryResult.Ok(record) => record.close()
             }
@@ -307,8 +327,28 @@ private func applyDistributionDefaultsFrame(product: ProductRuntime, directory: 
             }
         } finally { if (exists(Path(temporary))) { remove(temporary) } }
         Result.Ok(())
-    } catch (_: Exception) { distributionError("distribution.invalid") }
+    } catch (_: LogicalJsonPayloadError) { distributionError("extension.payload_capacity") }
+    catch (_: Exception) { distributionError("distribution.invalid") }
     finally { for (descriptor in descriptors) { descriptor.close() } }
+}
+
+private func distributionRetryRegistryBusy<T>(action: () -> PluginRegistryResult<T>): PluginRegistryResult<T> {
+    var attempt: Int64 = 0
+    while (true) {
+        let result = action()
+        match (result) {
+            case PluginRegistryResult.Err(error) =>
+                if (error.code == "plugin.registry_busy" && attempt < 25) {
+                    error.close()
+                    attempt += 1
+                    sleep(Duration.millisecond * 100)
+                    continue
+                }
+                return PluginRegistryResult.Err(error)
+            case PluginRegistryResult.Ok(value) => return PluginRegistryResult.Ok(value)
+        }
+    }
+    action()
 }
 
 func distributionMember(root: String, relative: String, directory: Bool): String {

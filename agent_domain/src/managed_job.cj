@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Descriptive host-frozen launch request. Neither decoding this value nor
 // observing a completed parent Receipt creates a Runtime admission seal.

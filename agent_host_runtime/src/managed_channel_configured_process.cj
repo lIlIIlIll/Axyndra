@@ -2,8 +2,8 @@ package agent_host_runtime
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Opt-in operator metadata, not a Native contribution or a Source. None keeps
 // the former one fixed executable path; malformed selection never falls back.

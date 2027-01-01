@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.JsonNode
-import yjson_support.*
+import oros.json.JsonNode
+import json_support.*
 
 // Actual original-pool/alias consumer controls. The repository below is a
 // data-only transport test adapter, not SQLite/Source/Receipt evidence. The

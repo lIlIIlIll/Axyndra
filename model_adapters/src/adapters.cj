@@ -2,8 +2,8 @@ package model_adapters
 
 import agent_domain as domain
 import agent_ports as ports
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import llm4cj.*
 import process4cj.*
 import std.collection.*

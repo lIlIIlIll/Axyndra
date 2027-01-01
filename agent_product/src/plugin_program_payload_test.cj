@@ -7,8 +7,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func programPayloadGrant(fixture: ProgramDelegationFixture, contribution!: String = "run", maximumInput!: Int64 = 2097152): Unit {
     let path = fixture.root + "/settings/plugins/services.json"
@@ -49,11 +49,11 @@ class PluginProgramPayloadTests {
     func existingUnprofiledWorkerCannotSuppressNewExactProfileNegotiation(): Unit {
         let f = ProgramDelegationFixture()
         try {
-            let first = f.completed(f.direct("program-profile-transition", f.input(code: "return 1;"), ExecutionBudget(maxToolCalls: 1)))
+            let first = f.completed(f.direct("program-profile-transition", f.input(code: "return 1;"), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1)))))
             try { @Expect(!first.isError); @Expect(first.payloadLease.isNone()) } finally { first.releasePayload() }
             programPayloadGrant(f)
             let code = String.fromUtf8(Array<Byte>(262135, repeat: 32)) + "return 2;"
-            let second = f.completed(f.direct("program-profile-transition", f.input(code: code), ExecutionBudget(maxToolCalls: 1)))
+            let second = f.completed(f.direct("program-profile-transition", f.input(code: code), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1)))))
             try { @Expect(!second.isError); @Expect(second.payloadLease.isSome()); @Expect(second.output.field("value").getOrThrow().asNumberText(), "2") }
             finally { second.releasePayload() }
             @Expect(f.count("program-profile-transition", "SELECT COUNT(*) FROM operations o JOIN runs r ON r.id=o.run_id JOIN operation_receipts p ON p.operation_id=o.id WHERE r.thread_id=? AND p.outcome='completed'"), 2)
@@ -66,7 +66,7 @@ class PluginProgramPayloadTests {
             programPayloadGrant(f)
             let code = String.fromUtf8(Array<Byte>(262135, repeat: 32)) + "return 1;"
             @Expect(code.size, 262144)
-            let result = f.completed(f.direct("program-logical-input", f.input(code: code), ExecutionBudget(maxToolCalls: 1)))
+            let result = f.completed(f.direct("program-logical-input", f.input(code: code), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1)))))
             try {
                 @Expect(!result.isError); @Expect(result.output.field("value").getOrThrow().asNumberText(), "1")
                 @Expect(result.payloadLease.isSome())
@@ -75,7 +75,7 @@ class PluginProgramPayloadTests {
             } finally { result.releasePayload() }
             // The same Thread may invoke again after the first public consumer
             // has released its allocation ownership.
-            let second = f.completed(f.direct("program-logical-input", f.input(code: "return 2;"), ExecutionBudget(maxToolCalls: 1)))
+            let second = f.completed(f.direct("program-logical-input", f.input(code: "return 2;"), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1)))))
             try { @Expect(!second.isError) } finally { second.releasePayload() }
         } finally { f.close() }
     }
@@ -107,11 +107,11 @@ class PluginProgramPayloadTests {
         try {
             programPayloadGrant(f, contribution: "another")
             let large = f.input(code: String.fromUtf8(Array<Byte>(262144, repeat: 0)))
-            let denied = f.direct("program-profile-wrong", large, ExecutionBudget(maxToolCalls: 1))
+            let denied = f.direct("program-profile-wrong", large, ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1))))
             try { @Expect(managedRejected(denied)) } finally { releaseToolInvocationPayload(denied) }
             @Expect(f.count("program-profile-wrong", "SELECT COUNT(*) FROM audit_events a JOIN operations o ON o.id=a.operation_id JOIN runs r ON r.id=o.run_id WHERE r.thread_id=? AND a.kind='operation_execution_handoff'"), 0)
             programPayloadGrant(f)
-            let invalid = f.completed(f.direct("program-raw-limit", f.input(code: String.fromUtf8(Array<Byte>(262145, repeat: 32))), ExecutionBudget(maxToolCalls: 1)))
+            let invalid = f.completed(f.direct("program-raw-limit", f.input(code: String.fromUtf8(Array<Byte>(262145, repeat: 32))), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1)))))
             try { @Expect(invalid.isError); @Expect(httpIntentText(invalid.output, "error"), "tool_program.source_limit") }
             finally { invalid.releasePayload() }
             @Expect(f.children("program-raw-limit"), 0)

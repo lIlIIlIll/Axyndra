@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Actual Host-private construction below captures ONE finished Session and
 // its actual allocation lease. Native output/ACK/DTO cannot implement this

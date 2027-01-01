@@ -9,8 +9,8 @@ import persistence_runtime.*
 import std.collection.*
 import std.fs.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class PlanBatchReadExecutor <: ToolExecutor {
     var executions: Int64 = 0
@@ -345,9 +345,9 @@ class PlanBoundaryExecutor204 <: ToolExecutor {
             Result.Ok(ToolInvocationResult.Denied(ToolDenial(prepared.call.callId, prepared.call.name, reason))),
             "receipt-" + prepared.operationId.value, agentUtcMillis())
         let refused = match (forged) {
-            case Result.Ok(value) => match (value.semanticCommit) {
-                case Some(SemanticCommitDecision.Rejected(_)) => true; case _ => false }
-            case _ => false }
+            case Result.Err(_) => true
+            case Result.Ok(_) => false
+        }
         let remaining = database.query("SELECT state FROM operations WHERE id=?", [SqlParameter.Text(prepared.operationId.value)])
         executingCandidateRefused = refused && remaining.size == 1 && remaining[0].required(0) == "executing" &&
             database.query("SELECT id FROM operation_receipts WHERE operation_id=?", [SqlParameter.Text(prepared.operationId.value)]).isEmpty() &&
@@ -384,8 +384,6 @@ class PlanBoundaryRevocation204 {
                 // The canonical call, plan, Decision and approval are intact.
                 database.transaction { tx =>
                     tx.execute("UPDATE operations SET state='executing',revision=revision+1 WHERE run_id=? AND state='prepared'",
-                        [SqlParameter.Text(run.value)])
-                    tx.execute("UPDATE operation_state_registers SET state='executing',revision=revision+1 WHERE operation_id IN (SELECT id FROM operations WHERE run_id=?)",
                         [SqlParameter.Text(run.value)])
                 }
                 committedAmbiguous = true
@@ -440,8 +438,8 @@ func planExecutionBoundaryCase204(revoke: Bool, commitAmbiguous!: Bool = false):
             [SqlParameter.Text(run.value)])
         if (commitAmbiguous) {
             expect(revocation.committedAmbiguous && result.isError() && executor.calls == 0 && receipts.isEmpty() &&
-                database.query("SELECT o.id FROM operations o JOIN operation_state_registers s ON s.operation_id=o.id " +
-                    "WHERE o.run_id=? AND o.state='executing' AND s.state='executing'", [SqlParameter.Text(run.value)]).size == 1 &&
+                database.query("SELECT o.id FROM operations o " +
+                    "WHERE o.run_id=? AND o.state='executing'", [SqlParameter.Text(run.value)]).size == 1 &&
                 database.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='operation_execution_handoff'") == 0 &&
                 database.query("SELECT execution_id FROM plan_execution_sessions WHERE session_id=?", [SqlParameter.Text(session.value)]).size == 1,
                 "a lost admission return with real durable Executing and zero handoff refuses the not-started candidate without any detached receipt or state reinterpretation")

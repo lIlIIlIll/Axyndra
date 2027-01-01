@@ -1,8 +1,8 @@
 package agent_runtime
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.collection.*
 import std.deriving.*
@@ -168,7 +168,14 @@ public enum SemanticBatchCommitDecision {
 @Derive[Equatable]
 public enum ThreadTransitionKind {
     TurnStarted | ExternalInputCommitted | ItemCommitted | OperationResultCommitted |
+    RunSuspended | RunResumed |
     TurnCompleted | TurnFailed | TurnRecoveryRequired | RunCancelled | ModelLaneChanged
+}
+
+public enum ThreadRunCursor {
+    Idle(Int64)
+    | Active(RunBinding, Int64)
+    | Suspended(RunBinding, Int64)
 }
 
 // A Thread transition is the complete compare-and-swap unit presented to the
@@ -181,8 +188,11 @@ public class ThreadTransition {
     public let committedItem: ?ThreadItem
     public let committedItems: Array<ThreadItem>
     public let committedTurn: ?TurnRecord
-    public let operationReceipt: ?VNextOperationReceipt
-    public let nextRunState: String
+    public let operationReceipt: ?OperationReceipt
+    public let runTransition: ?RunTransition
+    public let runTransitionObservedAtMillis: Int64
+    public let suspensionReason: ?SuspensionReason
+    public let finalUsage: ?ExecutionUsage
     public let runLaneSnapshot: AgentValue
     public let modelLaneChange: ?RunModelLaneChange
     public let runContextSnapshot: AgentValue
@@ -204,8 +214,11 @@ public class ThreadTransition {
         committedItem!: ?ThreadItem = None,
         committedItems!: Array<ThreadItem> = [],
         committedTurn!: ?TurnRecord = None,
-        operationReceipt!: ?VNextOperationReceipt = None,
-        nextRunState!: String = "",
+        operationReceipt!: ?OperationReceipt = None,
+        runTransition!: ?RunTransition = None,
+        runTransitionObservedAtMillis!: Int64 = 0,
+        suspensionReason!: ?SuspensionReason = None,
+        finalUsage!: ?ExecutionUsage = None,
         runLaneSnapshot!: AgentValue = objectValue([]),
         modelLaneChange!: ?RunModelLaneChange = None,
         runContextSnapshot!: AgentValue = objectValue([]),
@@ -223,6 +236,9 @@ public class ThreadTransition {
         if (before.thread.id.value != after.thread.id.value ||
             after.thread.revision != before.thread.revision + 1) {
             throw IllegalArgumentException("thread transition must advance one matching revision")
+        }
+        if (runTransitionObservedAtMillis < 0) {
+            throw IllegalArgumentException("run transition timestamp must not be negative")
         }
         if (runLaneSnapshot.unifiedKind != ValueKind.Object ||
             runContextSnapshot.unifiedKind != ValueKind.Object ||
@@ -243,10 +259,13 @@ public class ThreadTransition {
         if ((kind == ThreadTransitionKind.ModelLaneChanged) != modelLaneChange.isSome()) {
             throw IllegalArgumentException("only the model-lane transition may replace its snapshot")
         }
+        if ((kind == ThreadTransitionKind.RunSuspended) != suspensionReason.isSome()) {
+            throw IllegalArgumentException("suspension reason is only valid on RunSuspended")
+        }
         match (kind) {
             case ThreadTransitionKind.ModelLaneChanged =>
                 if (!resolvedItems.isEmpty() || committedTurn.isSome() || operationReceipt.isSome() ||
-                    nextRunState != "" || !runLaneSnapshot.fields.isEmpty() ||
+                    runTransition.isSome() || !runLaneSnapshot.fields.isEmpty() ||
                     !runContextSnapshot.fields.isEmpty() || !runBudgetSnapshot.fields.isEmpty() ||
                     finishedAtMillis.isSome() || cancellationReason.isSome() ||
                     before.activeRunId.isNone() || after.activeRunId.isNone() ||
@@ -259,9 +278,42 @@ public class ThreadTransition {
                     throw IllegalArgumentException("model-lane change cannot alter canonical ownership or Items")
                 }
                 validateModelLaneChange(modelLaneChange.getOrThrow(), before.thread.id)
+            case ThreadTransitionKind.RunSuspended =>
+                if (!resolvedItems.isEmpty() || committedTurn.isSome() || operationReceipt.isSome() ||
+                    runTransition.isNone() || runTransition.getOrThrow().to != RunState.Suspended ||
+                    !legalRunTransition(runTransition.getOrThrow().from, runTransition.getOrThrow().to) ||
+                    !runLaneSnapshot.fields.isEmpty() ||
+                    !runContextSnapshot.fields.isEmpty() || !runBudgetSnapshot.fields.isEmpty() ||
+                    finishedAtMillis.isSome() || cancellationReason.isSome() ||
+                    before.activeRunId.isNone() || after.activeRunId.isNone() ||
+                    before.thread.activeTurnId.isNone() || after.thread.activeTurnId.isNone() ||
+                    before.activeRunId.getOrThrow().value != after.activeRunId.getOrThrow().value ||
+                    before.thread.activeTurnId.getOrThrow().value != after.thread.activeTurnId.getOrThrow().value ||
+                    before.activeEpoch != after.activeEpoch ||
+                    before.thread.nextItemOrdinal != after.thread.nextItemOrdinal ||
+                    before.nextResultSequence != after.nextResultSequence) {
+                    throw IllegalArgumentException("RunSuspended transition has inconsistent owner delta")
+                }
+            case ThreadTransitionKind.RunResumed =>
+                if (!resolvedItems.isEmpty() || committedTurn.isSome() || operationReceipt.isSome() ||
+                    runTransition.isNone() ||
+                    runTransition.getOrThrow().from != RunState.Suspended ||
+                    runTransition.getOrThrow().to != RunState.Running ||
+                    !runLaneSnapshot.fields.isEmpty() ||
+                    !runContextSnapshot.fields.isEmpty() ||
+                    finishedAtMillis.isSome() || cancellationReason.isSome() ||
+                    before.activeRunId.isNone() || after.activeRunId.isNone() ||
+                    before.thread.activeTurnId.isNone() || after.thread.activeTurnId.isNone() ||
+                    before.activeRunId.getOrThrow().value != after.activeRunId.getOrThrow().value ||
+                    before.thread.activeTurnId.getOrThrow().value != after.thread.activeTurnId.getOrThrow().value ||
+                    after.activeEpoch != before.activeEpoch + 1 ||
+                    before.thread.nextItemOrdinal != after.thread.nextItemOrdinal ||
+                    before.nextResultSequence != after.nextResultSequence) {
+                    throw IllegalArgumentException("RunResumed transition has inconsistent owner delta")
+                }
             case ThreadTransitionKind.ExternalInputCommitted =>
                 if (resolvedItems.size != 1 || committedTurn.isNone() ||
-                    operationReceipt.isSome() || nextRunState != "completed" ||
+                    operationReceipt.isSome() ||
                     finishedAtMillis.isNone() || cancellationReason.isSome() ||
                     !runLaneSnapshot.fields.isEmpty() || !runContextSnapshot.fields.isEmpty() ||
                     !runBudgetSnapshot.fields.isEmpty()) {
@@ -281,12 +333,17 @@ public class ThreadTransition {
                     throw IllegalArgumentException("only Turn start may carry its committed Turn")
                 }
                 if (kind == ThreadTransitionKind.ItemCommitted &&
-                    (!runLaneSnapshot.fields.isEmpty() || !runContextSnapshot.fields.isEmpty() ||
-                    !runBudgetSnapshot.fields.isEmpty())) {
-                    throw IllegalArgumentException("ordinary Item cannot change Run launch snapshot")
+                    (runTransition.isSome() || !runLaneSnapshot.fields.isEmpty() ||
+                    !runContextSnapshot.fields.isEmpty() || !runBudgetSnapshot.fields.isEmpty())) {
+                    throw IllegalArgumentException("ordinary Item cannot change Run launch snapshot or state")
                 }
                 validateItemCursorDelta(kind, before, after, resolvedItems)
                 if (kind == ThreadTransitionKind.TurnStarted) {
+                    if (runTransition.isNone() ||
+                        runTransition.getOrThrow().from != RunState.Created ||
+                        !legalRunTransition(runTransition.getOrThrow().from, runTransition.getOrThrow().to)) {
+                        throw IllegalArgumentException("TurnStarted requires a legal initial RunTransition from Created")
+                    }
                     validateTurnStartDelta(
                         before, after, committedTurn.getOrThrow(), resolvedItems[0]
                     )
@@ -295,6 +352,9 @@ public class ThreadTransition {
                 if (committedTurn.isSome()) {
                     throw IllegalArgumentException("operation transition cannot create a Turn")
                 }
+                if (runTransition.isSome()) {
+                    throw IllegalArgumentException("operation commit cannot mutate Run lifecycle state directly")
+                }
                 if (resolvedItems.size != 1) {
                     throw IllegalArgumentException("operation transition requires one ToolResult")
                 }
@@ -302,8 +362,7 @@ public class ThreadTransition {
                 let receipt = operationReceipt.getOrThrow()
                 match (item.content) {
                     case ThreadItemContent.ToolResult(_, operationId, receiptId, _, _) =>
-                        if (operationId.value != receipt.operationId.value || receiptId != receipt.receiptId ||
-                            nextRunState.trimAscii() == "") {
+                        if (operationId.value != receipt.operationId.value || receiptId != receipt.receiptId) {
                             throw IllegalArgumentException("operation transition receipt does not match ToolResult")
                         }
                     case _ => throw IllegalArgumentException("operation transition requires a ToolResult")
@@ -311,10 +370,22 @@ public class ThreadTransition {
                 validateItemCursorDelta(kind, before, after, [item])
             case _ =>
                 if (!resolvedItems.isEmpty() || committedTurn.isSome() ||
-                    operationReceipt.isSome() || nextRunState != "" ||
+                    operationReceipt.isSome() ||
                     !runLaneSnapshot.fields.isEmpty() || !runContextSnapshot.fields.isEmpty() ||
                     !runBudgetSnapshot.fields.isEmpty()) {
                     throw IllegalArgumentException("settlement transition cannot carry an item or receipt")
+                }
+                let expectedTerminal = match (kind) {
+                    case ThreadTransitionKind.TurnCompleted => RunState.Completed
+                    case ThreadTransitionKind.TurnFailed => RunState.Failed
+                    case ThreadTransitionKind.TurnRecoveryRequired => RunState.RecoveryRequired
+                    case ThreadTransitionKind.RunCancelled => RunState.Cancelled
+                    case _ => throw IllegalArgumentException("unexpected settlement transition kind")
+                }
+                if (runTransition.isNone() ||
+                    runTransition.getOrThrow().to != expectedTerminal ||
+                    !legalRunTransition(runTransition.getOrThrow().from, runTransition.getOrThrow().to)) {
+                    throw IllegalArgumentException("settlement transition requires a legal terminal RunTransition")
                 }
                 if (before.thread.activeTurnId.isNone() || before.activeRunId.isNone() ||
                     after.thread.activeTurnId.isSome() || after.activeRunId.isSome() ||
@@ -369,7 +440,10 @@ public class ThreadTransition {
         this.committedItems = resolvedItems
         this.committedTurn = committedTurn
         this.operationReceipt = operationReceipt
-        this.nextRunState = nextRunState
+        this.runTransition = runTransition
+        this.runTransitionObservedAtMillis = runTransitionObservedAtMillis
+        this.suspensionReason = suspensionReason
+        this.finalUsage = finalUsage
         this.runLaneSnapshot = runLaneSnapshot
         this.modelLaneChange = modelLaneChange
         this.runContextSnapshot = runContextSnapshot
@@ -457,7 +531,7 @@ func validateTurnStartDelta(
 
 public interface ThreadCommitSink {
     func commit(transition: ThreadTransition): Result<Unit>
-    func recordOperationReceipt(runId: RunId, receipt: VNextOperationReceipt): Result<Unit>
+    func recordOperationReceipt(runId: RunId, receipt: OperationReceipt): Result<Unit>
     func recordRunTransition(
         threadId: ThreadId,
         turnId: SemanticTurnId,
@@ -481,7 +555,7 @@ public class InMemoryThreadCommitSink <: ThreadCommitSink {
         }
         Result.Ok(())
     }
-    public func recordOperationReceipt(runId: RunId, receipt: VNextOperationReceipt): Result<Unit> {
+    public func recordOperationReceipt(runId: RunId, receipt: OperationReceipt): Result<Unit> {
         let _ = runId.value
         let _ = receipt.receiptId
         Result.Ok(())
@@ -519,10 +593,8 @@ public class ThreadCoordinator {
     private var status: ThreadStatus
     private var revision: Int64
     private var nextItemOrdinal: Int64
-    private var activeTurnId: ?SemanticTurnId
-    private var activeRunId: ?RunId
-    private var activeEpoch: Int64
-    private var nextResultSequence: Int64
+    private var cursor: ThreadRunCursor
+    private var runTransitionSequence: Int64 = 0
     private let turns = ArrayList<TurnRecord>()
     private let items = ArrayList<ThreadItem>()
     private let turnIds = HashSet<String>()
@@ -533,6 +605,79 @@ public class ThreadCoordinator {
     private var queuedInputCacheCustody113: ?ArrayList<QueuedInputCacheCustody113> = None<ArrayList<QueuedInputCacheCustody113>>
     private var queuedInputCachePreparingPayment113: ?LogicalJsonOwnerReservation = None<LogicalJsonOwnerReservation>
 
+    private func activeBindingLocked(): ?RunBinding {
+        match (cursor) {
+            case ThreadRunCursor.Active(binding, _) => Some(binding)
+            case ThreadRunCursor.Suspended(_, _) => None
+            case ThreadRunCursor.Idle(_) => None
+        }
+    }
+    private func openBindingLocked(): ?RunBinding {
+        match (cursor) {
+            case ThreadRunCursor.Active(binding, _) => Some(binding)
+            case ThreadRunCursor.Suspended(binding, _) => Some(binding)
+            case ThreadRunCursor.Idle(_) => None
+        }
+    }
+    private func suspendedBindingLocked(): ?RunBinding {
+        match (cursor) {
+            case ThreadRunCursor.Suspended(binding, _) => Some(binding)
+            case _ => None
+        }
+    }
+    private func activeTurnIdLocked(): ?SemanticTurnId {
+        match (cursor) {
+            case ThreadRunCursor.Active(binding, _) => Some(binding.turnId)
+            case ThreadRunCursor.Suspended(binding, _) => Some(binding.turnId)
+            case ThreadRunCursor.Idle(_) => None
+        }
+    }
+    private func activeRunIdLocked(): ?RunId {
+        match (cursor) {
+            case ThreadRunCursor.Active(binding, _) => Some(binding.runId)
+            case ThreadRunCursor.Suspended(binding, _) => Some(binding.runId)
+            case ThreadRunCursor.Idle(_) => None
+        }
+    }
+    private func activeEpochLocked(): Int64 {
+        match (cursor) {
+            case ThreadRunCursor.Active(binding, _) => binding.epoch
+            case ThreadRunCursor.Suspended(binding, _) => binding.epoch
+            case ThreadRunCursor.Idle(lastEpoch) => lastEpoch
+        }
+    }
+    private func nextResultSequenceLocked(): Int64 {
+        match (cursor) {
+            case ThreadRunCursor.Active(_, seq) => seq
+            case ThreadRunCursor.Suspended(_, seq) => seq
+            case ThreadRunCursor.Idle(_) => 1
+        }
+    }
+    private func advanceResultSequenceLocked(delta: Int64): Unit {
+        match (cursor) {
+            case ThreadRunCursor.Active(binding, seq) =>
+                cursor = ThreadRunCursor.Active(binding, seq + delta)
+            case ThreadRunCursor.Suspended(_, _) =>
+                throw IllegalStateException("cannot advance result sequence while run is suspended")
+            case ThreadRunCursor.Idle(_) =>
+                throw IllegalStateException("cannot advance result sequence while thread is idle")
+        }
+    }
+
+    public func lastRunTransitionSequence(): Int64 {
+        lock.lock()
+        try { runTransitionSequence } finally { lock.unlock() }
+    }
+
+    public func isSuspended(): Bool {
+        lock.lock()
+        try { suspendedBindingLocked().isSome() } finally { lock.unlock() }
+    }
+
+    public func suspendedBinding(): ?RunBinding {
+        lock.lock()
+        try { suspendedBindingLocked() } finally { lock.unlock() }
+    }
 
     public init(threadId: ThreadId, workspaceId: String, commitSink: ThreadCommitSink) {
         if (workspaceId.trimAscii() == "") {
@@ -544,13 +689,16 @@ public class ThreadCoordinator {
         this.status = ThreadStatus.Open
         this.revision = 0
         this.nextItemOrdinal = 1
-        this.activeTurnId = None
-        this.activeRunId = None
-        this.activeEpoch = 0
-        this.nextResultSequence = 1
+        this.cursor = ThreadRunCursor.Idle(0)
+        this.runTransitionSequence = 0
     }
 
-    public init(snapshot: AgentThreadSnapshot, commitSink: ThreadCommitSink) {
+    public init(
+        snapshot: AgentThreadSnapshot,
+        commitSink: ThreadCommitSink,
+        initialSuspended!: Bool = false,
+        initialRunTransitionSequence!: Int64 = 0
+    ) {
         validateSnapshot(snapshot)
         this.commitSink = commitSink
         this.threadId = snapshot.thread.id
@@ -558,10 +706,17 @@ public class ThreadCoordinator {
         this.status = snapshot.thread.status
         this.revision = snapshot.thread.revision
         this.nextItemOrdinal = snapshot.thread.nextItemOrdinal
-        this.activeTurnId = snapshot.thread.activeTurnId
-        this.activeRunId = snapshot.activeRunId
-        this.activeEpoch = snapshot.activeEpoch
-        this.nextResultSequence = snapshot.nextResultSequence
+        this.runTransitionSequence = if (initialRunTransitionSequence >= 0) { initialRunTransitionSequence } else { 0 }
+        this.cursor = match ((snapshot.thread.activeTurnId, snapshot.activeRunId)) {
+            case (Some(turnId), Some(runId)) =>
+                let binding = RunBinding(snapshot.thread.id, turnId, runId, snapshot.activeEpoch)
+                if (initialSuspended) {
+                    ThreadRunCursor.Suspended(binding, snapshot.nextResultSequence)
+                } else {
+                    ThreadRunCursor.Active(binding, snapshot.nextResultSequence)
+                }
+            case _ => ThreadRunCursor.Idle(snapshot.activeEpoch)
+        }
         for (turn in snapshot.turns) {
             turns.add(turn)
             turnIds.add(turn.id.value)
@@ -716,7 +871,9 @@ public class ThreadCoordinator {
         continuationAdmission!: ?ContinuationRunAdmission = None,
         continuationRequest!: AgentValue = nullValue(),
         queuedInitiator113!: ?QueuedRunInitiatorData113 = None<QueuedRunInitiatorData113>,
-        queuedInputPayment113!: ?LogicalJsonOwnerReservation = None<LogicalJsonOwnerReservation>
+        queuedInputPayment113!: ?LogicalJsonOwnerReservation = None<LogicalJsonOwnerReservation>,
+        initialRunTransition!: ?RunTransition = None,
+        initialRunTransitionAtMillis!: Int64 = 0
     ): Result<AgentThreadSnapshot> {
         var input = lane159.ownedSnapshotValue159()
         if (input.isNone()) {
@@ -727,7 +884,9 @@ public class ThreadCoordinator {
                 internalModelMaintenance: internalModelMaintenance, managedJobOrigin: managedJobOrigin,
                 continuationAdmission: continuationAdmission, continuationRequest: continuationRequest,
                 queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113,
-                runLaneSnapshot: modelLaneSnapshotValue(lane159))
+                runLaneSnapshot: modelLaneSnapshotValue(lane159),
+                initialRunTransition: initialRunTransition,
+                initialRunTransitionAtMillis: initialRunTransitionAtMillis)
         }
         // The private helper owns every raw DOM/transition/SQL frame. It returns
         // only the original Thread snapshot or original failure value.
@@ -737,7 +896,10 @@ public class ThreadCoordinator {
                 hostServiceOrigin: hostServiceOrigin, externalOrigin: externalOrigin,
                 internalModelMaintenance: internalModelMaintenance, managedJobOrigin: managedJobOrigin,
                 continuationAdmission: continuationAdmission, continuationRequest: continuationRequest,
-                queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113, lane159: lane159, input159: input.getOrThrow())
+                queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113,
+                initialRunTransition: initialRunTransition,
+                initialRunTransitionAtMillis: initialRunTransitionAtMillis,
+                lane159: lane159, input159: input.getOrThrow())
         match (result) {
             case Result.Ok(_) =>
                 let payments = input.getOrThrow().detachReturnedFrame159()
@@ -766,6 +928,8 @@ public class ThreadCoordinator {
         continuationRequest!: AgentValue = nullValue(),
         queuedInitiator113!: ?QueuedRunInitiatorData113 = None<QueuedRunInitiatorData113>,
         queuedInputPayment113!: ?LogicalJsonOwnerReservation = None<LogicalJsonOwnerReservation>,
+        initialRunTransition!: ?RunTransition = None,
+        initialRunTransitionAtMillis!: Int64 = 0,
         input159!: OwnedModelLaneSnapshot159
     ): Result<AgentThreadSnapshot> {
         let _ = lane159
@@ -776,6 +940,8 @@ public class ThreadCoordinator {
                 internalModelMaintenance: internalModelMaintenance, managedJobOrigin: managedJobOrigin,
                 continuationAdmission: continuationAdmission, continuationRequest: continuationRequest,
                 queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113,
+                initialRunTransition: initialRunTransition,
+                initialRunTransitionAtMillis: initialRunTransitionAtMillis,
             runLaneSnapshot: input159.value159(), laneInput159: Some(input159))
     }
 
@@ -809,6 +975,8 @@ public class ThreadCoordinator {
         continuationRequest!: AgentValue = nullValue(),
         queuedInitiator113!: ?QueuedRunInitiatorData113 = None<QueuedRunInitiatorData113>,
         queuedInputPayment113!: ?LogicalJsonOwnerReservation = None<LogicalJsonOwnerReservation>,
+        initialRunTransition!: ?RunTransition = None,
+        initialRunTransitionAtMillis!: Int64 = 0,
         laneInput159!: ?OwnedModelLaneSnapshot159 = None<OwnedModelLaneSnapshot159>
     ): Result<AgentThreadSnapshot> {
         lock.lock()
@@ -859,7 +1027,7 @@ public class ThreadCoordinator {
                     "Turn initiator does not match its host-owned origin"
                 )
             }
-            if (activeTurnId.isSome()) {
+            if (activeTurnIdLocked().isSome()) {
                 return threadConflict(
                     "thread.turn_already_active",
                     "thread already has an active semantic turn"
@@ -871,7 +1039,8 @@ public class ThreadCoordinator {
             if (containsItemIdLocked(userItemId)) {
                 return threadConflict("thread.duplicate_item", "item id already exists")
             }
-            if (revision == Int64.Max || nextItemOrdinal == Int64.Max || activeEpoch == Int64.Max) {
+            let currentEpoch = activeEpochLocked()
+            if (revision == Int64.Max || nextItemOrdinal == Int64.Max || currentEpoch == Int64.Max) {
                 return threadConflict("thread.sequence_exhausted", "thread sequence is exhausted")
             }
             match (queuedInitiator113) {
@@ -883,8 +1052,8 @@ public class ThreadCoordinator {
                     return threadConflict("thread.queued_payment_unbound", "DATA payment is not an input admission") }
             }
             let before = transitionSnapshotLocked()
-            activeEpoch += 1
-            nextResultSequence = 1
+            let nextEpoch = currentEpoch + 1
+            let binding = RunBinding(threadId, turnId, runId, nextEpoch)
             let turn = TurnRecord(
                 turnId,
                 threadId,
@@ -916,12 +1085,20 @@ public class ThreadCoordinator {
                 },
                 createdAtMillis: createdAtMillis
             )
+            let effectiveInitialTransition = match (initialRunTransition) {
+                case Some(rt) => rt
+                case None => RunTransition(1, RunState.Created, RunState.Running, "turn_started")
+            }
+            let effectiveInitialAt = if (initialRunTransitionAtMillis > 0) {
+                initialRunTransitionAtMillis
+            } else {
+                createdAtMillis
+            }
             turns.add(turn)
             items.add(item)
             turnIds.add(turn.id.value)
             itemIds.add(item.id.value)
-            activeTurnId = Some(turnId)
-            activeRunId = Some(runId)
+            cursor = ThreadRunCursor.Active(binding, 1)
             nextItemOrdinal += 1
             revision += 1
             let after = transitionSnapshotLocked()
@@ -929,13 +1106,17 @@ public class ThreadCoordinator {
                 ThreadTransitionKind.TurnStarted, before, after,
                 committedItem: Some(item),
                 committedTurn: Some(turn),
+                runTransition: Some(effectiveInitialTransition),
+                runTransitionObservedAtMillis: effectiveInitialAt,
                 runLaneSnapshot: runLaneSnapshot,
                 runContextSnapshot: runContextSnapshot,
                 runBudgetSnapshot: runBudgetSnapshot,
                 executionLaneId: executionLaneId, continuationAdmission: continuationAdmission, continuationRequest: continuationRequest,
                 queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113
             ), laneInput159)) {
-                case Result.Ok(_) => Result.Ok(snapshotLocked())
+                case Result.Ok(_) =>
+                    runTransitionSequence = effectiveInitialTransition.sequence
+                    Result.Ok(snapshotLocked())
                 case Result.Err(error) =>
                     turns.remove(at: turns.size - 1)
                     items.remove(at: items.size - 1)
@@ -952,14 +1133,15 @@ public class ThreadCoordinator {
     // Package-internal. Only AgentThreadRuntime calls this after checking its
     // non-deserializable live admission and exact active Run/epoch.
     func commitExternalCall(envelope: ResultEnvelope): SemanticCommitDecision {
-        commitWorkerResult(envelope, None, "", ownedDirectOriginAllowed: true)
+        commitWorkerResult(envelope, None, ownedDirectOriginAllowed: true)
     }
 
     func validateContextReadParent(parent: ?OperationRootSource): Result<Unit> {
         lock.lock()
         try {
-            if (activeTurnId.isNone() || activeRunId.isNone()) {
-                return Result.Err(threadError("context.read_owner_inactive", "context read has no active canonical Run"))
+            let binding = match (activeBindingLocked()) {
+                case Some(value) => value
+                case None => return Result.Err(threadError("context.read_owner_inactive", "context read has no active canonical Run"))
             }
             match (parent) {
                 case None => if (!pendingToolCallIds.isEmpty()) {
@@ -970,8 +1152,8 @@ public class ThreadCoordinator {
                     let expected = match (value) { case OperationRootSource.Committed(root) => ToolCall(root.block.callId, root.block.name, root.block.arguments)
                         case OperationRootSource.Direct(root) => root.call }
                     for (item in items where item.id.value == value.itemId().value) {
-                        if (item.turnId.value != activeTurnId.getOrThrow().value || item.provenance.runId.isNone() ||
-                            item.provenance.runId.getOrThrow().value != activeRunId.getOrThrow().value ||
+                        if (item.turnId.value != binding.turnId.value || item.provenance.runId.isNone() ||
+                            item.provenance.runId.getOrThrow().value != binding.runId.value ||
                             !pendingToolCallIds.contains(value.callId())) { break }
                         let originMatches = match (value) {
                             case OperationRootSource.Committed(_) => item.provenance.operationId.isNone() && item.provenance.directOrigin.isNone()
@@ -992,7 +1174,7 @@ public class ThreadCoordinator {
     }
 
     func commitContextReadCall(envelope: ResultEnvelope): SemanticCommitDecision {
-        commitWorkerResult(envelope, None, "", contextReadAllowed: true)
+        commitWorkerResult(envelope, None, contextReadAllowed: true)
     }
 
     private func contextReadParentStillPendingLocked(envelope: ResultEnvelope): Bool {
@@ -1015,7 +1197,7 @@ public class ThreadCoordinator {
     }
 
     func commitHostServiceCall(envelope: ResultEnvelope): SemanticCommitDecision {
-        commitWorkerResult(envelope, None, "", ownedDirectOriginAllowed: true)
+        commitWorkerResult(envelope, None, ownedDirectOriginAllowed: true)
     }
 
     private func matchesOwnedDirectInitiatorLocked(envelope: ResultEnvelope): Bool {
@@ -1039,7 +1221,7 @@ public class ThreadCoordinator {
     }
 
     public func commit(envelope: ResultEnvelope): SemanticCommitDecision {
-        commitWorkerResult(envelope, None, "")
+        commitWorkerResult(envelope, None)
     }
 
     // User steering/follow-up is an explicit coordinator command, never a
@@ -1055,9 +1237,14 @@ public class ThreadCoordinator {
     ): Result<ThreadItem> {
         lock.lock()
         try {
-            if (activeTurnId.isNone() || activeRunId.isNone() ||
-                activeTurnId.getOrThrow().value != turnId.value ||
-                activeRunId.getOrThrow().value != runId.value) {
+            let binding = match (activeBindingLocked()) {
+                case Some(value) => value
+                case None => return threadConflict(
+                    "thread.user_input_wrong_owner",
+                    "user input does not belong to the active Turn and Run"
+                )
+            }
+            if (binding.turnId.value != turnId.value || binding.runId.value != runId.value) {
                 return threadConflict(
                     "thread.user_input_wrong_owner",
                     "user input does not belong to the active Turn and Run"
@@ -1089,7 +1276,7 @@ public class ThreadCoordinator {
                 case None => ()
             }
             if (revision == Int64.Max || nextItemOrdinal == Int64.Max ||
-                nextResultSequence == Int64.Max) {
+                nextResultSequenceLocked() == Int64.Max) {
                 return threadConflict(
                     "thread.sequence_exhausted", "thread sequence is exhausted"
                 )
@@ -1102,7 +1289,7 @@ public class ThreadCoordinator {
             items.add(item)
             itemIds.add(item.id.value)
             nextItemOrdinal += 1
-            nextResultSequence += 1
+            advanceResultSequenceLocked(1)
             revision += 1
             let after = transitionSnapshotLocked()
             let transition = try {
@@ -1148,10 +1335,10 @@ public class ThreadCoordinator {
             if (status != ThreadStatus.Open) {
                 return threadConflict("thread.closed", "closed thread cannot accept external input")
             }
-            if (activeTurnId.isSome() || activeRunId.isSome()) {
+            if (openBindingLocked().isSome()) {
                 return threadConflict(
                     "thread.external_input_owner_active",
-                    "external input must join the active Run instead of creating another owner"
+                    "external input must join the active or suspended Run instead of creating another owner"
                 )
             }
             if (threadItemKind(content) != ItemKind.UserMessage) {
@@ -1178,13 +1365,14 @@ public class ThreadCoordinator {
                     "external input must identify its delivery Run"
                 )
             }
+            let currentEpoch = activeEpochLocked()
             if (revision == Int64.Max || nextItemOrdinal == Int64.Max ||
-                activeEpoch == Int64.Max) {
+                currentEpoch == Int64.Max) {
                 return threadConflict("thread.sequence_exhausted", "thread sequence is exhausted")
             }
             let before = transitionSnapshotLocked()
-            activeEpoch += 1
-            nextResultSequence = 1
+            let previousCursor = cursor
+            cursor = ThreadRunCursor.Idle(currentEpoch + 1)
             let turn = TurnRecord(
                 turnId, threadId, turns.size + 1, TurnState.Completed, itemId
             )
@@ -1203,7 +1391,7 @@ public class ThreadCoordinator {
                 ThreadTransition(
                     ThreadTransitionKind.ExternalInputCommitted, before, after,
                     committedItem: Some(item), committedTurn: Some(turn),
-                    nextRunState: "completed", finishedAtMillis: Some(createdAtMillis)
+                    finishedAtMillis: Some(createdAtMillis)
                 )
             } catch (error: Exception) {
                 turns.remove(at: turns.size - 1)
@@ -1211,6 +1399,7 @@ public class ThreadCoordinator {
                 turnIds.remove(turn.id.value)
                 itemIds.remove(item.id.value)
                 restoreCursorLocked(before)
+                cursor = previousCursor
                 return threadConflict("thread.invalid_transition", error.message)
             }
             match (persistLocked(transition)) {
@@ -1221,6 +1410,7 @@ public class ThreadCoordinator {
                     turnIds.remove(turn.id.value)
                     itemIds.remove(item.id.value)
                     restoreCursorLocked(before)
+                    cursor = previousCursor
                     Result.Err(error)
             }
         } finally {
@@ -1244,7 +1434,7 @@ public class ThreadCoordinator {
                     "host service Runs cannot commit model result batches"))
             }
             if (nextItemOrdinal > Int64.Max - envelope.drafts.size ||
-                nextResultSequence > Int64.Max - envelope.drafts.size ||
+                nextResultSequenceLocked() > Int64.Max - envelope.drafts.size ||
                 revision == Int64.Max) {
                 return SemanticBatchCommitDecision.Rejected(threadError(
                     "thread.sequence_exhausted", "thread sequence is exhausted"
@@ -1313,7 +1503,7 @@ public class ThreadCoordinator {
                 itemIds.add(item.id.value)
             }
             nextItemOrdinal += committed.size
-            nextResultSequence += committed.size
+            advanceResultSequenceLocked(committed.size)
             revision += 1
             rebuildPendingToolCallsLocked()
             let after = transitionSnapshotLocked()
@@ -1344,18 +1534,17 @@ public class ThreadCoordinator {
 
     public func commitOperationResult(
         envelope: ResultEnvelope,
-        receipt: VNextOperationReceipt,
-        nextRunState: String,
+        receipt: OperationReceipt,
         ownedCanonicalParent!: ?OwnedCanonicalParentCommit = None
     ): SemanticCommitDecision {
-        commitWorkerResult(envelope, Some(receipt), nextRunState,ownedCanonicalParent:ownedCanonicalParent)
+        commitWorkerResult(envelope, Some(receipt), ownedCanonicalParent: ownedCanonicalParent)
     }
 
     // A Receipt is external-world evidence, not semantic conversation state.
     // It remains recordable even after the originating Run has become stale.
     public func recordOperationReceipt(
         runId: RunId,
-        receipt: VNextOperationReceipt
+        receipt: OperationReceipt
     ): Result<Unit> {
         lock.lock()
         try {
@@ -1382,10 +1571,25 @@ public class ThreadCoordinator {
     ): Result<Unit> {
         lock.lock()
         try {
+            match (validateActiveLocked(turnId, runId, epoch)) {
+                case Some(error) => return Result.Err(error)
+                case None => ()
+            }
+            if (!legalRunTransition(transition.from, transition.to)) {
+                return Result.Err(AgentError(
+                    AgentErrorKind.Conflict,
+                    "run.invalid_transition",
+                    "illegal Run lifecycle transition"
+                ))
+            }
             try {
-                commitSink.recordRunTransition(
+                let result = commitSink.recordRunTransition(
                     threadId, turnId, runId, epoch, transition, observedAtMillis
                 )
+                if (result.isOk() && transition.sequence > runTransitionSequence) {
+                    runTransitionSequence = transition.sequence
+                }
+                result
             } catch (error: Exception) {
                 Result.Err(AgentError(
                     AgentErrorKind.RecoveryRequired,
@@ -1424,8 +1628,7 @@ public class ThreadCoordinator {
 
     private func commitWorkerResult(
         envelope: ResultEnvelope,
-        receipt: ?VNextOperationReceipt,
-        nextRunState: String,
+        receipt: ?OperationReceipt,
         ownedDirectOriginAllowed!: Bool = false, contextReadAllowed!: Bool = false,
         ownedCanonicalParent!: ?OwnedCanonicalParentCommit = None
     ): SemanticCommitDecision {
@@ -1501,7 +1704,7 @@ public class ThreadCoordinator {
                 ))
             }
             if (revision == Int64.Max || nextItemOrdinal == Int64.Max ||
-                nextResultSequence == Int64.Max) {
+                nextResultSequenceLocked() == Int64.Max) {
                 return SemanticCommitDecision.Rejected(threadError(
                     "thread.sequence_exhausted", "thread sequence is exhausted"
                 ))
@@ -1524,7 +1727,7 @@ public class ThreadCoordinator {
             itemIds.add(item.id.value)
             indexCommittedItemLocked(item.content)
             nextItemOrdinal += 1
-            nextResultSequence += 1
+            advanceResultSequenceLocked(1)
             revision += 1
             let after = transitionSnapshotLocked()
             let transition = try {
@@ -1535,8 +1738,7 @@ public class ThreadCoordinator {
                         after,
                         committedItem: Some(item),
                         operationReceipt: receipt,
-                        nextRunState: nextRunState,
-                        ownedCanonicalParent:ownedCanonicalParent
+                        ownedCanonicalParent: ownedCanonicalParent
                     )
                 } else {
                     ThreadTransition(
@@ -1555,10 +1757,6 @@ public class ThreadCoordinator {
             match (persistLocked(transition)) {
                 case Result.Ok(_) =>
                     if (ownedCanonicalParent.isSome() && ownedCanonicalHistory.isSome()) {
-                        // The SAME original canonical transaction proved this
-                        // exact result. Remove the coordinator's large alias;
-                        // returned commit/transition/envelope frames remain
-                        // paid by the Kernel backing until they really end.
                         let index = ownedCanonicalHistory.getOrThrow()
                         let lease = ownedCanonicalParent.getOrThrow().actualPayloadLease()
                         index.records.add(OwnedCanonicalResultRetirement(threadId, item.id, revision, lease, index.readback))
@@ -1575,15 +1773,113 @@ public class ThreadCoordinator {
         }
     }
 
+    public func suspendRun(
+        binding: RunBinding,
+        transition: RunTransition,
+        reason: SuspensionReason,
+        observedAtMillis: Int64,
+        finalUsage!: ?ExecutionUsage = None
+    ): Result<AgentThreadSnapshot> {
+        lock.lock()
+        try {
+            match (validateActiveLocked(binding.turnId, binding.runId, binding.epoch)) {
+                case Some(error) => return Result.Err(error)
+                case None => ()
+            }
+            if (revision == Int64.Max) {
+                return threadConflict("thread.sequence_exhausted", "thread sequence is exhausted")
+            }
+            let before = transitionSnapshotLocked()
+            let seq = nextResultSequenceLocked()
+            let previousCursor = cursor
+            cursor = ThreadRunCursor.Suspended(binding, seq)
+            revision += 1
+            let after = transitionSnapshotLocked()
+            match (persistLocked(ThreadTransition(
+                ThreadTransitionKind.RunSuspended, before, after,
+                runTransition: Some(transition),
+                runTransitionObservedAtMillis: observedAtMillis,
+                suspensionReason: Some(reason),
+                finalUsage: finalUsage
+            ))) {
+                case Result.Ok(_) =>
+                    if (transition.sequence > runTransitionSequence) {
+                        runTransitionSequence = transition.sequence
+                    }
+                    Result.Ok(snapshotLocked())
+                case Result.Err(error) =>
+                    restoreCursorLocked(before)
+                    cursor = previousCursor
+                    Result.Err(error)
+            }
+        } finally { lock.unlock() }
+    }
+
+    public func resumeSuspendedRun(
+        turnId: SemanticTurnId,
+        runId: RunId,
+        expectedEpoch: Int64,
+        transition: RunTransition,
+        observedAtMillis: Int64,
+        expandedBudgetSnapshot!: AgentValue = objectValue([])
+    ): Result<AgentThreadSnapshot> {
+        lock.lock()
+        try {
+            let suspended = match (suspendedBindingLocked()) {
+                case Some(value) => value
+                case None => return threadConflict("thread.not_suspended", "thread has no suspended run to resume")
+            }
+            if (suspended.turnId.value != turnId.value) {
+                return threadConflict("thread.stale_turn", "turn is no longer suspended")
+            }
+            if (suspended.runId.value != runId.value) {
+                return threadConflict("thread.stale_run", "run is no longer suspended")
+            }
+            if (expectedEpoch != suspended.epoch) {
+                return threadConflict("thread.stale_epoch", "suspended run epoch does not match")
+            }
+            if (revision == Int64.Max || expectedEpoch == Int64.Max) {
+                return threadConflict("thread.sequence_exhausted", "thread sequence is exhausted")
+            }
+            let before = transitionSnapshotLocked()
+            let seq = nextResultSequenceLocked()
+            let previousCursor = cursor
+            cursor = ThreadRunCursor.Active(
+                RunBinding(threadId, turnId, runId, expectedEpoch + 1), seq
+            )
+            revision += 1
+            let after = transitionSnapshotLocked()
+            match (persistLocked(ThreadTransition(
+                ThreadTransitionKind.RunResumed, before, after,
+                runTransition: Some(transition),
+                runTransitionObservedAtMillis: observedAtMillis,
+                runBudgetSnapshot: expandedBudgetSnapshot
+            ))) {
+                case Result.Ok(_) =>
+                    if (transition.sequence > runTransitionSequence) {
+                        runTransitionSequence = transition.sequence
+                    }
+                    Result.Ok(snapshotLocked())
+                case Result.Err(error) =>
+                    restoreCursorLocked(before)
+                    cursor = previousCursor
+                    Result.Err(error)
+            }
+        } finally { lock.unlock() }
+    }
+
     public func completeTurn(
         turnId: SemanticTurnId,
         runId: RunId,
         epoch: Int64,
-        finishedAtMillis!: ?Int64 = None
+        finishedAtMillis!: ?Int64 = None,
+        terminalTransition!: ?RunTransition = None,
+        finalUsage!: ?ExecutionUsage = None
     ): Result<AgentThreadSnapshot> {
         settleTurn(
             turnId, runId, epoch, TurnState.Completed, ThreadTransitionKind.TurnCompleted,
-            finishedAtMillis: finishedAtMillis
+            finishedAtMillis: finishedAtMillis, terminalTransition: terminalTransition,
+            finalUsage: finalUsage
         )
     }
 
@@ -1591,11 +1887,14 @@ public class ThreadCoordinator {
         turnId: SemanticTurnId,
         runId: RunId,
         epoch: Int64,
-        finishedAtMillis!: ?Int64 = None
+        finishedAtMillis!: ?Int64 = None,
+        terminalTransition!: ?RunTransition = None,
+        finalUsage!: ?ExecutionUsage = None
     ): Result<AgentThreadSnapshot> {
         settleTurn(
             turnId, runId, epoch, TurnState.Failed, ThreadTransitionKind.TurnFailed,
-            finishedAtMillis: finishedAtMillis
+            finishedAtMillis: finishedAtMillis, terminalTransition: terminalTransition,
+            finalUsage: finalUsage
         )
     }
 
@@ -1603,23 +1902,29 @@ public class ThreadCoordinator {
         turnId: SemanticTurnId,
         runId: RunId,
         epoch: Int64,
-        finishedAtMillis!: ?Int64 = None
+        finishedAtMillis!: ?Int64 = None,
+        terminalTransition!: ?RunTransition = None,
+        finalUsage!: ?ExecutionUsage = None
     ): Result<AgentThreadSnapshot> {
         settleTurn(
             turnId, runId, epoch, TurnState.Failed,
             ThreadTransitionKind.TurnRecoveryRequired,
-            finishedAtMillis: finishedAtMillis
+            finishedAtMillis: finishedAtMillis, terminalTransition: terminalTransition,
+            finalUsage: finalUsage
         )
     }
 
     public func cancelRun(
         runId: RunId,
         finishedAtMillis!: ?Int64 = None,
-        cancellationReason!: ?String = None
+        cancellationReason!: ?String = None,
+        terminalTransition!: ?RunTransition = None,
+        expectedEpoch!: ?Int64 = None,
+        finalUsage!: ?ExecutionUsage = None
     ): Result<AgentThreadSnapshot> {
         lock.lock()
         try {
-            let turnId = match (activeTurnId) {
+            let binding = match (openBindingLocked()) {
                 case Some(value) => value
                 case None => return threadConflict(
                     "thread.no_active_turn", "thread has no active turn to cancel"
@@ -1631,35 +1936,50 @@ public class ThreadCoordinator {
                     "Run cannot cancel before every canonical ToolCall has a terminal ToolResult"
                 )
             }
-            let currentRun = match (activeRunId) {
-                case Some(value) => value
-                case None => return threadConflict(
-                    "thread.no_active_run", "thread has no active run to cancel"
-                )
-            }
-            if (currentRun.value != runId.value) {
+            if (binding.runId.value != runId.value) {
                 return threadConflict("thread.stale_cancel", "cancel targets a stale run")
             }
-            if (revision == Int64.Max || activeEpoch == Int64.Max) {
+            if (let Some(expected) <- expectedEpoch) {
+                if (expected != binding.epoch) {
+                    return threadConflict("thread.stale_epoch", "cancel targets a stale run epoch")
+                }
+            }
+            if (revision == Int64.Max || binding.epoch == Int64.Max) {
                 return threadConflict("thread.sequence_exhausted", "thread sequence is exhausted")
             }
+            let effectiveTransition = match (terminalTransition) {
+                case Some(rt) => rt
+                case None =>
+                    let fromState = if (suspendedBindingLocked().isSome()) { RunState.Suspended } else { RunState.Cancelling }
+                    RunTransition(
+                        0,
+                        fromState,
+                        RunState.Cancelled,
+                        cancellationReason ?? "cancel_requested"
+                    )
+            }
             let before = transitionSnapshotLocked()
-            let previousTurn = turnRecordLocked(turnId)
-            replaceTurnStateLocked(turnId, TurnState.Cancelled, None)
-            activeTurnId = None
-            activeRunId = None
-            activeEpoch += 1
-            nextResultSequence = 1
+            let previousCursor = cursor
+            let previousTurn = turnRecordLocked(binding.turnId)
+            replaceTurnStateLocked(binding.turnId, TurnState.Cancelled, None)
+            cursor = ThreadRunCursor.Idle(binding.epoch + 1)
             revision += 1
             let after = transitionSnapshotLocked()
+            let observedAt = finishedAtMillis ?? 0
             match (persistLocked(ThreadTransition(
                 ThreadTransitionKind.RunCancelled, before, after,
+                runTransition: Some(effectiveTransition),
+                runTransitionObservedAtMillis: observedAt,
+                finalUsage: finalUsage,
                 finishedAtMillis: finishedAtMillis,
                 cancellationReason: cancellationReason
             ))) {
-                case Result.Ok(_) => Result.Ok(snapshotLocked())
+                case Result.Ok(_) =>
+                    runTransitionSequence = 0
+                    Result.Ok(snapshotLocked())
                 case Result.Err(error) =>
                     restoreCursorLocked(before)
+                    cursor = previousCursor
                     replaceTurnRecordLocked(previousTurn)
                     Result.Err(error)
             }
@@ -1674,13 +1994,32 @@ public class ThreadCoordinator {
         epoch: Int64,
         state: TurnState,
         transitionKind: ThreadTransitionKind,
-        finishedAtMillis!: ?Int64 = None
+        finishedAtMillis!: ?Int64 = None,
+        terminalTransition!: ?RunTransition = None,
+        finalUsage!: ?ExecutionUsage = None
     ): Result<AgentThreadSnapshot> {
         lock.lock()
         try {
-            match (validateActiveLocked(turnId, runId, epoch)) {
-                case Some(error) => return Result.Err(error)
-                case None => ()
+            let allowSuspended = transitionKind != ThreadTransitionKind.TurnCompleted
+            let binding = if (allowSuspended) {
+                match (openBindingLocked()) {
+                    case Some(value) => value
+                    case None => return threadConflict("thread.no_active_turn", "thread has no active turn")
+                }
+            } else {
+                match (activeBindingLocked()) {
+                    case Some(value) => value
+                    case None => return threadConflict("thread.no_active_turn", "thread has no active turn")
+                }
+            }
+            if (binding.turnId.value != turnId.value) {
+                return threadConflict("thread.stale_turn", "turn is no longer active")
+            }
+            if (binding.runId.value != runId.value) {
+                return threadConflict("thread.stale_run", "run is no longer active")
+            }
+            if (epoch != binding.epoch) {
+                return threadConflict("thread.stale_epoch", "run epoch is no longer active")
             }
             if (hasPendingToolCallLocked()) {
                 return threadConflict(
@@ -1691,20 +2030,39 @@ public class ThreadCoordinator {
             if (revision == Int64.Max) {
                 return threadConflict("thread.sequence_exhausted", "thread sequence is exhausted")
             }
+            let effectiveTransition = match (terminalTransition) {
+                case Some(rt) => rt
+                case None =>
+                    let fromState = if (suspendedBindingLocked().isSome()) { RunState.Suspended } else { RunState.Running }
+                    let toState = match (transitionKind) {
+                        case ThreadTransitionKind.TurnCompleted => RunState.Completed
+                        case ThreadTransitionKind.TurnRecoveryRequired => RunState.RecoveryRequired
+                        case _ => RunState.Failed
+                    }
+                    let seq = if (runTransitionSequence > 0) { runTransitionSequence + 1 } else { 0 }
+                    RunTransition(seq, fromState, toState, "settled")
+            }
             let before = transitionSnapshotLocked()
+            let previousCursor = cursor
             let previousTurn = turnRecordLocked(turnId)
             replaceTurnStateLocked(turnId, state, None)
-            activeTurnId = None
-            activeRunId = None
-            nextResultSequence = 1
+            cursor = ThreadRunCursor.Idle(epoch)
             revision += 1
             let after = transitionSnapshotLocked()
+            let observedAt = finishedAtMillis ?? 0
             match (persistLocked(ThreadTransition(
-                transitionKind, before, after, finishedAtMillis: finishedAtMillis
+                transitionKind, before, after,
+                runTransition: Some(effectiveTransition),
+                runTransitionObservedAtMillis: observedAt,
+                finalUsage: finalUsage,
+                finishedAtMillis: finishedAtMillis
             ))) {
-                case Result.Ok(_) => Result.Ok(snapshotLocked())
+                case Result.Ok(_) =>
+                    runTransitionSequence = 0
+                    Result.Ok(snapshotLocked())
                 case Result.Err(error) =>
                     restoreCursorLocked(before)
+                    cursor = previousCursor
                     replaceTurnRecordLocked(previousTurn)
                     Result.Err(error)
             }
@@ -1717,24 +2075,21 @@ public class ThreadCoordinator {
         if (envelope.threadId.value != threadId.value) {
             return Some(StaleResult(StaleResultKind.WrongThread))
         }
-        let turnId = match (activeTurnId) {
-            case Some(value) => value
-            case None => return Some(StaleResult(StaleResultKind.NoActiveTurn))
+        let (binding, seq) = match (cursor) {
+            case ThreadRunCursor.Active(b, s) => (b, s)
+            case ThreadRunCursor.Suspended(_, _) => return Some(StaleResult(StaleResultKind.WrongEpoch))
+            case ThreadRunCursor.Idle(_) => return Some(StaleResult(StaleResultKind.NoActiveTurn))
         }
-        if (envelope.turnId.value != turnId.value) {
+        if (envelope.turnId.value != binding.turnId.value) {
             return Some(StaleResult(StaleResultKind.WrongTurn))
         }
-        let runId = match (activeRunId) {
-            case Some(value) => value
-            case None => return Some(StaleResult(StaleResultKind.WrongRun))
-        }
-        if (envelope.runId.value != runId.value) {
+        if (envelope.runId.value != binding.runId.value) {
             return Some(StaleResult(StaleResultKind.WrongRun))
         }
-        if (envelope.epoch != activeEpoch) {
+        if (envelope.epoch != binding.epoch) {
             return Some(StaleResult(StaleResultKind.WrongEpoch))
         }
-        if (envelope.sequence != nextResultSequence) {
+        if (envelope.sequence != seq) {
             return Some(StaleResult(StaleResultKind.WrongSequence))
         }
         None
@@ -1745,23 +2100,19 @@ public class ThreadCoordinator {
         runId: RunId,
         epoch: Int64
     ): ?AgentError {
-        match (activeTurnId) {
-            case Some(value) => if (value.value != turnId.value) {
-                return Some(threadError("thread.stale_turn", "turn is no longer active"))
-            }
+        let binding = match (activeBindingLocked()) {
+            case Some(value) => value
             case None => return Some(threadError(
                 "thread.no_active_turn", "thread has no active turn"
             ))
         }
-        match (activeRunId) {
-            case Some(value) => if (value.value != runId.value) {
-                return Some(threadError("thread.stale_run", "run is no longer active"))
-            }
-            case None => return Some(threadError(
-                "thread.no_active_run", "thread has no active run"
-            ))
+        if (binding.turnId.value != turnId.value) {
+            return Some(threadError("thread.stale_turn", "turn is no longer active"))
         }
-        if (epoch != activeEpoch) {
+        if (binding.runId.value != runId.value) {
+            return Some(threadError("thread.stale_run", "run is no longer active"))
+        }
+        if (epoch != binding.epoch) {
             return Some(threadError("thread.stale_epoch", "run epoch is no longer active"))
         }
         None
@@ -1838,7 +2189,7 @@ public class ThreadCoordinator {
 
     private func rebuildPendingToolCallsLocked(): Unit {
         pendingToolCallIds.clear()
-        let currentTurn = match (activeTurnId) {
+        let currentTurn = match (activeTurnIdLocked()) {
             case Some(value) => value.value
             case None => return
         }
@@ -1901,8 +2252,13 @@ public class ThreadCoordinator {
     ): Result<Unit> {
         lock.lock()
         try {
-            if (activeRunId.isNone() || activeRunId.getOrThrow().value != expectedRun.value ||
-                activeEpoch != expectedEpoch || activeTurnId.isNone() || !pendingToolCallIds.isEmpty()) {
+            let binding = match (activeBindingLocked()) {
+                case Some(value) => value
+                case None => return Result.Err(threadError("thread.model_lane_cut_conflict",
+                    "Model lane change requires the current Run and a settled canonical tool round"))
+            }
+            if (binding.runId.value != expectedRun.value ||
+                binding.epoch != expectedEpoch || !pendingToolCallIds.isEmpty()) {
                 return Result.Err(threadError("thread.model_lane_cut_conflict",
                     "Model lane change requires the current Run and a settled canonical tool round"))
             }
@@ -1949,13 +2305,13 @@ public class ThreadCoordinator {
                 workspaceId,
                 status,
                 nextItemOrdinal,
-                activeTurnId: activeTurnId
+                activeTurnId: activeTurnIdLocked()
             ),
             turns.toArray(),
             items.toArray(),
-            activeRunId: activeRunId,
-            activeEpoch: activeEpoch,
-            nextResultSequence: nextResultSequence
+            activeRunId: activeRunIdLocked(),
+            activeEpoch: activeEpochLocked(),
+            nextResultSequence: nextResultSequenceLocked()
         )
     }
 
@@ -1965,12 +2321,12 @@ public class ThreadCoordinator {
         AgentThreadSnapshot(
             ThreadRecord(
                 threadId, revision, workspaceId, status, nextItemOrdinal,
-                activeTurnId: activeTurnId
+                activeTurnId: activeTurnIdLocked()
             ),
             [], [],
-            activeRunId: activeRunId,
-            activeEpoch: activeEpoch,
-            nextResultSequence: nextResultSequence
+            activeRunId: activeRunIdLocked(),
+            activeEpoch: activeEpochLocked(),
+            nextResultSequence: nextResultSequenceLocked()
         )
     }
 
@@ -1990,10 +2346,13 @@ public class ThreadCoordinator {
         status = snapshot.thread.status
         revision = snapshot.thread.revision
         nextItemOrdinal = snapshot.thread.nextItemOrdinal
-        activeTurnId = snapshot.thread.activeTurnId
-        activeRunId = snapshot.activeRunId
-        activeEpoch = snapshot.activeEpoch
-        nextResultSequence = snapshot.nextResultSequence
+        cursor = match ((snapshot.thread.activeTurnId, snapshot.activeRunId)) {
+            case (Some(turnId), Some(runId)) => ThreadRunCursor.Active(
+                RunBinding(threadId, turnId, runId, snapshot.activeEpoch),
+                snapshot.nextResultSequence
+            )
+            case _ => ThreadRunCursor.Idle(snapshot.activeEpoch)
+        }
     }
 
     private func turnRecordLocked(turnId: SemanticTurnId): TurnRecord {

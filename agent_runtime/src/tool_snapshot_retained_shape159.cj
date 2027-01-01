@@ -1,8 +1,8 @@
 package agent_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Closed numeric view of the actual frozen snapshot. These are the original
 // Host retained-reference bytes/nodes, including its original limits; no raw

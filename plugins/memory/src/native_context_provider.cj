@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // All lifecycle, ranking, deduplication and presentation remain Native
 // business. The Host owns the preceding actual parentless ContextRead and

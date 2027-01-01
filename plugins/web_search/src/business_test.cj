@@ -2,8 +2,8 @@ package web_search_plugin
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func inputFixture(json: String): SearchInput { decodeSearchInput(parseUnifiedJson(json)) }
 func requestFixture(json: String, available!: SearchAvailability = SearchAvailability(brave: true, tavily: true,

@@ -1,8 +1,8 @@
 package context_projector_vnext_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_runtime.*
@@ -126,10 +126,10 @@ func toolBoundaryContract(): Unit {
                 "operation", runId: Some(RunId("run")), operationId: Some(operation)
             )
         )
-    ), VNextOperationReceipt(
+    ), OperationReceipt(
         "receipt", operation, OperationOutcome.Completed,
         objectValue([]), objectValue([]), 1
-    ), "running")
+    ))
     expect(isCommitted(result), "paired canonical tool result commits")
     let complete = coordinator.snapshot()
     expect(projector.project(complete, testLane(100, 20, 10)).isOk(),

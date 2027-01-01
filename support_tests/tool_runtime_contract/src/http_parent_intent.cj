@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func runHttpParentIntentPreparationContract(): Unit {
     httpParentIntentPreparationFor("GET")
@@ -246,7 +246,7 @@ class HttpApprovalRecordingOperations <: OperationRuntimePort {
     }
     public func pluginChildStartReceipt111(source: OperationRootSource, parent: OperationId,
         child: OperationId, run: RunId, thread: ThreadId, epoch: Int64,
-        plan: PluginChildPlanMatch): Result<VNextOperationReceipt> {
+        plan: PluginChildPlanMatch): Result<OperationReceipt> {
         if (!plan.matchesStored(childRow)) { return Result.Err(AgentError(AgentErrorKind.PermissionDenied,
             "fixture.child_row_mismatch", "no matching child row")) }
         inner.pluginChildStartReceipt111(source, parent, child, run, thread, epoch, plan)

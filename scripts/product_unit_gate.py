@@ -295,13 +295,11 @@ def prepare_bundled_plugins(root, output_dir, specs, max_workers=None, gc_retrie
         return []
     workers = max(1, max_workers if max_workers is not None else min(3, os.cpu_count() or 3))
     if workers > 1 and len(specs) > 1:
-        # Warm shared native deps, network bridge, and ~/.cjpm/git cache (yjson)
-        # once before spawning parallel plugin builds so workers do not race on
-        # prepare_native_deps.sh or cloning git dependencies into ~/.cjpm/git.
+        # Prepare shared native dependencies once before parallel plugin builds.
         pinned = root / 'scripts/pinned_cangjie'
         if pinned.is_file():
             warmup_log = output_dir / 'plugin-fixtures-warmup.log'
-            warmup_rc = run_logged([str(pinned), 'cjpm', 'build', '-m', 'libs/yjson_support'], warmup_log, root)
+            warmup_rc = run_logged([str(pinned), 'cjpm', 'build', '-m', 'libs/json_support'], warmup_log, root)
             if warmup_rc != 0:
                 raise ValueError(f'plugin fixture warmup failed: {warmup_rc}; see {warmup_log.name}')
     # Plugins sharing one source directory (memory / memory_latest_context)

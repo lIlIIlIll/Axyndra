@@ -5,8 +5,8 @@ import agent_store.*
 import tool_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func observationRootResult(database: SqliteDatabase, thread: String): AgentValue {
     for (item in SqliteThreadCommitSink(database).loadThread(ThreadId(thread)).items) {
@@ -44,7 +44,7 @@ func observationProductContract(committed: Bool): Unit {
             // no model Decision or internal host-service origin is invented.
             let result = fixture.product.vnext.executeCanonicalTool(SessionId(thread), fixture.ceiling(),
                 ToolCall("observed-call", fixture.name, input),
-                budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
             @Expect(result.isError())
             if (result.isError()) { @Expect(result.error().getOrThrow().observation.isSome()) }
         }

@@ -5,8 +5,8 @@ import agent_product.*
 import persistence_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let PRODUCT_MEMORY_PAGE: Int64 = 128
 

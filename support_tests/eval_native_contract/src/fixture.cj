@@ -10,8 +10,8 @@ import std.convert.*
 import std.env.*
 import std.fs.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A support-test frontend for the actual installed native package. It borrows
 // the caller's Product/Store/manager. It never owns a subprocess, selects a
@@ -28,75 +28,15 @@ public class NativeEvalContractBinding {
         startupTimeoutMillis!: Int64 = 30000, outputArtifacts!: Bool = false) {
         this.product = product
         this.language = language
-        let record = supportRegistryRecord96(nativeEvalRegistryMutation204({ =>
-            product.importLocalPlugin(getVariable("AXYNDRA_EVAL_PLUGIN_PACKAGE").getOrThrow()) }))
-        if (supportRegistryDescriptor96(record,"namespace") != "axyndra:eval") {
-            throw IllegalStateException("actual installed Eval package required")
-        }
-        supportRegistryDiscard96(nativeEvalRegistryMutation204({ =>
-            product.setPluginEnabled(supportRegistryDescriptor96(record,"namespace"), true) }))
-        namespace = supportRegistryDescriptor96(record,"namespace")
+        let record = nativeEvalRegistryMutation204({ =>
+            product.importLocalPlugin(getVariable("AXYNDRA_EVAL_PLUGIN_PACKAGE").getOrThrow()) })
+        let configuredNamespace: String
+        try {
+            configuredNamespace = nativeEvalConfigureInstalledRecordScoped(product, record, language,
+                executable, maxOutputBytes, startupTimeoutMillis, outputArtifacts)
+        } finally { record.close() }
+        namespace = configuredNamespace
         name = "plugin." + namespace + ".service.stdio.eval"
-        let runner = match (language) {
-            case "py" => "python.py"
-            case "js" => "javascript.mjs"
-            case "rb" => "ruby.rb"
-            case "jl" => "julia.jl"
-            case _ => throw IllegalArgumentException("unsupported actual Eval profile")
-        }
-        let runnerPath = supportRegistryDescriptor96(record,"root") + "/runners/" + runner
-        if (!exists(Path(runnerPath))) { throw IllegalStateException("installed Eval runner missing") }
-        let arguments = ArrayList<AgentValue>()
-        if (language == "py") { arguments.add(textValue("-u")) }
-        if (language == "jl") {
-            arguments.add(textValue("--startup-file=no"))
-            arguments.add(textValue("--history-file=no"))
-        }
-        if (language == "js") {
-            // Keep the selected absolute Bun executable and installed module.
-            // Use Bun's inline mode to load the same installed module under
-            // the unchanged finite service resource limits.
-            // pathToFileURL preserves spaces, fragments and Unicode in paths.
-            arguments.add(textValue("--eval"))
-            arguments.add(textValue("await import((await import('node:url')).pathToFileURL(" +
-                quoteUnifiedJson(runnerPath) + ").href)"))
-        } else { arguments.add(textValue(runnerPath)) }
-        let service = objectValue([
-            ValueField("id", textValue("stdio")), ValueField("executable", textValue(executable)),
-            ValueField("arguments", listValue(arguments.toArray())), ValueField("read_only_mounts", listValue([])),
-            ValueField("workspace_mode", textValue("workspace_readwrite")),
-            ValueField("network", networkPolicyCanonicalValue(NetworkPolicy(NetworkPolicyMode.Denied))),
-            ValueField("resources", objectValue([
-                ValueField("max_output_bytes", integerValue(maxOutputBytes)),
-                ValueField("address_space_bytes", integerValue(536870912)),
-                ValueField("file_size_bytes", integerValue(1048576)), ValueField("open_files", integerValue(64)),
-                ValueField("processes", integerValue(8)), ValueField("cpu_seconds", integerValue(10))])),
-            ValueField("lifetime_ms", integerValue(180000)), ValueField("max_input_bytes", integerValue(262144)),
-            ValueField("max_output_bytes", integerValue(maxOutputBytes)),
-            ValueField("startup", objectValue([
-                ValueField("timeout_ms", integerValue(startupTimeoutMillis)), ValueField("max_input_bytes", integerValue(4096)),
-                ValueField("max_output_bytes", integerValue(min(16384, maxOutputBytes))), ValueField("max_writes", integerValue(4))])),
-            ValueField("environment", objectValue([])), ValueField("credential_refs", listValue([]))
-        ])
-        let configuration = objectValue([ValueField("version", integerValue(1)), ValueField("language", textValue(language)),
-            ValueField("max_timeout_ms", integerValue(30000))])
-        if (outputArtifacts) { configuration.put("output_artifacts", boolValue(true)) }
-        let path = Path(product.settingsRoot + "/plugins/lifecycle.json")
-        let document = if (exists(path)) { parseUnifiedJson(String.fromUtf8(File.readFrom(path))) } else {
-            objectValue([ValueField("version", integerValue(1)), ValueField("plugins", listValue([]))])
-        }
-        let installed = document.field("plugins").getOrThrow().items
-        let profiles = ArrayList<AgentValue>(installed.size + 1)
-        for (profile in installed) { profiles.add(profile) }
-        profiles.add(objectValue([ValueField("namespace", textValue(namespace)),
-            ValueField("package_digest", textValue(supportRegistryDescriptor96(record,"content_digest"))),
-            ValueField("configuration", configuration), ValueField("max_instances", integerValue(16)),
-            ValueField("services", listValue([service]))]))
-        document.put("plugins", listValue(profiles.toArray()))
-        if (!exists(Path(product.settingsRoot + "/plugins"))) {
-            Directory.create(product.settingsRoot + "/plugins", recursive: true)
-        }
-        File.writeTo(path, stringifyUnifiedJson(document).toArray())
     }
 
     // Each new Thread is explicitly started by the test frontend. call() never
@@ -104,7 +44,7 @@ public class NativeEvalContractBinding {
     public func start(thread: SessionId): Result<ToolInvocationResult> {
         let result = product.startPluginService(thread, namespace, "stdio", "session",
             approvalDecision: ApprovalDecision.Approve,
-            budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
         match (result) {
             case Result.Ok(ToolInvocationResult.Completed(value)) =>
                 if (!value.isError) { explicitlyStarted.add(thread.value) }
@@ -119,12 +59,14 @@ public class NativeEvalContractBinding {
         capabilities!: CapabilitySet = nativeEvalContractCapabilities()): Result<ToolInvocationResult> {
         product.vnext.executeCanonicalTool(thread, capabilities,
             ToolCall(call.callId, name, call.arguments),
-            budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1)))
     }
 
     public func visible(thread: SessionId): Bool {
-        for (definition in product.tools(threadId: Some(ThreadId(thread.value))) where definition.name == name) { return true }
-        false
+        product.withTools(threadId: Some(ThreadId(thread.value)), action: { definitions =>
+            for (definition in definitions where definition.name == name) { return true }
+            false
+        })
     }
 
     // Test-only queries of this actual Product's durable database. No row is
@@ -491,6 +433,98 @@ func supportRegistryDescriptor96(record:ProductPluginRecord,key:String):String{
 }
 func supportRegistryField96(record:ProductPluginRecord,key:String):String{
     supportRegistryData96(record).text(key)
+}
+
+func nativeEvalConfigureInstalledRecordScoped(product: ProductRuntime, record: ProductPluginRecord,
+    language: String, executable: String, maxOutputBytes: Int64, startupTimeoutMillis: Int64,
+    outputArtifacts: Bool): String {
+    let nsSrc = match (record.descriptor.copyText(PluginDescriptorText.Namespace)) {
+        case PluginRegistryResult.Ok(v) => v
+        case PluginRegistryResult.Err(e) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(e))
+    }
+    try {
+        let rootSrc = match (record.descriptor.copyText(PluginDescriptorText.Root)) {
+            case PluginRegistryResult.Ok(v) => v
+            case PluginRegistryResult.Err(e) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(e))
+        }
+        try {
+            let digestSrc = match (record.descriptor.copyText(PluginDescriptorText.ContentDigest)) {
+                case PluginRegistryResult.Ok(v) => v
+                case PluginRegistryResult.Err(e) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(e))
+            }
+            try {
+                let payment = nsSrc.deriveCopiedDataPayment(
+                    (nsSrc.byteCount + rootSrc.byteCount + digestSrc.byteCount) * 256 + 2097152)
+                try {
+                    let ns = String.fromUtf8(Array<UInt8>(nsSrc.byteCount, { i => nsSrc.byteAt(i) }))
+                    if (ns != "axyndra:eval") {
+                        throw IllegalStateException("actual installed Eval package required")
+                    }
+                    let root = String.fromUtf8(Array<UInt8>(rootSrc.byteCount, { i => rootSrc.byteAt(i) }))
+                    let digest = String.fromUtf8(Array<UInt8>(digestSrc.byteCount, { i => digestSrc.byteAt(i) }))
+                    supportRegistryDiscard96(nativeEvalRegistryMutation204({ =>
+                        product.setPluginEnabled("axyndra:eval", true) }))
+                    let runner = match (language) {
+                        case "py" => "python.py"
+                        case "js" => "javascript.mjs"
+                        case "rb" => "ruby.rb"
+                        case "jl" => "julia.jl"
+                        case _ => throw IllegalArgumentException("unsupported actual Eval profile")
+                    }
+                    let runnerPath = root + "/runners/" + runner
+                    if (!exists(Path(runnerPath))) { throw IllegalStateException("installed Eval runner missing") }
+                    let arguments = ArrayList<AgentValue>()
+                    if (language == "py") { arguments.add(textValue("-u")) }
+                    if (language == "jl") {
+                        arguments.add(textValue("--startup-file=no"))
+                        arguments.add(textValue("--history-file=no"))
+                    }
+                    if (language == "js") {
+                        arguments.add(textValue("--eval"))
+                        arguments.add(textValue("await import((await import('node:url')).pathToFileURL(" +
+                            quoteUnifiedJson(runnerPath) + ").href)"))
+                    } else { arguments.add(textValue(runnerPath)) }
+                    let service = objectValue([
+                        ValueField("id", textValue("stdio")), ValueField("executable", textValue(executable)),
+                        ValueField("arguments", listValue(arguments.toArray())), ValueField("read_only_mounts", listValue([])),
+                        ValueField("workspace_mode", textValue("workspace_readwrite")),
+                        ValueField("network", networkPolicyCanonicalValue(NetworkPolicy(NetworkPolicyMode.Denied))),
+                        ValueField("resources", objectValue([
+                            ValueField("max_output_bytes", integerValue(maxOutputBytes)),
+                            ValueField("address_space_bytes", integerValue(536870912)),
+                            ValueField("file_size_bytes", integerValue(1048576)), ValueField("open_files", integerValue(64)),
+                            ValueField("processes", integerValue(8)), ValueField("cpu_seconds", integerValue(10))])),
+                        ValueField("lifetime_ms", integerValue(180000)), ValueField("max_input_bytes", integerValue(262144)),
+                        ValueField("max_output_bytes", integerValue(maxOutputBytes)),
+                        ValueField("startup", objectValue([
+                            ValueField("timeout_ms", integerValue(startupTimeoutMillis)), ValueField("max_input_bytes", integerValue(4096)),
+                            ValueField("max_output_bytes", integerValue(min(16384, maxOutputBytes))), ValueField("max_writes", integerValue(4))])),
+                        ValueField("environment", objectValue([])), ValueField("credential_refs", listValue([]))
+                    ])
+                    let configuration = objectValue([ValueField("version", integerValue(1)), ValueField("language", textValue(language)),
+                        ValueField("max_timeout_ms", integerValue(30000))])
+                    if (outputArtifacts) { configuration.put("output_artifacts", boolValue(true)) }
+                    let path = Path(product.settingsRoot + "/plugins/lifecycle.json")
+                    let document = if (exists(path)) { parseUnifiedJson(String.fromUtf8(File.readFrom(path))) } else {
+                        objectValue([ValueField("version", integerValue(1)), ValueField("plugins", listValue([]))])
+                    }
+                    let installed = document.field("plugins").getOrThrow().items
+                    let profiles = ArrayList<AgentValue>(installed.size + 1)
+                    for (profile in installed) { profiles.add(profile) }
+                    profiles.add(objectValue([ValueField("namespace", textValue("axyndra:eval")),
+                        ValueField("package_digest", textValue(digest)),
+                        ValueField("configuration", configuration), ValueField("max_instances", integerValue(16)),
+                        ValueField("services", listValue([service]))]))
+                    document.put("plugins", listValue(profiles.toArray()))
+                    if (!exists(Path(product.settingsRoot + "/plugins"))) {
+                        Directory.create(product.settingsRoot + "/plugins", recursive: true)
+                    }
+                    File.writeTo(path, stringifyUnifiedJson(document).toArray())
+                    "axyndra:eval"
+                } finally { payment.close() }
+            } finally { digestSrc.close() }
+        } finally { rootSrc.close() }
+    } finally { nsSrc.close() }
 }
 
 // Actual Registry readers and writers contend even across separate Products.

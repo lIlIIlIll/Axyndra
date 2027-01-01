@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Operator-selected bounds, not authority. The host freezes this exact value
 // into an approved startup grant and every later invocation binding. Defaults

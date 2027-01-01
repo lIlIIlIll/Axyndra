@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Opt-in terminal revalidation only. All ORIGINAL Source predicates remain
 // below, including actual Direct/Committed class, immutable effect, User

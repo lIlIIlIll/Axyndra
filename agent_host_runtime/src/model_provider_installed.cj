@@ -7,8 +7,8 @@ import model_provider_runtime.*
 import process4cj as process
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Selected by Product composition from the existing enabled-descriptor registry
 // and services.json. This object describes operator authorization; only the

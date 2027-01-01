@@ -4,37 +4,45 @@ import agent_domain.*
 import agent_ports.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ContextReadApprovalRefusalFixture {
     let read = ContextReadStoreFixture()
     let source: DirectToolCallRef
-    let request: AgentValue
+    let request: RunRequestSnapshot
+    let approvalRequest: ApprovalRequest
     let decision: AgentValue
     init(choice!: String = "approve") {
         source = read.commit()
         read.store.prepareDirectOperation(source, read.plan).value().getOrThrow()
         read.store.waitForApproval(read.operation, read.run).value().getOrThrow()
         read.runtime.pauseForApproval().value().getOrThrow()
-        let approval = ApprovalRequest(read.operation, read.call.callId, read.call.name, Capability(CapabilityKind.WorkspaceRead),
+        approvalRequest = ApprovalRequest(read.operation, read.call.callId, read.call.name, Capability(CapabilityKind.WorkspaceRead),
             preview: read.plan.canonicalArguments, sessionId: read.thread.value, argumentHash: "frozen-read-argument-hash")
-        let requestSnapshot = objectValue([ValueField("kind", textValue("waiting_approval")), ValueField("run_id", textValue(read.run.value)),
-            ValueField("session_id", textValue(read.thread.value)), ValueField("prompt", textValue("retained original request")),
-            ValueField("skill_stack", contextSnapshotValue(InvocationContextProjection())),
-            ValueField("approval", objectValue([ValueField("operation_id", textValue(read.operation.value)),
-                ValueField("call_id", textValue(read.call.callId)), ValueField("tool_name", textValue(read.call.name)),
-                ValueField("session_id", textValue(read.thread.value)), ValueField("preview", read.plan.canonicalArguments),
-                ValueField("argument_hash", textValue(approval.argumentHash))]))])
-        request = requestSnapshot
-        let continuation = RunContinuation(read.run, SessionId(read.thread.value), "fixture", "read context", approval,
-            contextSnapshotPayload: contextSnapshotValue(InvocationContextProjection()))
-        read.database.transaction { tx => writeRunContinuationSnapshotProjection(tx, continuation, requestSnapshot) }
+        request = RunRequestSnapshot(
+            "fixture", "retained original request",
+            contextSnapshotPayload: contextSnapshotValue(InvocationContextProjection())
+        )
+        let runId = read.run
+        let threadId = read.thread
+        let current = read.database.transaction { tx => loadRunContinuation(tx, runId) }.getOrThrow()
+        let continuation = sealRunContinuation(RunContinuation(
+            runId, current.laneId, current.turnId, current.stepOrdinal,
+            RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+                ApprovalId("approval-" + read.operation.value), approvalRequest
+            )),
+            current.compositionSnapshotId, current.modelLaneSnapshotId,
+            request: Some(request)
+        ))
+        read.database.transaction { tx =>
+            let _ = persistContinuation(tx, threadId, None, continuation, 21)
+        }
         expect(read.store.verifyContextReadApprovalPending(source, read.plan).isOk(),
             "actual waiting Run retains a sealed zero-handoff ContextRead approval")
         decision = objectValue([ValueField("version", integerValue(1)), ValueField("operation_id", textValue(read.operation.value)),
             ValueField("run_id", textValue(read.run.value)), ValueField("session_id", textValue(read.thread.value)),
-            ValueField("call_id", textValue(read.call.callId)), ValueField("argument_hash", textValue(approval.argumentHash)),
+            ValueField("call_id", textValue(read.call.callId)), ValueField("argument_hash", textValue(approvalRequest.argumentHash)),
             ValueField("decision", objectValue([ValueField("kind", textValue(choice))]))])
         // Exact existing public decision codec. Product/Core cases exercise
         // its production repository writer; this fixture never inserts a grant.
@@ -43,32 +51,42 @@ class ContextReadApprovalRefusalFixture {
                 SqlParameter.Text(stringifyUnifiedJson(decision)), SqlParameter.Int64Value(22)])
         read.runtime.resumeAfterApproval().value().getOrThrow()
     }
-    func continuation(): DurableRunContinuationV1 {
-        SqliteSemanticStore(read.database).continuation(read.run).value().getOrThrow()
+    func continuation(): RunContinuation {
+        read.database.transaction { tx => loadRunContinuation(tx, read.run) }.getOrThrow()
     }
-    func replaceProjection(value: AgentValue): Unit {
-        let old = continuation(); let next = withRunRequestSnapshotProjection(old, value)
-        read.database.execute("UPDATE run_continuations SET payload=?,digest=? WHERE run_id=? AND digest=?",
-            [SqlParameter.Text(encodeDurableRunContinuation(next)), SqlParameter.Text(next.digest),
-                SqlParameter.Text(read.run.value), SqlParameter.Text(old.digest)])
+    func replaceApprovalPhase(changedApproval: ApprovalRequest): Unit {
+        let old = continuation()
+        let next = sealRunContinuation(RunContinuation(
+            old.runId, old.laneId, old.turnId, old.stepOrdinal,
+            RunExecutionPhase.WaitingApproval(ApprovalCheckpoint(
+                ApprovalId("approval-" + read.operation.value), changedApproval
+            )),
+            old.compositionSnapshotId, old.modelLaneSnapshotId,
+            request: old.request, contextManifestId: old.contextManifestId,
+            toolBatch: old.toolBatch, toolLoopState: old.toolLoopState, workDebt: old.workDebt,
+            recoveryPolicyVersion: old.recoveryPolicyVersion
+        ))
+        read.database.transaction { tx =>
+            let _ = persistContinuation(tx, read.thread, None, next, 22, enforceForegroundGuard: false)
+        }
     }
     func retainOtherDebt(batch: Bool): Unit {
         let old = continuation()
-        let next = withRunRequestSnapshotProjection(sealDurableRunContinuation(DurableRunContinuationV1(old.runId,
+        let next = sealRunContinuation(RunContinuation(old.runId,
             old.laneId, old.turnId, old.stepOrdinal, old.phase, old.compositionSnapshotId, old.modelLaneSnapshotId,
-            pendingOperationId: old.pendingOperationId, pendingApprovalId: old.pendingApprovalId,
+            request: Some(request), contextManifestId: old.contextManifestId,
             toolBatch: if (batch) { Some(ToolBatchContinuation(ToolBatchId("waiting-batch"), 0, [read.operation])) } else { None },
+            toolLoopState: old.toolLoopState,
             workDebt: WorkDebtSnapshot(unsettledOperations: [read.operation, OperationId("other-operation")],
-                pendingApprovals: [old.pendingApprovalId.getOrThrow(), ApprovalId("other-approval")],
+                pendingApprovals: [old.pendingApprovalId().getOrThrow(), ApprovalId("other-approval")],
                 activeChildRuns: [RunId("other-child")], ownedTasks: [OwnedTaskId("other-task")],
-                deferredContexts: [DeferredContextId("other-context")]))), request)
-        // The fixture adds independent durable obligations, never a grant or
-        // execution witness. Keep the live source owner; no recovery remint.
-        read.database.execute("UPDATE run_continuations SET payload=?,digest=? WHERE run_id=? AND digest=?",
-            [SqlParameter.Text(encodeDurableRunContinuation(next)), SqlParameter.Text(next.digest),
-                SqlParameter.Text(read.run.value), SqlParameter.Text(old.digest)])
+                deferredContexts: [DeferredContextId("other-context")]),
+            recoveryPolicyVersion: old.recoveryPolicyVersion))
+        read.database.transaction { tx =>
+            let _ = persistContinuation(tx, read.thread, None, next, 22, enforceForegroundGuard: false)
+        }
     }
-    func resolve(unknown!: Bool = false): Result<RuntimeOperationResolution> {
+    func resolve(unknown!: Bool = false): Result<OperationResolutionOutcome> {
         let result: Result<ToolInvocationResult> = if (unknown) {
             Result.Err(AgentError(AgentErrorKind.RecoveryRequired, "fixture.read_unknown", "actual started read is uncertain"))
         } else {
@@ -104,9 +122,16 @@ func contextReadApprovalRefusalContracts(): Unit {
                 db.execute("UPDATE approval_decisions SET payload=?", [SqlParameter.Text(stringifyUnifiedJson(changed))])
             }
             if (mode == "request-preview" || mode == "request-call") {
-                let changed = parseUnifiedJson(stringifyUnifiedJson(f.request))
-                changed.field("approval").getOrThrow().put(if (mode == "request-preview") { "preview" } else { "call_id" }, textValue("foreign"))
-                f.replaceProjection(changed)
+                let changedApproval = ApprovalRequest(
+                    f.read.operation,
+                    if (mode == "request-call") { "foreign" } else { f.read.call.callId },
+                    f.read.call.name,
+                    Capability(CapabilityKind.WorkspaceRead),
+                    preview: if (mode == "request-preview") { textValue("foreign") } else { f.read.plan.canonicalArguments },
+                    sessionId: f.read.thread.value,
+                    argumentHash: f.approvalRequest.argumentHash
+                )
+                f.replaceApprovalPhase(changedApproval)
             }
             if (mode == "plan") {
                 db.execute("UPDATE operations SET normalized_plan=replace(normalized_plan,'read-plan-binding','fake-plan-binding')")
@@ -122,7 +147,7 @@ func contextReadApprovalRefusalContracts(): Unit {
                 expect(f.read.store.verifyContextReadApprovalPending(f.source, f.read.plan).isError(), "old source cannot approve a new epoch")
             }
             if (mode == "pending") {
-                db.execute("UPDATE operations SET state='prepared'"); db.execute("UPDATE operation_state_registers SET state='prepared'")
+                db.execute("UPDATE operations SET state='prepared'")
                 expect(f.read.store.verifyContextReadApprovalPending(f.source, f.read.plan).isError(), "a nonwaiting operation cannot consume the choice")
             }
             if (mode == "handoff" || mode == "reset-handoff" || mode == "unknown") {
@@ -133,7 +158,6 @@ func contextReadApprovalRefusalContracts(): Unit {
                 db.execute("DELETE FROM approvals")
                 if (mode == "reset-handoff") {
                     db.execute("UPDATE operations SET state='waiting_approval'")
-                    db.execute("UPDATE operation_state_registers SET state='waiting_approval'")
                     expect(f.read.store.verifyContextReadApprovalPending(f.source, f.read.plan).isError(),
                         "resetting state cannot erase the actual handoff")
                 }
@@ -148,12 +172,12 @@ func contextReadApprovalRefusalContracts(): Unit {
             expect(db.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='approval_continuation_settled'") == (if (settles) { 1 } else { 0 }),
                 "only exact unexecuted canonical refusal clears approval debt: " + mode)
             if (settles) {
-                expect(outcome.isOk() && outcome.value().getOrThrow().semanticCommit.isSome() && isStoreCommitted(outcome.value().getOrThrow().semanticCommit.getOrThrow()) &&
-                    after.pendingOperationId.isNone() && after.pendingApprovalId.isNone() &&
+                expect(outcome.isOk() && isStoreResolutionCommitted(outcome.value().getOrThrow()) &&
+                    after.pendingOperationId().isNone() && after.pendingApprovalId().isNone() &&
                     after.workDebt.unsettledOperations.size == (if (mode == "background") { 1 } else { 0 }) &&
                     after.workDebt.pendingApprovals.size == (if (mode == "background") { 1 } else { 0 }) && after.modelLaneSnapshotId.value == before.modelLaneSnapshotId.value &&
                     after.compositionSnapshotId.value == before.compositionSnapshotId.value &&
-                    encodeStoredValue(optionalRunRequestSnapshotFromDurableContinuation(after).getOrThrow()) == encodeStoredValue(f.request),
+                    after.request.getOrThrow().prompt == f.request.prompt && after.request.getOrThrow().model == f.request.model,
                     "canonical Rejected result and exact request/lane checkpoint commit together")
                 if (mode == "background") {
                     expect(after.workDebt.unsettledOperations[0].value == "other-operation" &&
@@ -170,19 +194,18 @@ func contextReadApprovalRefusalContracts(): Unit {
                 expect(f.read.store.verifyContextReadApprovalPending(f.source, f.read.plan).isError(), "the completed choice cannot be consumed twice")
                 let digest = after.digest; let repeated = f.resolve()
                 expect(f.continuation().digest == digest && db.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='approval_continuation_settled'") == 1 &&
-                    (repeated.isError() || repeated.value().getOrThrow().semanticCommit.isNone() || !isStoreCommitted(repeated.value().getOrThrow().semanticCommit.getOrThrow())),
+                    (repeated.isError() || !isStoreResolutionCommitted(repeated.value().getOrThrow())),
                     "duplicate settlement cannot append a second checkpoint or result")
             } else {
-                expect(after.digest == before.digest && after.pendingOperationId.getOrThrow().value == f.read.operation.value &&
-                    !after.workDebt.pendingApprovals.isEmpty(), "negative evidence retains the exact original debt: " + mode)
+                expect(after.digest == before.digest && after.pendingOperationId().getOrThrow().value == f.read.operation.value &&
+                    after.pendingApprovalId().isSome(), "negative evidence retains the exact original debt: " + mode)
                 if (mode == "unknown") {
                     expect(db.scalarInt("SELECT COUNT(*) FROM operation_receipts WHERE outcome='unknown'") == 1 &&
                         db.scalarInt("SELECT COUNT(*) FROM operations WHERE state='recovery_required'") == 1,
                         "real started Unknown remains Unknown with its approval obligation")
                 }
                 if (mode == "rollback") {
-                    expect((outcome.isError() || (outcome.value().getOrThrow().semanticCommit.isSome() &&
-                        !isStoreCommitted(outcome.value().getOrThrow().semanticCommit.getOrThrow()))) &&
+                    expect(outcome.isError() &&
                         db.scalarInt("SELECT COUNT(*) FROM items WHERE kind='tool_result'") == 0 &&
                         db.scalarInt("SELECT COUNT(*) FROM audit_events WHERE kind='approval_continuation_settled'") == 0,
                         "failed canonical transaction cannot clear debt; a separately retained fallback Receipt is insufficient")

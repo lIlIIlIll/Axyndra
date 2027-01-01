@@ -8,7 +8,7 @@ import std.collection.*
 import std.sync.*
 import std.time.*
 import tool_runtime.*
-import yjson_support.*
+import json_support.*
 
 func approvalNestedSlotContract(): Unit {
     asynchronousNestedSlotContract()
@@ -94,7 +94,7 @@ func approvalNestedSlotContract(): Unit {
 class ApprovalNestedSlotProbe <: ToolExecutor {
     let mode: String
     let childEntered = AtomicBool(false)
-    var ledger: ?ExecutionBudget = None
+    var ledger: ?ResourceLedger = None
     var executions: Int64 = 0
     var childExecutions: Int64 = 0
     var parentBefore: Int64 = -1
@@ -136,7 +136,7 @@ class ApprovalNestedSlotProbe <: ToolExecutor {
 
 class ApprovalNestedSlotReceiptSink <: ThreadCommitSink {
     let recorded = AtomicBool(false)
-    let values = ArrayList<VNextOperationReceipt>()
+    let values = ArrayList<OperationReceipt>()
     public func commit(transition: ThreadTransition): Result<Unit> {
         match (transition.operationReceipt) {
             case Some(value) => values.add(value); recorded.store(true)
@@ -144,7 +144,7 @@ class ApprovalNestedSlotReceiptSink <: ThreadCommitSink {
         }
         Result.Ok(())
     }
-    public func recordOperationReceipt(_runId: RunId, receipt: VNextOperationReceipt): Result<Unit> {
+    public func recordOperationReceipt(_runId: RunId, receipt: OperationReceipt): Result<Unit> {
         values.add(receipt); recorded.store(true)
         Result.Ok(())
     }
@@ -238,7 +238,7 @@ class AsyncNestedSlotProbe <: ToolExecutor {
     let entered = AtomicBool(false)
     let release = AtomicBool(false)
     let done = AtomicBool(false)
-    var ledger: ?ExecutionBudget = None
+    var ledger: ?ResourceLedger = None
     var task: ?Future<Unit> = None
     var error = ""
     public func execute(context: ToolInvocationContext, prepared: PreparedToolInvocation): Result<ToolResult> {

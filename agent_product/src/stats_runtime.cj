@@ -764,6 +764,7 @@ func statsStatusName(status: RunState): String {
         case RunState.Running => "running"
         case RunState.WaitingApproval => "awaiting_approval"
         case RunState.WaitingExternal => "waiting_external"
+        case RunState.Suspended => "suspended"
         case RunState.Cancelling => "cancelling"
         case RunState.Cancelled => "cancelled"
         case RunState.Completed => "completed"

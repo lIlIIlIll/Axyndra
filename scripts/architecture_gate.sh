@@ -35,6 +35,10 @@ done
 
 for removed in \
   agent_ports/src/session_store.cj \
+  agent_ports/src/semantic_store.cj \
+  agent_store/src/semantic_store.cj \
+  agent_store/src/operation_commit.cj \
+  agent_store/src/legacy_continuation_bridge.cj \
   persistence_runtime/src/session_store.cj \
   persistence_runtime/src/session_conversation.cj \
   persistence_runtime/src/repositories.cj \
@@ -188,7 +192,7 @@ for package, dependencies in sorted(graph.items()):
 # The Native SDK and JSON adapter contain presentation declarations and
 # validation only. Keep their complete local closure data-only before allowing
 # the TUI to share the exact plugin View validator instead of copying it.
-presentation_dependencies = {"agent_sdk": {"yjson_support"}, "yjson_support": set()}
+presentation_dependencies = {"agent_sdk": {"json_support"}, "json_support": set()}
 for package, allowed in sorted(presentation_dependencies.items()):
     unexpected = graph.get(package, set()).difference(allowed)
     if unexpected:
@@ -202,7 +206,7 @@ for package, allowed in sorted(presentation_dependencies.items()):
 # cjtui rendering dependencies are outside the local-package graph.
 tui_dependencies = graph.get("agent_tui", set())
 unexpected_tui_dependencies = tui_dependencies.difference(
-    {"agent_cli", "agent_client", "agent_domain", "logical_json_payload", "agent_sdk", "yjson_support"}
+    {"agent_cli", "agent_client", "agent_domain", "logical_json_payload", "agent_sdk", "json_support"}
 )
 if unexpected_tui_dependencies:
     raise SystemExit(
@@ -274,10 +278,6 @@ if [[ -d "$ROOT/libs/llm4cj" || -d "$ROOT/libs/json4cj" ]]; then
   fail "extracted llm4cj/json4cj source remains in the Axyndra workspace"
 fi
 
-if ! rg_matches -n 'llm4cj.*git = "https://github.com/lIlIIlIll/llm4cj.git".*tag = "v0.2.0"' \
-  "$ROOT/model_adapters/cjpm.toml" >/dev/null; then
-  fail "model_adapters does not depend on llm4cj v0.2.0 from the standalone repository"
-fi
 python3 "$ROOT/scripts/dependency_pin_gate.py"
 
 for composition in 'ProductInstalledModelPort\(' 'ControlledModelPort\('; do
@@ -417,7 +417,7 @@ fi
 
 
 runtime_authorities=$(
-  "$RG" -l 'class RunStateMachine|public class ExecutionBudget' \
+  "$RG" -l 'class RunStateMachine|public class ResourceLedger' \
     "$ROOT"/agent_*/src "$ROOT"/run_control/src \
     "$ROOT"/task_runtime/src \
     "$ROOT"/tool_runtime/src "$ROOT"/persistence_runtime/src \
@@ -481,25 +481,19 @@ legacy_continuation_column_users=$(
     "$ROOT"/agent_*/src "$ROOT"/persistence_runtime/src \
     --glob '*.cj' 2>/dev/null | sort || true
 )
-allowed_legacy_continuation_column_users=$(printf '%s\n' \
-  "$ROOT/agent_store/src/schema.cj" \
-  | sort)
-if [[ "$legacy_continuation_column_users" != "$allowed_legacy_continuation_column_users" ]]; then
+if [[ -n "$legacy_continuation_column_users" ]]; then
   printf '%s\n' "$legacy_continuation_column_users" >&2
-  fail "runs.continuation must remain historical schema migration input only"
+  fail "removed runs.continuation column must not be referenced"
 fi
 
 legacy_continuation_payload_users=$(
-  "$RG" -l 'legacy-continuation-v4|legacy_payload' \
+  "$RG" -l 'legacy-continuation-v4|legacy_payload|operation_state_registers|mirrorOperationState|RunContinuationKind|RunningModelCheckpoint|LegacyContinuationBridge|BudgetCounter|RunLifecycle|RunState\.Draining|SemanticStore|SqliteSemanticStore|DurableWriteSet|DurableRunContinuationV1|legacy-approval-|legacy-composition|nextRunState|AgentStore|app_event_outbox|legacy_run_continuation_imports' \
     "$ROOT"/agent_*/src "$ROOT"/persistence_runtime/src \
-    --glob '*.cj' 2>/dev/null | sort || true
+    --glob '*.cj' --glob '!**/*_test.cj' 2>/dev/null | sort || true
 )
-allowed_legacy_continuation_payload_users=$(printf '%s\n' \
-  "$ROOT/agent_store/src/legacy_continuation_bridge.cj" \
-  | sort)
-if [[ "$legacy_continuation_payload_users" != "$allowed_legacy_continuation_payload_users" ]]; then
+if [[ -n "$legacy_continuation_payload_users" ]]; then
   printf '%s\n' "$legacy_continuation_payload_users" >&2
-  fail "opaque legacy continuation payloads must remain isolated to the migration bridge"
+  fail "removed legacy continuation/operation mirror abstractions must not remain in production code"
 fi
 
 # Issue #48 T6-01: the capability ledger is enforced, not merely documented.

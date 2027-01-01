@@ -11,8 +11,8 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func readonlyQNameRejected(value: Result<ToolInvocationResult>): Bool {
     match(value){
@@ -85,7 +85,7 @@ class ReadonlyQNameAuthorityTests {
             for(index in 0..choices.size){
                 let thread="readonly-qname-missing-"+index.toString()
                 @Expect(readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId(thread),choices[index],
-                    ToolCall(thread,f.name,f.input()),budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1))))
+                    ToolCall(thread,f.name,f.input()),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1)))))
                 @Expect(f.children(thread),0)
                 @Expect(f.count(thread,"SELECT COUNT(*) FROM operations o JOIN runs r ON r.id=o.run_id JOIN operation_receipts p ON p.operation_id=o.id WHERE r.thread_id=? AND p.outcome='completed'"),0)
             }
@@ -100,7 +100,7 @@ class ReadonlyQNameAuthorityTests {
             let thread="readonly-qname-parent-intersection"
             let caps=f.product.request("Read only.",sessionId:Some(SessionId(thread)),readOnly:true).capabilities
             @Expect(!readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId(thread),caps,
-                ToolCall(thread,f.name,f.input()),budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1))))
+                ToolCall(thread,f.name,f.input()),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1)))))
             let rows=f.database.query("SELECT o.id,o.run_id,a.depth FROM operations o JOIN runs r ON r.id=o.run_id "+
                 "LEFT JOIN derived_operation_admissions a ON a.operation_id=o.id WHERE r.thread_id=? ORDER BY COALESCE(a.depth,0)",
                 [SqlParameter.Text(thread)])
@@ -129,11 +129,11 @@ class ReadonlyQNameAuthorityTests {
             let write="plugin."+productRegistryCopyText83(f.workspace.descriptor.copyText(PluginDescriptorText.Namespace))+".write";let edit="plugin."+productRegistryCopyText83(f.workspace.descriptor.copyText(PluginDescriptorText.Namespace))+".edit"
             for(name in [write,edit]){@Expect(!caps.allows(CapabilityKind.ExtensionInvoke,resource:name))}
             @Expect(readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId(thread+"-write"),caps,ToolCall("write",write,
-                objectValue([ValueField("path",textValue("new.txt")),ValueField("content",textValue("forbidden"))])),budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1))))
+                objectValue([ValueField("path",textValue("new.txt")),ValueField("content",textValue("forbidden"))])),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1)))))
             @Expect(readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId(thread+"-edit"),caps,ToolCall("edit",edit,
-                objectValue([ValueField("input",textValue("[first.txt#F27C]\nSWAP 1:\n+forbidden"))])),budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1))))
+                objectValue([ValueField("input",textValue("[first.txt#F27C]\nSWAP 1:\n+forbidden"))])),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1)))))
             @Expect(readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId(thread+"-resource"),caps,ToolCall("resource","write_resource",
-                objectValue([ValueField("reference",textValue("file:"+f.root+"/workspace/first.txt")),ValueField("content",textValue("forbidden"))])),budget:ExecutionBudget(maxToolCalls:1,maxConcurrentTools:1))))
+                objectValue([ValueField("reference",textValue("file:"+f.root+"/workspace/first.txt")),ValueField("content",textValue("forbidden"))])),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(1),maxConcurrentTools:1)))))
             @Expect(!exists(Path(f.root+"/workspace/new.txt")));@Expect(String.fromUtf8(File.readFrom(f.root+"/workspace/first.txt")),"before\n")
         }finally{f.close()}
     }
@@ -151,7 +151,7 @@ class ReadonlyQNameAuthorityTests {
             let full=f.product.request("Full compatibility.",readOnly:false).capabilities
             @Expect(full.allows(CapabilityKind.ExtensionInvoke));@Expect(full.allows(CapabilityKind.WorkspaceWrite))
             @Expect(readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId("readonly-qname-revoked"),caps,
-                ToolCall("revoked",f.name,f.input()),budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1))))
+                ToolCall("revoked",f.name,f.input()),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1)))))
             @Expect(f.children("readonly-qname-revoked"),0)
             File.writeTo(path,original.toArray())
             match(f.product.setPluginEnabled(productRegistryCopyText83(f.workspace.descriptor.copyText(PluginDescriptorText.Namespace)),false,PluginInstallScope.Workspace)){
@@ -159,7 +159,7 @@ class ReadonlyQNameAuthorityTests {
             let inactive=f.product.request("Read only.",sessionId:Some(SessionId("readonly-qname-inactive")),readOnly:true).capabilities
             @Expect(!inactive.allows(CapabilityKind.ExtensionInvoke,resource:f.name))
             @Expect(readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId("readonly-qname-disabled"),caps,
-                ToolCall("disabled",f.name,f.input()),budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1))))
+                ToolCall("disabled",f.name,f.input()),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1)))))
             @Expect(f.children("readonly-qname-disabled"),0)
         }finally{f.close()}
     }
@@ -188,7 +188,7 @@ class ReadonlyQNameAuthorityTests {
                     objectValue([ValueField("path",textValue("unapplied.txt")),ValueField("content",textValue("forbidden"))])
                 }else{objectValue([ValueField("input",textValue("[first.txt#F27C]\nSWAP 1:\n+forbidden"))])}
                 let result=f.completed(f.product.vnext.executeCanonicalTool(SessionId(thread),caps,
-                    ToolCall(thread,name,input),budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1)))
+                    ToolCall(thread,name,input),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1))))
                 try{
                     @Expect(result.isError);@Expect(result.output.field("application_plan").isNone())
                     @Expect(httpIntentText(result.output,"error"),"read_view.service_denied")
@@ -202,7 +202,7 @@ class ReadonlyQNameAuthorityTests {
                 let code=if(target=="write"){ "return await tools.read({\"path\":\"unapplied.txt\",\"content\":\"forbidden\"});" }
                     else{ "return await tools.read({\"input\":\"[first.txt#F27C]\\nSWAP 1:\\n+forbidden\"});" }
                 @Expect(readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId(delegated),caps,
-                    ToolCall(delegated,f.name,f.input(code:code)),budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1))))
+                    ToolCall(delegated,f.name,f.input(code:code)),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1)))))
                 @Expect(f.count(delegated,"SELECT COUNT(*) FROM operations o JOIN runs r ON r.id=o.run_id JOIN operation_receipts p ON p.operation_id=o.id WHERE r.thread_id=? AND p.outcome='completed' AND NOT EXISTS(SELECT 1 FROM derived_operation_admissions a WHERE a.operation_id=o.id)"),0)
                 @Expect(f.count(delegated,"SELECT COUNT(*) FROM operation_effect_records e JOIN operations o ON o.id=e.operation_id JOIN runs r ON r.id=o.run_id WHERE r.thread_id=? AND e.tool_id='host.file.plan.propose'"),0)
                 @Expect(!exists(Path(f.root+"/workspace/unapplied.txt")));@Expect(String.fromUtf8(File.readFrom(f.root+"/workspace/first.txt")),"before\n")
@@ -248,7 +248,7 @@ class ReadonlyQNameAuthorityTests {
             @Expect(!caps.allows(CapabilityKind.ExtensionInvoke,resource:productRegistryCopyText83(f.record.descriptor.copyText(PluginDescriptorText.Namespace))))
             @Expect(readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId(thread),caps,ToolCall("document",f.tool,
                 objectValue([ValueField("op",textValue("init")),ValueField("items",listValue([textValue("must not persist")]))])),
-                budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1))))
+                budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(3),maxConcurrentTools:1)))))
             @Expect(f.snapshot(thread).encoded,"null")
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM plugin_documents"),0)
         }finally{f.close()}
@@ -276,7 +276,7 @@ class ReadonlyQNameAuthorityTests {
             @Expect(!caps.allows(CapabilityKind.ExtensionInvoke,resource:http.name));@Expect(!caps.allows(CapabilityKind.NetworkAccess))
             let before=http.calls()
             @Expect(readonlyQNameRejected(http.product.vnext.executeCanonicalTool(SessionId(thread),caps,
-                ToolCall("readonly-http-call",http.name,objectValue([])),budget:ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1))))
+                ToolCall("readonly-http-call",http.name,objectValue([])),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(2),maxConcurrentTools:1)))))
             @Expect(http.calls(),before)
         }finally{http.close()}
     }
@@ -298,11 +298,11 @@ class ReadonlyQNameAuthorityTests {
             @Expect(f.product.vnext.javascriptPlugins.toolNames(productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace))).contains("probe"))
             @Expect(!readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId("readonly-qname-js-full"),
                 f.product.request("Full compatibility.",readOnly:false).capabilities,ToolCall("js-full",name,objectValue([])),
-                budget:ExecutionBudget(maxToolCalls:1,maxConcurrentTools:1))))
+                budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(1),maxConcurrentTools:1)))))
             let caps=f.product.request("Read only.",sessionId:Some(SessionId("readonly-qname-js-denied")),readOnly:true).capabilities
             @Expect(!caps.allows(CapabilityKind.ExtensionInvoke,resource:name))
             @Expect(readonlyQNameRejected(f.product.vnext.executeCanonicalTool(SessionId("readonly-qname-js-denied"),caps,
-                ToolCall("js-denied",name,objectValue([])),budget:ExecutionBudget(maxToolCalls:1,maxConcurrentTools:1))))
+                ToolCall("js-denied",name,objectValue([])),budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(1),maxConcurrentTools:1)))))
             @Expect(f.count("readonly-qname-js-denied","SELECT COUNT(*) FROM operations o JOIN runs r ON r.id=o.run_id JOIN operation_receipts p ON p.operation_id=o.id WHERE r.thread_id=? AND p.outcome='completed'"),0)
         }finally{f.close()}
     }

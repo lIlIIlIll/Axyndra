@@ -4,8 +4,8 @@ import agent_domain.*
 import tool_runtime.*
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Metadata only, from the actual invocation context. A plugin cannot submit a
 // Host cwd or turn it into a permission. Resource collection and every Source

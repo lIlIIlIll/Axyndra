@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.env.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_PLUGIN_HTTP_CONFIGURATION_MAX_BYTES: Int64 = 262144
 public let HOST_PLUGIN_HTTP_SECRET_MAX_BYTES: Int64 = 8192

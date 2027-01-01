@@ -3,8 +3,8 @@ package model_provider_runtime
 import agent_domain.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The same process-level accounting covers all ModelProvider endpoints in
 // this host process. Worker processes have their own bounded allocation pool.

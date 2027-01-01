@@ -1,8 +1,8 @@
 package direct_runtime_sandbox_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_product.*
@@ -397,7 +397,7 @@ class DirectPluginLifecycle {
     static func start(product: ProductRuntime, thread: String, namespace: String): Unit {
         match (product.startPluginService(SessionId(thread), namespace, "stdio", "session",
             approvalDecision: ApprovalDecision.Approve,
-            budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))) {
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))) {
             case Result.Ok(ToolInvocationResult.Completed(value)) =>
                 try { if (value.isError) { throw IllegalStateException("actual " + namespace + " service startup failed") } }
                 finally { value.releasePayload() }
@@ -419,7 +419,7 @@ class DirectPluginLifecycle {
     static func call(product: ProductRuntime, thread: String, tool: String, callId: String,
         input: AgentValue): String {
         match (product.vnext.executeCanonicalTool(SessionId(thread), capabilities(),
-            ToolCall(callId, tool, input), budget: ExecutionBudget(maxToolCalls: 32, maxConcurrentTools: 1))) {
+            ToolCall(callId, tool, input), budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(32), maxConcurrentTools: 1)))) {
             case Result.Ok(ToolInvocationResult.Completed(value)) =>
                 try {
                     if (value.isError) { throw IllegalStateException(tool + " reported an error") }

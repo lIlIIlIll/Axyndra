@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Exact equivalence of the complete original canonicalAgentValue grammar.
 // Every raw scalar and ordered child participates. This data-only comparison

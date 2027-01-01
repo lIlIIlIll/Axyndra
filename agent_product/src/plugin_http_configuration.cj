@@ -2,7 +2,7 @@ package agent_product
 
 import agent_host_runtime.*
 import agent_domain.*
-import yjson_support.*
+import json_support.*
 
 let PLUGIN_HTTP_CONFIGURATION_MAX_BYTES: Int64 = HOST_PLUGIN_HTTP_CONFIGURATION_MAX_BYTES
 let PLUGIN_HTTP_SECRET_MAX_BYTES: Int64 = HOST_PLUGIN_HTTP_SECRET_MAX_BYTES

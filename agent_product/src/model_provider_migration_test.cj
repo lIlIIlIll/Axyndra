@@ -7,8 +7,8 @@ import std.env.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is an explicit operator adoption fixture, not a Product auto-migration
 // route. The real package helper sees only public config and opaque file name.

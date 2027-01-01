@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_store.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // One actual original test bank across the whole concrete contract frame.
 // Large producer DOMs return after each closed assertion helper. The few copied

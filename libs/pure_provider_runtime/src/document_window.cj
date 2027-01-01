@@ -4,8 +4,8 @@ import logical_json_payload.*
 import agent_sdk.PLUGIN_VIEW_MAX_BYTES
 import std.collection.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A transport window, not a Host permission. It borrows the exact incoming
 // identity and keeps all decoded responses charged until the Tool terminates.

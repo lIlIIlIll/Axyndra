@@ -1,8 +1,8 @@
 package product_rpc_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_cli.*
 import agent_core.*
@@ -22,12 +22,16 @@ main(): Int64 {
         Directory.create("target", recursive: true)
     }
     let root = Directory.createTemp("target").toString()
+    let workspace = root + "/workspace"
+    let settings = root + "/settings"
     try {
+        Directory.create(workspace, recursive: true)
+        Directory.create(settings, recursive: true)
         let product = openProduct(
             config: ProductConfig(
-                settingsRoot: root,
+                settingsRoot: settings,
                 stateRoot: root + "/sessions",
-                workspaceRoot: root,
+                workspaceRoot: workspace,
                 fixture: true,
                 approvalMode: ApprovalMode.Yolo,
                 asyncEnabled: false
@@ -40,6 +44,7 @@ main(): Int64 {
             {frame => output.add(frame)},
             reserveProductControlMetadata113
         )
+        installShellContractSelection(product, application.id())
         if (getVariable("AXYNDRA_RPC_CONTRACT_SCOPE") == Some("bash-once")) {
             expect(server.handle("{\"id\":\"once\",\"type\":\"bash\",\"command\":\"sleep 0.05; printf rpc-once\"}") == "",
                 "one-request bash starts asynchronously")
@@ -51,9 +56,9 @@ main(): Int64 {
             return 0
         }
         installWorkflowContractPolicy(product)
-        let selectedWorkspace=installWorkspaceContractSelection(product)
-        let selectedRead="plugin."+supportRegistryDescriptor96(selectedWorkspace,"namespace")+".read"
-        expect(hasTool(product.tools(threadId:Some(ThreadId(application.id().value))),selectedRead),
+        let selectedWorkspaceNamespace=installWorkspaceContractSelection(product)
+        let selectedRead="plugin."+selectedWorkspaceNamespace+".read"
+        expect(product.withTools(threadId:Some(ThreadId(application.id().value)), action:{ tools => hasTool(tools, selectedRead) }),
             "RPC read catalog surface comes from its actual installed selected native package")
         expect(
             server.ready().contains("\"type\":\"ready\"") &&
@@ -90,6 +95,11 @@ main(): Int64 {
             "negotiate_interactions",
             "get_plugin_commands",
             "plugin_command",
+            "get_plugin_views",
+            "plugin_view",
+            "plugin_view_action",
+            "plugin_view_confirm",
+            "plugin_view_close",
             "interaction_response",
             "prompt",
             "steer",
@@ -135,8 +145,14 @@ main(): Int64 {
         ]
         expect(
             availableRpcCommands().size == expectedCommands.size && allCommandsPresent(expectedCommands),
-            "RPC exports the pinned 46-command inventory"
+            "RPC exports the pinned 51-command inventory"
         )
+        expect(server.handle(
+            "{\"id\":\"plugin-views-list\",\"type\":\"get_plugin_views\"}"
+        ).contains("\"success\":true"), "RPC lists plugin views")
+        expect(server.handle(
+            "{\"id\":\"plugin-view-unnegotiated\",\"type\":\"plugin_view_action\",\"viewId\":\"missing\",\"actionId\":\"run\"}"
+        ).contains("\"success\":false"), "RPC rejects plugin view actions before views-v1 negotiation")
         expect(server.handle(
             "{\"id\":\"interaction-invalid-profile\",\"type\":\"negotiate_interactions\",\"profile\":\"unbounded\"}"
         ).contains("\"success\":false"), "RPC rejects unsupported interaction profiles")
@@ -462,16 +478,21 @@ main(): Int64 {
                     .contains("\"id\":\"fixture-child\""),
             "RPC terminal snapshots remain isolated to the actual active parent session"
         )
-        let toolCountBeforeHost = application.tools().size
+        let toolsBeforeHost = application.withTools({ tools => tools.map({ t => t.name }) })
+        let toolCountBeforeHost = toolsBeforeHost.size
+        expect(toolCountBeforeHost > 0 && toolsBeforeHost.contains("ask"),
+            "RPC product catalog retains built-in ask tool before host tool registration")
         let hostToolsResponse = server.handle(
             "{\"id\":\"host-tools\",\"type\":\"set_host_tools\"," + "\"tools\":[{\"name\":\"host_echo\"," +
                 "\"description\":\"Echo through the RPC host.\"," +
                 "\"parameters\":{\"type\":\"object\",\"properties\":{" +
                 "\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}}]}")
+        let toolsAfterHost = application.withTools({ tools => tools.map({ t => t.name }) })
+        let allBeforePreserved = toolsBeforeHost.all({ existing => toolsAfterHost.contains(existing) })
         expect(
-            hostToolsResponse.contains("\"toolNames\":[\"host_echo\"]") && application.tools().size ==
-                toolCountBeforeHost + 1 && hasTool(application.tools(), "eval") && hasTool(application.tools(),
-                "host_echo"),
+            hostToolsResponse.contains("\"toolNames\":[\"host_echo\"]") && toolsAfterHost.size ==
+                toolCountBeforeHost + 1 && allBeforePreserved && toolsAfterHost.contains("ask") &&
+                toolsAfterHost.contains("host_echo"),
             "RPC host tool definitions refresh the active model catalog"
         )
         let hostToolDeadline = agentUtcMillis() + 30000
@@ -492,11 +513,14 @@ main(): Int64 {
                 output.containsBefore(hostToolRequest, hostToolTerminal),
             "RPC host results resume the same agent tool loop; frames=" + output.snapshot()
         )
+        let clearHostResponse = server.handle(
+            "{\"id\":\"host-tools-clear\",\"type\":\"set_host_tools\"," + "\"tools\":[]}"
+        )
+        let toolsAfterClear = application.withTools({ tools => tools.map({ t => t.name }) })
+        let allRestored = toolsBeforeHost.all({ existing => toolsAfterClear.contains(existing) })
         expect(
-            server
-                .handle("{\"id\":\"host-tools-clear\",\"type\":\"set_host_tools\"," + "\"tools\":[]}")
-                .contains("\"toolNames\":[]") && application.tools().size == toolCountBeforeHost && hasTool(
-                application.tools(), "eval") && !hasTool(application.tools(), "host_echo") &&
+            clearHostResponse.contains("\"toolNames\":[]") && toolsAfterClear.size == toolCountBeforeHost &&
+                allRestored && toolsAfterClear.contains("ask") && !toolsAfterClear.contains("host_echo") &&
                 server
                 .handle(
                     "{\"id\":\"host-tools-invalid\",\"type\":\"set_host_tools\"," +
@@ -617,10 +641,13 @@ main(): Int64 {
                 continue
             }
             let commandDeadline = agentUtcMillis() + 30000
-            let response = server.handle(requestFor(command, root))
+            if (command == "bash") {
+                startShellServiceForSession(product, application.id())
+            }
+            let response = server.handle(requestFor(command, workspace))
             if (command == "bash") {
                 expect(response == "" && output.awaitContainsUntil("\"id\":\"inventory-bash\"", commandDeadline),
-                    "RPC bash response is delivered asynchronously; frames=" + output.snapshot())
+                    "RPC bash response is delivered asynchronously; response=" + response + "; frames=" + output.snapshot())
                 continue
             }
             expect(
@@ -666,11 +693,15 @@ main(): Int64 {
             server.handle("{\"id\":\"bad\",\"type\":\"not_real\"}").contains("\"success\":false"),
             "unknown RPC command is rejected"
         )
+        server.close()
+        product.close().value().getOrThrow()
+        let asyncWorkspace = root + "/async-rpc-workspace"
+        Directory.create(asyncWorkspace, recursive: true)
         let asyncProduct = openProduct(
             config: ProductConfig(
                 settingsRoot: root + "/async-rpc-settings",
                 stateRoot: root + "/async-rpc-state",
-                workspaceRoot: root,
+                workspaceRoot: asyncWorkspace,
                 fixture: true,
                 approvalMode: ApprovalMode.Yolo,
                 asyncEnabled: true
@@ -710,7 +741,9 @@ main(): Int64 {
             "RPC streams managed job start and settled result frames; jobs=" + describeAsyncJobs(settledJobs) +
                 "; settled=" + asyncJobSettled.toString() + "; frames=" + asyncOutput.snapshot()
         )
+        asyncServer.close()
         let asyncBashApplication = asyncProduct.applicationSession()
+        installShellContractSelection(asyncProduct, asyncBashApplication.id())
         let asyncBashOutput = FrameCollector()
         let asyncBashServer = ProductJsonlRpcServer(
             asyncBashApplication,
@@ -718,7 +751,7 @@ main(): Int64 {
             reserveProductControlMetadata113
         )
         let asyncBashDeadline = agentUtcMillis() + 30000
-        let bashCompletedFrame = "\"type\":\"bash\",\"status\":\"completed\""
+        let bashCompletedFrame = "\"type\":\"managed\",\"status\":\"completed\""
         expect(
             asyncBashServer
                 .handle("{\"id\":\"async-bash\",\"type\":\"prompt\"," + "\"message\":\"fixture async bash\"}")
@@ -732,13 +765,16 @@ main(): Int64 {
         let asyncBashSettled = asyncBashOutput.awaitContainsUntil(jobSettledFrame, asyncBashDeadline)
         let bashCompleted = asyncBashOutput.awaitContainsUntil(bashCompletedFrame, asyncBashDeadline)
         expect(
-            settledBashJobs.size == 1 && settledBashJobs[0].jobType == "bash" && settledBashJobs[0].status == "completed" &&
-                asyncBashSettled && bashCompleted && asyncBashOutput.containsBefore(jobStartedFrame, jobSettledFrame) &&
+            settledBashJobs.size == 1 && settledBashJobs[0].jobType == "managed" && settledBashJobs[0].status == "completed" &&
+                asyncBashSettled && bashCompleted && asyncBashOutput.contains("\"stdout\":\"async-bash-result\"") &&
+                asyncBashOutput.containsBefore(jobStartedFrame, jobSettledFrame) &&
                 asyncBashOutput.containsBefore(jobStartedFrame, bashCompletedFrame),
             "RPC streams the captured asynchronous bash result; jobs=" + describeAsyncJobs(settledBashJobs) +
                 "; settled=" + asyncBashSettled.toString() + "; completed=" + bashCompleted.toString() +
                 "; frames=" + asyncBashOutput.snapshot()
         )
+        asyncBashServer.close()
+        asyncProduct.close().value().getOrThrow()
 
         let providerRoot = root + "/rpc-provider"
         Directory.create(providerRoot, recursive: true)
@@ -831,6 +867,8 @@ main(): Int64 {
             "RPC login validates and authenticates the requested provider"
         )
         removeVariable("RPC_LOCAL_B_KEY")
+        providerServer.close()
+        providerProduct.close().value().getOrThrow()
         runTodoRpcPendingReviewContract(root)
         println("product_rpc contract passed")
         0
@@ -1121,6 +1159,10 @@ func runTodoRpcPendingReviewContract(root:String):Unit {
         expect(server.handle("{\"id\":\"todo-approve-read\",\"type\":\"approve\",\"operationId\":\""+read.operationId.value+"\"}").contains("\"success\":true"),
             "RPC starts the exact real read decision")
         waitTodoRpcIdle(server)
+        if (application.approval().isNone()) {
+            let u = productControlMetadataUsage113()
+            throw IllegalStateException("todo mutation approval missing; usage=" + u[0].toString() + "/" + u[1].toString() + "; frames=" + output.snapshot())
+        }
         let mutation=application.approval().getOrThrow()
         expect(mutation.operationId.value!=read.operationId.value &&
             database.query("SELECT run_id FROM operations WHERE id=?",[SqlParameter.Text(mutation.operationId.value)])[0].required(0)==run &&

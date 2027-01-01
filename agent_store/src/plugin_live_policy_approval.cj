@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.OperationRootSource
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func withLivePolicyExpectedParentApproval(root:OperationRootSource,parent:OperationId,run:RunId,thread:ThreadId,
     epoch:Int64,plan:NormalizedOperationPlan,approval:ApprovalRequest,allocate:(Int64)->LogicalJsonOwnerReservation,
@@ -95,7 +95,7 @@ func recordLivePolicyApprovalInTransaction(tx:SqliteTransaction,operation:Operat
         let state=if(approved){"prepared"}else{"rejected"}
         tx.execute("UPDATE operations SET state=?,revision=revision+1 WHERE id=? AND run_id=? AND state='waiting_approval'",
             [SqlParameter.Text(state),SqlParameter.Text(operation.value),SqlParameter.Text(run.value)])
-        requireStoreChanged(tx,"live approval lost its original operation owner");mirrorOperationState(tx,operation,state)
+        requireStoreChanged(tx,"live approval lost its original operation owner")
         journalStreamCheck(guard)
     })
     }finally{identityOwner.close()}

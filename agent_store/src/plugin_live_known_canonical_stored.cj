@@ -3,7 +3,7 @@ package agent_store
 import agent_domain.*
 import std.collection.*
 import stdx.crypto.digest.SHA256
-import yjson_support.*
+import json_support.*
 
 // Private same-TX data reader. SQL selectors are closed Store code, never a
 // Native request. It hashes ALL original bytes and validates the original

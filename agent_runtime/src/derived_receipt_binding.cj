@@ -1,8 +1,8 @@
 package agent_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.sync.*
 
 // DATA comparison only. The caller owns the frozen input throughout the scoped
@@ -29,10 +29,10 @@ public class DerivedReceiptBinding {
 
     // Only the receiver's own stored text can enter the resulting Receipt.
     // Leave the caller's verification object intact, even if settlement fails.
-    public func checkedReceipt(input: VNextOperationReceipt, storedDigest: String): ?VNextOperationReceipt {
+    public func checkedReceipt(input: OperationReceipt, storedDigest: String): ?OperationReceipt {
         if (!matches(input.operationId, storedDigest)) { return None }
         if (input.verification.unifiedKind != ValueKind.Object) {
-            return if (recordDigest) { None<VNextOperationReceipt> } else { Some(input) }
+            return if (recordDigest) { None<OperationReceipt> } else { Some(input) }
         }
         // An independently supplied field can be checked, never used instead
         // of the frozen handle or as the persisted backing for the digest.
@@ -42,7 +42,7 @@ public class DerivedReceiptBinding {
         }
         let verification = objectValue(input.verification.fields.map { field => ValueField(field.name, field.value) })
         verification.put("request_digest", textValue(storedDigest))
-        Some(VNextOperationReceipt(input.receiptId, input.operationId, input.outcome, input.detail,
+        Some(OperationReceipt(input.receiptId, input.operationId, input.outcome, input.detail,
             verification, input.observedAtMillis))
     }
 

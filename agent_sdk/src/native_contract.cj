@@ -1,8 +1,8 @@
 package agent_sdk
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Native declarations and invocation data are not Host admission, a Source,
 // an Operation or permission to use I/O. The executable's protocol adapter

@@ -1,7 +1,7 @@
 package agent_embed
 
 import agent_domain.*
-import yjson.*
+import oros.json.*
 
 // Complete compact JSON with the same ordered default redaction passes as
 // defaultJsonTextRedaction. Readers hold fixed lookahead, never a complete

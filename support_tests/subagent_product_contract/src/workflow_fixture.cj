@@ -6,8 +6,8 @@ import agent_domain.*
 import agent_product.*
 import std.env.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Ordinary installed package and operator configuration. No Host role factory,
 // fixture-only Runtime implementation or fabricated delegation authority.

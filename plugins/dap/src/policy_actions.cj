@@ -2,8 +2,8 @@ package dap_plugin
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure compatibility projection. Neither paths nor adapter state grant host I/O.
 func policyInteger(value: JsonNode, name: String, fallback: Int64): Int64 {

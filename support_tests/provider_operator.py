@@ -10,8 +10,12 @@ from package_distribution import package_digest
 
 
 def install_provider(binary: Path, home: Path, workspace: Path):
-    selected = os.environ.get("AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE")
-    package = Path(selected) if selected else binary.parent.parent / "share/axyndra/plugins/model-providers"
+    bundled = binary.parent.parent / "share/axyndra/plugins/model-providers"
+    if (bundled / "axyndra.plugin.json").is_file():
+        package = bundled
+    else:
+        selected = os.environ.get("AXYNDRA_MODEL_PROVIDER_PLUGIN_PACKAGE")
+        package = Path(selected) if selected else bundled
     return install_package(binary, home, workspace, package, "axyndra:model-providers")
 
 

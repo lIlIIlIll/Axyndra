@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import std.collection.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class JournalLatestStreamFence {
     let events:Int64

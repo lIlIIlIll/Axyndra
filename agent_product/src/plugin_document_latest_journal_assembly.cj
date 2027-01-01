@@ -5,8 +5,8 @@ import agent_extension_runtime.reserveNativeRowJournalPayload
 import agent_host_runtime.*
 import agent_store.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A distinct fixed operator purpose is required. Absence preserves the exact
 // old SQLite owner; invalid present bytes never guess or widen a backend.

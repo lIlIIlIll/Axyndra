@@ -6,8 +6,8 @@ import agent_store.*
 import tool_runtime.*
 import std.env.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real installed Skills provider, actual canonical ContextRead approval and
 // model projection. Configuration changes must still revoke the pending read.
@@ -24,28 +24,28 @@ func runInitialContextInputContract159(root: String): Unit {
             // provider-only fixture would take the historical unowned model
             // observation path and would not exercise this lifetime boundary.
             let workspaceRecord = match (product.importLocalPlugin(getVariable("AXYNDRA_WORKSPACE_PLUGIN_PACKAGE").getOrThrow())) {
-                case PluginRegistryResult.Ok(value) => supportRegistryRecord96(value)
+                case PluginRegistryResult.Ok(value) => value
                 case PluginRegistryResult.Err(error) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(error))
             }
-            let workspaceNamespace = supportRegistryDescriptor96(workspaceRecord, "namespace")
+            let workspaceIdentity = try { readInstalledContractPluginIdentityScoped(workspaceRecord) } finally { workspaceRecord.close() }
+            let workspaceNamespace = workspaceIdentity.namespace
             expect(workspaceNamespace == "axyndra:workspace", "actual ordinary Native Catalog required")
             match (product.setPluginEnabled(workspaceNamespace, true)) {
                 case PluginRegistryResult.Ok(record) => record.close()
                 case PluginRegistryResult.Err(error) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(error))
             }
-            workspaceRecord.close()
             let installed = match (product.importLocalPlugin(getVariable("AXYNDRA_SKILLS_PLUGIN_PACKAGE").getOrThrow())) {
-                case PluginRegistryResult.Ok(value) => supportRegistryRecord96(value)
+                case PluginRegistryResult.Ok(value) => value
                 case PluginRegistryResult.Err(error) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(error))
             }
-            let namespace = supportRegistryDescriptor96(installed, "namespace")
-            let digest = supportRegistryDescriptor96(installed, "content_digest")
+            let installedIdentity = try { readInstalledContractPluginIdentityScoped(installed) } finally { installed.close() }
+            let namespace = installedIdentity.namespace
+            let digest = installedIdentity.contentDigest
             expect(namespace == "axyndra:skills", "actual installed Skills provider required")
             match (product.setPluginEnabled(namespace, true)) {
                 case PluginRegistryResult.Ok(record) => record.close()
                 case PluginRegistryResult.Err(error) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(error))
             }
-            installed.close()
             let source = product.settingsRoot + "/skills/review/SKILL.md"
             Directory.create(product.settingsRoot + "/skills/review", recursive: true)
             File.writeTo(source, "---\nname: review\ndescription: Review the selected change\n---\nInitial input keeps exact 雪 instructions.\n".toArray())

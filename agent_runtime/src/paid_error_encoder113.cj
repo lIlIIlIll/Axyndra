@@ -2,8 +2,8 @@ package agent_runtime
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Complete error DATA only. The caller supplies its ORIGINAL bank's live
 // borrow funding closure. Each invoice is an additional concurrent increment,

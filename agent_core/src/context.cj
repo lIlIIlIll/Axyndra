@@ -1,8 +1,8 @@
 package agent_core
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_runtime.*
@@ -111,18 +111,25 @@ public func estimateMessagesTokens(messages: Array<ModelMessage>): Int64 {
     tokens
 }
 
+func effectiveRequestInputTokens(budget: ResourceBudget): Int64 {
+    match (budget.maxInputTokens) {
+        case Some(limit) => min(budget.maxRequestInputTokens, limit)
+        case None => budget.maxRequestInputTokens
+    }
+}
+
 public func compactionTriggerTokens(
     budget: ResourceBudget,
     policy: ContextCompactionPolicy
 ): Int64 {
-    max(1, budget.maxInputTokens * policy.triggerPercent / 100)
+    max(1, effectiveRequestInputTokens(budget) * policy.triggerPercent / 100)
 }
 
 public func compactionTargetTokens(
     budget: ResourceBudget,
     policy: ContextCompactionPolicy
 ): Int64 {
-    max(1, budget.maxInputTokens * policy.targetPercent / 100)
+    max(1, effectiveRequestInputTokens(budget) * policy.targetPercent / 100)
 }
 
 public func shouldCompactContext(
@@ -195,7 +202,7 @@ public func buildRequestContext(
     oversizedToolResultTokens!: Int64 = 12000,
     inputTokenLimit!: Int64 = Int64.Max
 ): ContextWindow {
-    let maxInputTokens = min(budget.maxInputTokens, inputTokenLimit)
+    let maxInputTokens = min(effectiveRequestInputTokens(budget), inputTokenLimit)
     let fixedTokens = estimateContextTokens([], system: system, tools: tools)
     if (fixedTokens > maxInputTokens) {
         return ContextWindow([], fixedTokens, messages.size, 0, true)

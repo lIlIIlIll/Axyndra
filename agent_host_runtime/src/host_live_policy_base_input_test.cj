@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_store.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class LiveBaseRejectedCallbacks {var payments:Int64=0;var materializations:Int64=0}
 private func liveBaseEmptyLedger(parent:String):AgentValue{

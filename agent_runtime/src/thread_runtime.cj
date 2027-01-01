@@ -1,8 +1,8 @@
 package agent_runtime
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.sync.*
 import std.collection.*
@@ -150,25 +150,36 @@ public class RuntimeSettlement {
     }
 }
 
-public class RuntimeOperationResolution {
-    public let resolution: OperationResolution
-    public let semanticCommit: ?SemanticCommitDecision
-
-    public init(
-        resolution: OperationResolution,
-        semanticCommit!: ?SemanticCommitDecision = None
-    ) {
-        this.resolution = resolution
-        this.semanticCommit = semanticCommit
-    }
+public enum OperationResolutionOutcome {
+    WaitingApproval(ApprovalRequest)
+    | Committed(OperationTerminalResolution, ThreadItem, Int64)
 }
 
-class OwnedActiveRun {
-    let contextReadRequests = HashSet<String>()
-    let contextReadCommitted = HashSet<String>()
-    let turnId: SemanticTurnId
-    let runId: RunId
-    let epoch: Int64
+enum ContextReadStage {
+    Reserved | Committed
+}
+
+enum RunOrigin {
+    UserDirect
+    | HostService(HostServiceOrigin)
+    | External(ExternalCallOrigin, ExternalRequestGuard)
+    | ManagedJob(ManagedJobLaunchBinding, ManagedJobAdmission)
+    | Recovered(?HostServiceOrigin, ?ExternalCallOrigin, ?ManagedJobLaunchBinding)
+}
+
+enum ExecutionSlot {
+    Idle
+    | Active(ActiveRun)
+    | Settling(ActiveRun)
+    | BlockedRecovery(ActiveRun)
+}
+
+class ActiveRun {
+    let contextReads = HashMap<String, ContextReadStage>()
+    let binding: RunBinding
+    let machine: RunStateMachine
+    let scope: RunScope
+    let ledger: ResourceLedger
     private var reservedViewLane159: ?ModelLane = None<ModelLane>
     // Terminal settlement transfers the actual private lane to its result.
     // Clearing this field is no refund or task/Source acknowledgment. The
@@ -188,44 +199,90 @@ class OwnedActiveRun {
     }
     var contextSnapshot: InvocationContextProjection
     var contextUpdate: ?RunContextUpdate = None
-    let lifecycle: RunLifecycle
     let executionLaneId: LaneId
-    let directAttestationAllowed: Bool
-    let hostServiceOrigin: ?HostServiceOrigin
-    let externalOrigin: ?ExternalCallOrigin
-    let externalGuard: ?ExternalRequestGuard
-    let managedJobOrigin: ?ManagedJobLaunchBinding
-    let managedJobAdmission: ?ManagedJobAdmission
+    let origin: RunOrigin
+    let startedAtMillis: Int64
     var managedJobCallCommitted = false
 
+    prop turnId: SemanticTurnId { get() { binding.turnId } }
+    prop runId: RunId { get() { binding.runId } }
+    prop epoch: Int64 { get() { binding.epoch } }
+
+    func directAttestationAllowed(): Bool {
+        match (origin) {
+            case RunOrigin.Recovered(_, _, _) => false
+            case _ => true
+        }
+    }
+
+    func hasNonUserOrigin(): Bool {
+        match (origin) {
+            case RunOrigin.UserDirect => false
+            case RunOrigin.HostService(_) | RunOrigin.External(_, _) | RunOrigin.ManagedJob(_, _) => true
+            case RunOrigin.Recovered(host, ext, job) => host.isSome() || ext.isSome() || job.isSome()
+        }
+    }
+
+    func hostServiceOrigin(): ?HostServiceOrigin {
+        match (origin) {
+            case RunOrigin.HostService(value) => Some(value)
+            case RunOrigin.Recovered(value, _, _) => value
+            case _ => None
+        }
+    }
+
+    func externalOrigin(): ?ExternalCallOrigin {
+        match (origin) {
+            case RunOrigin.External(value, _) => Some(value)
+            case RunOrigin.Recovered(_, value, _) => value
+            case _ => None
+        }
+    }
+
+    func externalGuard(): ?ExternalRequestGuard {
+        match (origin) {
+            case RunOrigin.External(_, guard) => Some(guard)
+            case _ => None
+        }
+    }
+
+    func managedJobOrigin(): ?ManagedJobLaunchBinding {
+        match (origin) {
+            case RunOrigin.ManagedJob(value, _) => Some(value)
+            case RunOrigin.Recovered(_, _, value) => value
+            case _ => None
+        }
+    }
+
+    func managedJobAdmission(): ?ManagedJobAdmission {
+        match (origin) {
+            case RunOrigin.ManagedJob(_, admission) => Some(admission)
+            case _ => None
+        }
+    }
+
     init(
-        turnId: SemanticTurnId,
-        runId: RunId,
-        epoch: Int64,
+        binding: RunBinding,
+        machine: RunStateMachine,
+        scope: RunScope,
+        ledger: ResourceLedger,
         lane: ModelLane,
         contextSnapshot: InvocationContextProjection,
-        lifecycle: RunLifecycle,
         executionLaneId!: LaneId = LaneId("main"),
-        directAttestationAllowed!: Bool = true,
-        hostServiceOrigin!: ?HostServiceOrigin = None,
-        externalOrigin!: ?ExternalCallOrigin = None,
-        externalGuard!: ?ExternalRequestGuard = None,
-        managedJobOrigin!: ?ManagedJobLaunchBinding = None,
-        managedJobAdmission!: ?ManagedJobAdmission = None,
-        reservedViewLane159!: ?ModelLane = None<ModelLane>
+        origin!: RunOrigin = RunOrigin.UserDirect,
+        reservedViewLane159!: ?ModelLane = None<ModelLane>,
+        startedAtMillis!: Int64 = 0
     ) {
         this.reservedViewLane159 = reservedViewLane159
-        this.turnId = turnId
-        this.runId = runId
-        this.epoch = epoch
+        this.binding = binding
+        this.machine = machine
+        this.scope = scope
+        this.ledger = ledger
         this.laneData159 = Some(lane)
         this.contextSnapshot = contextSnapshot
-        this.lifecycle = lifecycle
         this.executionLaneId = executionLaneId
-        this.directAttestationAllowed = directAttestationAllowed
-        this.hostServiceOrigin = hostServiceOrigin
-        this.externalOrigin = externalOrigin; this.externalGuard = externalGuard
-        this.managedJobOrigin = managedJobOrigin; this.managedJobAdmission = managedJobAdmission
+        this.origin = origin
+        this.startedAtMillis = startedAtMillis
     }
 }
 
@@ -237,9 +294,14 @@ public class RecoveredRunSpec {
     public let transitionSequence: Int64
     public let lane: ModelLane
     public let contextSnapshot: InvocationContextProjection
+    public let budget: ResourceBudget
+    public let restoredUsage: ExecutionUsage
+    public let restoredStats: ?RecentModelStats
     public let deadlineMillis: Int64
     public let parentCancellation: ?CancellationToken
     public let executionLaneId: LaneId
+    public let startedAtMillis: Int64
+    public let recordedUsageEntries: Array<RecordedModelUsageEntry>
 
     public init(
         turnId: SemanticTurnId,
@@ -249,14 +311,20 @@ public class RecoveredRunSpec {
         transitionSequence: Int64,
         lane: ModelLane,
         contextSnapshot: InvocationContextProjection,
+        budget!: ResourceBudget = ResourceBudget(),
+        restoredUsage!: ExecutionUsage = ExecutionUsage(),
+        restoredStats!: ?RecentModelStats = None,
         deadlineMillis!: Int64 = 0,
         parentCancellation!: ?CancellationToken = None,
-        executionLaneId!: LaneId = LaneId("main")
+        executionLaneId!: LaneId = LaneId("main"),
+        startedAtMillis!: Int64 = 0,
+        recordedUsageEntries!: Array<RecordedModelUsageEntry> = []
     ) {
         if (epoch < 1 || transitionSequence < 0 || deadlineMillis < 0 ||
             (state != RunState.Running &&
             state != RunState.WaitingApproval &&
-            state != RunState.WaitingExternal)) {
+            state != RunState.WaitingExternal &&
+            state != RunState.Suspended)) {
             throw IllegalArgumentException("recovered Run state is not safely resumable")
         }
         this.turnId = turnId
@@ -266,15 +334,20 @@ public class RecoveredRunSpec {
         this.transitionSequence = transitionSequence
         this.lane = lane
         this.contextSnapshot = contextSnapshot
+        this.budget = budget
+        this.restoredUsage = restoredUsage
+        this.restoredStats = restoredStats
         this.deadlineMillis = deadlineMillis
         this.parentCancellation = parentCancellation
         this.executionLaneId = executionLaneId
+        this.startedAtMillis = startedAtMillis
+        this.recordedUsageEntries = recordedUsageEntries
     }
 }
 
 // AgentThreadRuntime is the only public mutable owner of a live Thread. The
-// coordinator owns semantic commits; the RunLifecycle owns all async work;
-// Each immutable ModelLane version changes only at a canonical safe cut; provider-neutral context snapshots stay fixed.
+// coordinator owns semantic commits; ActiveRun directly owns RunStateMachine,
+// RunScope, and ResourceLedger.
 public class AgentThreadRuntime {
     private let hostOriginSeal = HostDirectOriginSeal()
     private let contextReadSeal = ContextReadSeal()
@@ -285,8 +358,39 @@ public class AgentThreadRuntime {
     private let checkpointRepository: ?ContextCheckpointRepository
     private let knownParentHistoryEnabled: Bool
     private let nowMillis: () -> Int64
-    private var active: ?OwnedActiveRun = None
-    private var settling = false
+    private var slot: ExecutionSlot = ExecutionSlot.Idle
+    private var pendingSuspendedSpec: ?RecoveredRunSpec = None
+
+    private func activeRunLocked(): ?ActiveRun {
+        match (slot) {
+            case ExecutionSlot.Active(run) => Some(run)
+            case ExecutionSlot.Settling(run) => Some(run)
+            case ExecutionSlot.BlockedRecovery(run) => Some(run)
+            case ExecutionSlot.Idle => None
+        }
+    }
+
+    private func isBlockedRecoveryLocked(): Bool {
+        match (slot) {
+            case ExecutionSlot.BlockedRecovery(_) => true
+            case _ => false
+        }
+    }
+
+    private func isSettlingLocked(): Bool {
+        match (slot) {
+            case ExecutionSlot.Settling(_) | ExecutionSlot.BlockedRecovery(_) => true
+            case _ => false
+        }
+    }
+
+    private func slotBlockedErrorLocked(): AgentError {
+        if (isBlockedRecoveryLocked()) {
+            AgentError(AgentErrorKind.RecoveryRequired, "runtime.recovery_blocked", "Run is blocked awaiting recovery")
+        } else {
+            AgentError(AgentErrorKind.Conflict, "runtime.run_settling", "Run is settling")
+        }
+    }
 
     public init(
         coordinator: ThreadCoordinator,
@@ -329,21 +433,106 @@ public class AgentThreadRuntime {
         this.checkpointRepository = checkpointRepository
         this.knownParentHistoryEnabled = knownParentHistoryEnabled
         this.nowMillis = nowMillis
-        this.active = Some(OwnedActiveRun(
-            recovered.turnId, recovered.runId, recovered.epoch,
-            recovered.lane, recovered.contextSnapshot,
-            RunLifecycle(
-                deadlineMillis: recovered.deadlineMillis,
-                parent: recovered.parentCancellation,
-                initialState: recovered.state,
-                transitionSequence: recovered.transitionSequence
-            ),
+        if (recovered.state == RunState.Suspended) {
+            // A Suspended Run does not occupy the live ExecutionSlot until
+            // explicitly resumed via resumeSuspended(), which bumps Epoch and
+            // transitions runs.state from suspended -> running atomically.
+            this.slot = ExecutionSlot.Idle
+            this.pendingSuspendedSpec = Some(recovered)
+            return
+        }
+        let ledger = ResourceLedger(budget: recovered.budget)
+        let _ = ledger.restore(
+            recovered.restoredUsage,
+            stats: recovered.restoredStats,
+            recordedEntries: recovered.recordedUsageEntries
+        )
+        let effectiveDeadline = if (recovered.deadlineMillis > 0) {
+            recovered.deadlineMillis
+        } else {
+            recovered.budget.deadlineMillis ?? 0
+        }
+        this.slot = ExecutionSlot.Active(ActiveRun(
+            RunBinding(snapshot.thread.id, recovered.turnId, recovered.runId, recovered.epoch),
+            RunStateMachine(initial: recovered.state, sequence: recovered.transitionSequence),
+            RunScope(deadlineMillis: effectiveDeadline, parent: recovered.parentCancellation),
+            ledger,
+            recovered.lane,
+            recovered.contextSnapshot,
             executionLaneId: recovered.executionLaneId,
-            directAttestationAllowed: false,
-            hostServiceOrigin: hostServiceOriginForRun(snapshot, recovered.turnId, recovered.runId),
-            externalOrigin: externalOriginForRun(snapshot, recovered.turnId, recovered.runId),
-            managedJobOrigin: managedJobOriginForRun(snapshot, recovered.turnId, recovered.runId)
+            origin: RunOrigin.Recovered(
+                hostServiceOriginForRun(snapshot, recovered.turnId, recovered.runId),
+                externalOriginForRun(snapshot, recovered.turnId, recovered.runId),
+                managedJobOriginForRun(snapshot, recovered.turnId, recovered.runId)
+            ),
+            startedAtMillis: recovered.startedAtMillis
         ))
+    }
+
+    public func suspendedRunSpec(): ?RecoveredRunSpec {
+        lock.lock()
+        try { pendingSuspendedSpec } finally { lock.unlock() }
+    }
+
+    public func lastTransitionSequence(): Int64 {
+        lock.lock()
+        try {
+            match (activeRunLocked()) {
+                case Some(run) =>
+                    let (_, seq) = run.machine.snapshot()
+                    seq
+                case None =>
+                    match (pendingSuspendedSpec) {
+                        case Some(spec) => spec.transitionSequence
+                        case None => coordinator.lastRunTransitionSequence()
+                    }
+            }
+        } finally { lock.unlock() }
+    }
+
+    public func activeLedger(): ?ResourceLedger {
+        lock.lock()
+        try {
+            match (activeRunLocked()) {
+                case Some(run) => Some(run.ledger)
+                case None => None
+            }
+        } finally { lock.unlock() }
+    }
+
+    public func activeState(): ?RunState {
+        lock.lock()
+        try {
+            match (activeRunLocked()) {
+                case Some(run) => Some(run.machine.state())
+                case None => None
+            }
+        } finally { lock.unlock() }
+    }
+
+    public func activeStateFor(runId: RunId, expectedEpoch!: ?Int64 = None): ?RunState {
+        lock.lock()
+        try {
+            match (activeRunLocked()) {
+                case Some(run) =>
+                    let epochMatches = match (expectedEpoch) {
+                        case Some(expected) => run.epoch == expected
+                        case None => true
+                    }
+                    if (run.runId.value == runId.value && epochMatches) { Some(run.machine.state()) } else { None }
+                case None => None
+            }
+        } finally { lock.unlock() }
+    }
+
+    public func activeBinding(): ?RunBinding {
+        lock.lock()
+        try {
+            match (activeRunLocked()) {
+                case Some(run) => Some(run.binding)
+                case None => None
+            }
+        } finally { lock.unlock() }
     }
 
     public func belongsToWorkspace(workspaceId: String): Bool { coordinator.workspaceId == workspaceId }
@@ -386,8 +575,8 @@ public class AgentThreadRuntime {
     ): Result<ThreadItem> {
         lock.lock()
         try {
-            if (settling) { return runtimeConflict("runtime.run_settling", "Run is settling") }
-            match (active) {
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is settling") }
+            match (activeRunLocked()) {
                 case Some(value) => coordinator.appendUserInput(
                     value.turnId,
                     value.runId,
@@ -425,7 +614,7 @@ public class AgentThreadRuntime {
         }
         lock.lock()
         try {
-            if (settling) { return runtimeConflict("runtime.run_settling", "Run is settling") }
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is settling") }
             let itemId = ItemId("external-item-" + normalized)
             let snapshot = coordinator.snapshot()
             for (item in snapshot.items where item.id.value == itemId.value) {
@@ -438,7 +627,7 @@ public class AgentThreadRuntime {
                 )
             }
             let content = ThreadItemContent.UserMessage(textMessageParts(text))
-            match (active) {
+            match (activeRunLocked()) {
                 case Some(value) => match (coordinator.appendUserInput(
                     value.turnId,
                     value.runId,
@@ -478,20 +667,20 @@ public class AgentThreadRuntime {
     ): Result<ActiveRunSnapshot> {
         lock.lock()
         try {
-            let owned = match (active) {
+            let owned = match (activeRunLocked()) {
                 case Some(value) => value
                 case None => return Result.Err(modelLaneCutError("run.model_lane_cut_conflict", "Run is not active"))
             }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (settling || state != RunState.Running || owned.lifecycle.scope.token.isCancelled() ||
-                owned.hostServiceOrigin.isSome() || owned.externalOrigin.isSome() || owned.managedJobOrigin.isSome() ||
+            let (state, _) = owned.machine.snapshot()
+            if (isSettlingLocked() || state != RunState.Running || owned.scope.token.isCancelled() ||
+                owned.hasNonUserOrigin() ||
                 owned.runId.value != expectedRun.value || owned.epoch != expectedEpoch ||
                 canonicalAgentValue(modelLaneSnapshotValue(owned.lane)) !=
                     canonicalAgentValue(modelLaneSnapshotValue(expectedLane))) {
                 return Result.Err(modelLaneCutError("run.model_lane_cut_conflict",
                     "Model lane changed or Run is not at an owned model boundary"))
             }
-            if (owned.lifecycle.scope.hasPendingModelBoundaryTask()) {
+            if (owned.scope.hasPendingModelBoundaryTask()) {
                 return runtimeConflict("run.model_lane_cleanup_pending", "Owned model resources have not acknowledged cleanup")
             }
             let change = try { RunModelLaneChange(owned.lane,
@@ -519,19 +708,19 @@ public class AgentThreadRuntime {
         coreBoundary: ?AgentValue): (Result<ActiveRunSnapshot>, ?ModelLane) {
         lock.lock()
         try {
-            let owned = match (active) {
+            let owned = match (activeRunLocked()) {
                 case Some(value) => value
                 case None => return (Result.Err(modelLaneCutError("run.model_lane_cut_conflict", "Run is not active")), None<ModelLane>)
             }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (settling || state != RunState.Running || owned.lifecycle.scope.token.isCancelled() ||
-                owned.hostServiceOrigin.isSome() || owned.externalOrigin.isSome() || owned.managedJobOrigin.isSome() ||
+            let (state, _) = owned.machine.snapshot()
+            if (isSettlingLocked() || state != RunState.Running || owned.scope.token.isCancelled() ||
+                owned.hasNonUserOrigin() ||
                 owned.runId.value != expectedRun.value || owned.epoch != expectedEpoch ||
                 !owned.lane.snapshotEqualsLane159(expectedLane)) {
                 return (Result.Err(modelLaneCutError("run.model_lane_cut_conflict",
                     "Model lane changed or Run is not at an owned model boundary")), None<ModelLane>)
             }
-            if (owned.lifecycle.scope.hasPendingModelBoundaryTask()) {
+            if (owned.scope.hasPendingModelBoundaryTask()) {
                 return (runtimeConflict<ActiveRunSnapshot>("run.model_lane_cleanup_pending", "Owned model resources have not acknowledged cleanup"), None<ModelLane>)
             }
             let next = try { modelLaneReplacingSharedToolSet159(owned.lane, replacement) }
@@ -577,16 +766,16 @@ public class AgentThreadRuntime {
             return runtimeConflict("context.update_invalid", "context snapshot is malformed or oversized") }
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return runtimeConflict("context.update_stale", "Run is not active") }
-            let (state, _) = owned.lifecycle.machine.snapshot()
+            let (state, _) = owned.machine.snapshot()
             match (owned.contextUpdate) { case Some(value) =>
                 if (value.state() == ContextUpdateState.Discarded) { owned.contextUpdate = None }
                 case None => () }
-            if (settling || owned.lifecycle.scope.token.isCancelled() ||
+            if (isSettlingLocked() || owned.scope.token.isCancelled() ||
                 (state != RunState.Running && state != RunState.WaitingApproval) ||
                 owned.runId.value != expectedRun.value || owned.epoch != expectedEpoch ||
-                owned.hostServiceOrigin.isSome() || owned.externalOrigin.isSome() || owned.managedJobOrigin.isSome() ||
+                owned.hasNonUserOrigin() ||
                 contextReadProjectionDigest(owned.contextSnapshot) != expectedDigest ||
                 contextReadProjectionDigest(frozen) == expectedDigest || owned.contextUpdate.isSome()) {
                 return runtimeConflict("context.update_stale", "context update lost its Run, epoch or expected projection") }
@@ -601,18 +790,18 @@ public class AgentThreadRuntime {
         coreBoundary!: ?(() -> AgentValue) = None): Result<ActiveRunSnapshot> {
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return runtimeConflict("context.update_stale", "Run is not active") }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (settling || state != RunState.Running || owned.lifecycle.scope.token.isCancelled() ||
+            let (state, _) = owned.machine.snapshot()
+            if (isSettlingLocked() || state != RunState.Running || owned.scope.token.isCancelled() ||
                 owned.runId.value != expectedRun.value || owned.epoch != expectedEpoch ||
-                owned.hostServiceOrigin.isSome() || owned.externalOrigin.isSome() || owned.managedJobOrigin.isSome()) {
+                owned.hasNonUserOrigin()) {
                 return runtimeConflict("context.update_not_at_cut", "Run does not own a settled model boundary") }
             let update = match (owned.contextUpdate) { case Some(value) => value
                 case None => return Result.Ok(activeSnapshot(owned)) }
             if (update.state() == ContextUpdateState.Discarded) {
                 owned.contextUpdate = None; return Result.Ok(activeSnapshot(owned)) }
-            if (owned.lifecycle.scope.hasPendingModelBoundaryTask()) {
+            if (owned.scope.hasPendingModelBoundaryTask()) {
                 return runtimeConflict("context.update_not_at_cut", "Run still owns model-boundary cleanup") }
             let result = update.commit({ =>
                 if (update.runId.value != owned.runId.value || update.epoch != owned.epoch ||
@@ -648,22 +837,22 @@ public class AgentThreadRuntime {
     }
 
     public func hasActiveRun159(): Bool {
-        lock.lock(); try { active.isSome() } finally { lock.unlock() }
+        lock.lock(); try { activeRunLocked().isSome() } finally { lock.unlock() }
     }
     // Numeric control data only. Reading a limit does not consume a ModelLane
     // or tool graph and must not allocate another owned outward view.
     public func activeModelInputLimit240(): Int64 {
         lock.lock(); try {
-            match (active) { case Some(value) => value.lane.maxEstimatedInput(); case None => 0 }
+            match (activeRunLocked()) { case Some(value) => value.lane.maxEstimatedInput(); case None => 0 }
         } finally { lock.unlock() }
     }
     public func activeRunControl159(): ?ActiveRunControl159 {
         lock.lock()
         try {
-            match (active) {
+            match (activeRunLocked()) {
                 case None => None<ActiveRunControl159>
                 case Some(value) =>
-                    let (state, _) = value.lifecycle.machine.snapshot()
+                    let (state, _) = value.machine.snapshot()
                     Some((coordinator.metadataSnapshot().thread.id, value.turnId,
                         value.runId, value.epoch, state, value.contextSnapshot, value.executionLaneId))
             }
@@ -672,7 +861,7 @@ public class AgentThreadRuntime {
     public func activeRunOwned159(): ?OwnedActiveRunFrame159 {
         lock.lock()
         try {
-            match (active) {
+            match (activeRunLocked()) {
                 case None => None<OwnedActiveRunFrame159>
                 case Some(value) =>
                     Some(activeOwnedSnapshot159(value))
@@ -682,7 +871,7 @@ public class AgentThreadRuntime {
     public func activeRun(): ?ActiveRunSnapshot {
         lock.lock()
         try {
-            match (active) {
+            match (activeRunLocked()) {
                 case Some(value) => Some(activeSnapshot(value))
                 case None => None
             }
@@ -709,21 +898,21 @@ public class AgentThreadRuntime {
         }
         lock.lock()
         let parentToken: CancellationToken = try {
-            let owned = match (active) { case Some(value) => value
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return managedJobDenied("task.managed_job_owner_inactive") }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (settling || !owned.directAttestationAllowed || state != RunState.Running ||
+            let (state, _) = owned.machine.snapshot()
+            if (isSettlingLocked() || !owned.directAttestationAllowed() || state != RunState.Running ||
                 owned.runId.value != expectedRunId.value || owned.epoch != expectedEpoch ||
-                owned.hostServiceOrigin.isSome() || owned.externalOrigin.isSome() || owned.managedJobOrigin.isSome() ||
-                owned.lifecycle.scope.token.isCancelled(nowMillis: nowMillis())) {
+                owned.hasNonUserOrigin() ||
+                owned.scope.token.isCancelled(nowMillis: nowMillis())) {
                 return managedJobDenied("task.managed_job_owner_inactive")
             }
-            let deadline = owned.lifecycle.scope.token.deadlineMillis
+            let deadline = owned.scope.token.deadlineMillis
             if (declaration.deadlineMillis <= nowMillis() || declaration.deadlineMillis - nowMillis() > 3600000 ||
                 (deadline > 0 && declaration.deadlineMillis > deadline)) {
                 return managedJobDenied("task.managed_job_deadline_invalid")
             }
-            owned.lifecycle.scope.token
+            owned.scope.token
         } finally { lock.unlock() }
         let snapshot = controlMetadataSnapshot()
         let binding = match (operations.reserveManagedJobLaunch(source, operationId, expectedRunId,
@@ -741,11 +930,11 @@ public class AgentThreadRuntime {
         }
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return managedJobDenied("task.managed_job_owner_inactive") }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (settling || state != RunState.Running || owned.runId.value != expectedRunId.value ||
-                owned.epoch != expectedEpoch || !refEq(parentToken, owned.lifecycle.scope.token) || parentToken.isCancelled(nowMillis: nowMillis())) {
+            let (state, _) = owned.machine.snapshot()
+            if (isSettlingLocked() || state != RunState.Running || owned.runId.value != expectedRunId.value ||
+                owned.epoch != expectedEpoch || !refEq(parentToken, owned.scope.token) || parentToken.isCancelled(nowMillis: nowMillis())) {
                 return managedJobDenied("task.managed_job_owner_inactive")
             }
             Result.Ok(ManagedJobReservation(binding, operations, parentToken, nowMillis))
@@ -762,6 +951,8 @@ public class AgentThreadRuntime {
         createdAtMillis!: Int64 = 0,
         deadlineMillis!: Int64 = 0,
         parentCancellation!: ?CancellationToken = None,
+        budget!: ResourceBudget = ResourceBudget(),
+        ledger!: ?ResourceLedger = None,
         runBudgetSnapshot!: AgentValue = objectValue([]),
         executionLaneId!: LaneId = LaneId("main"),
         queuedInitiator113!: ?QueuedRunInitiatorData113 = None<QueuedRunInitiatorData113>,
@@ -769,7 +960,8 @@ public class AgentThreadRuntime {
     ): Result<ActiveRunSnapshot> {
         startTurnOwned(turnId, runId, userItemId, userContent, lane, contextSnapshot,
             createdAtMillis: createdAtMillis, deadlineMillis: deadlineMillis,
-            parentCancellation: parentCancellation, runBudgetSnapshot: runBudgetSnapshot,
+            parentCancellation: parentCancellation, budget: budget, ledger: ledger,
+            runBudgetSnapshot: runBudgetSnapshot,
             executionLaneId: executionLaneId, queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113)
     }
 
@@ -783,6 +975,8 @@ public class AgentThreadRuntime {
         createdAtMillis!: Int64 = 0,
         deadlineMillis!: Int64 = 0,
         parentCancellation!: ?CancellationToken = None,
+        budget!: ResourceBudget = ResourceBudget(),
+        ledger!: ?ResourceLedger = None,
         runBudgetSnapshot!: AgentValue = objectValue([]),
         executionLaneId!: LaneId = LaneId("main"),
         hostServiceOrigin!: ?HostServiceOrigin = None,
@@ -801,16 +995,36 @@ public class AgentThreadRuntime {
         }
         lock.lock()
         try {
-            if (active.isSome()) {
+            if (activeRunLocked().isSome()) {
                 return runtimeConflict("runtime.run_already_active", "Thread already has an active Run")
             }
             // Reserve and copy the Runtime's own lane before lifecycle/SQL
             // admission. The argument remains a distinct caller-owned frame.
-            let runtimeLane159 = match (lane.forkOwnedLaneFrame159()) {
-                case Some(value) => value; case None => lane }
-            let initialViewLane159 = match (lane.forkOwnedLaneFrame159()) {
-                case Some(value) => value; case None => lane }
-            let lifecycle = RunLifecycle(deadlineMillis: deadlineMillis, parent: parentCancellation)
+            let forkedRuntime159 = lane.forkOwnedLaneFrame159()
+            let forkedInitialView159 = lane.forkOwnedLaneFrame159()
+            let runtimeLane159 = match (forkedRuntime159) { case Some(value) => value; case None => lane }
+            let initialViewLane159 = match (forkedInitialView159) { case Some(value) => value; case None => lane }
+            let effectiveLedger = match (ledger) {
+                case Some(existing) => existing
+                case None => ResourceLedger(budget: budget)
+            }
+            let effectiveDeadline = if (deadlineMillis > 0) {
+                deadlineMillis
+            } else {
+                effectiveLedger.budget().deadlineMillis ?? 0
+            }
+            let machine = RunStateMachine()
+            let scope = RunScope(deadlineMillis: effectiveDeadline, parent: parentCancellation)
+            let runningProposal = match (machine.preview(RunState.Running)) {
+                case Result.Ok(value) => value
+                case Result.Err(error) =>
+                    scope.close()
+                    if (let Some(v) <- forkedRuntime159) { v.returnOwnedLaneFrame159() }
+                    if (let Some(v) <- forkedInitialView159) { v.returnOwnedLaneFrame159() }
+                    return Result.Err(error)
+            }
+            // Commit Turn, Item, Run, initial RunState + Journal, and Continuation
+            // atomically in ONE transaction; no split second TX or failTurn compensation.
             let thread = match (coordinator.startOwnedTurnWithLane159(
                 turnId, runId, userItemId, userContent,
                 createdAtMillis: createdAtMillis,
@@ -820,48 +1034,53 @@ public class AgentThreadRuntime {
                 executionLaneId: executionLaneId, hostServiceOrigin: hostServiceOrigin, externalOrigin: externalOrigin,
                 internalModelMaintenance: internalModelMaintenance, continuationAdmission: continuationAdmission, continuationRequest: continuationRequest,
                 queuedInitiator113: queuedInitiator113, queuedInputPayment113: queuedInputPayment113,
+                initialRunTransition: Some(runningProposal),
+                initialRunTransitionAtMillis: nowMillis(),
                 managedJobOrigin: match (managedJobAdmission) { case Some(value) => Some(value.binding); case None => None }
             )) {
                 case Result.Ok(value) => value
-                case Result.Err(error) => return Result.Err(error)
-            }
-            let runningProposal = match (lifecycle.machine.preview(RunState.Running)) {
-                case Result.Ok(value) => value
                 case Result.Err(error) =>
-                    let _ = coordinator.failTurn(turnId, runId, thread.activeEpoch)
+                    scope.close()
+                    if (let Some(v) <- forkedRuntime159) { v.returnOwnedLaneFrame159() }
+                    if (let Some(v) <- forkedInitialView159) { v.returnOwnedLaneFrame159() }
                     return Result.Err(error)
             }
-            match (coordinator.recordRunTransition(
-                turnId, runId, thread.activeEpoch, runningProposal, nowMillis()
-            )) {
-                case Result.Ok(_) => ()
-                case Result.Err(error) =>
-                    let _ = coordinator.failTurn(turnId, runId, thread.activeEpoch)
-                    return Result.Err(error)
+            let _ = machine.commitPreview(runningProposal).value().getOrThrow()
+            let runOrigin: RunOrigin = match (hostServiceOrigin) {
+                case Some(value) => RunOrigin.HostService(value)
+                case None => match ((externalOrigin, externalGuard)) {
+                    case (Some(ext), Some(guard)) => RunOrigin.External(ext, guard)
+                    case _ => match (managedJobAdmission) {
+                        case Some(admission) => RunOrigin.ManagedJob(admission.binding, admission)
+                        case None => RunOrigin.UserDirect
+                    }
+                }
             }
-            let _ = lifecycle.machine.commitPreview(runningProposal).value().getOrThrow()
-            let owned = OwnedActiveRun(
-                turnId, runId, thread.activeEpoch, runtimeLane159, contextSnapshot, lifecycle,
-                executionLaneId: executionLaneId, hostServiceOrigin: hostServiceOrigin,
-                externalOrigin: externalOrigin, externalGuard: externalGuard,
-                managedJobOrigin: match (managedJobAdmission) { case Some(value) => Some(value.binding); case None => None },
-                managedJobAdmission: managedJobAdmission,
-                reservedViewLane159: Some(initialViewLane159)
+            let owned = ActiveRun(
+                RunBinding(thread.thread.id, turnId, runId, thread.activeEpoch),
+                machine, scope, effectiveLedger, runtimeLane159, contextSnapshot,
+                executionLaneId: executionLaneId,
+                origin: runOrigin,
+                reservedViewLane159: Some(initialViewLane159),
+                startedAtMillis: nowMillis()
             )
-            active = Some(owned)
+            slot = ExecutionSlot.Active(owned)
+            clearPendingSuspendedSpecLocked()
             Result.Ok(reservedActiveSnapshot159(owned))
         } finally {
             lock.unlock()
         }
     }
 
-    // Host-owned continuation uses the same RunLifecycle and canonical Turn.
+    // Host-owned continuation uses the same ActiveRun lifecycle and canonical Turn.
     // No Operation/Direct origin is invented, and no owner can be restored from
     // the initiator description. Core supplies its exact frozen request digest.
     public func startContinuationTurn(admission: ContinuationRunAdmission, requestSnapshot: AgentValue,
         lane: ModelLane, contextSnapshot: InvocationContextProjection, runBudgetSnapshot: AgentValue,
         createdAtMillis!: Int64 = 0, deadlineMillis!: Int64 = 0,
-        parentCancellation!: ?CancellationToken = None): Result<ActiveRunSnapshot> {
+        parentCancellation!: ?CancellationToken = None,
+        budget!: ResourceBudget = ResourceBudget(),
+        ledger!: ?ResourceLedger = None): Result<ActiveRunSnapshot> {
         let origin = admission.origin
         let frozenRequest = parseUnifiedJson(stringifyUnifiedJson(requestSnapshot), maxBytes: 8388608)
         if (modelPolicySha256Text(canonicalAgentValue(frozenRequest)) != origin.requestDigest ||
@@ -871,6 +1090,7 @@ public class AgentThreadRuntime {
         admission.start({ => startTurnOwned(SemanticTurnId(origin.turnId), RunId(origin.runId), ItemId(origin.initiatorItemId),
             ThreadItemContent.SystemNote("Host continuation"), lane, contextSnapshot,
             createdAtMillis: createdAtMillis, deadlineMillis: deadlineMillis, parentCancellation: parentCancellation,
+            budget: budget, ledger: ledger,
             runBudgetSnapshot: runBudgetSnapshot, executionLaneId: LaneId(origin.laneId), continuationAdmission: Some(admission), continuationRequest: frozenRequest) })
     }
 
@@ -879,13 +1099,16 @@ public class AgentThreadRuntime {
     public func startInternalModelTurn(turnId: SemanticTurnId, runId: RunId, initiatorItemId: ItemId,
         lane: ModelLane, contextSnapshot: InvocationContextProjection, createdAtMillis: Int64,
         deadlineMillis: Int64, runBudgetSnapshot: AgentValue,
-        executionLaneId!: LaneId = LaneId("main"), parentCancellation!: ?CancellationToken = None): Result<ActiveRunSnapshot> {
+        executionLaneId!: LaneId = LaneId("main"), parentCancellation!: ?CancellationToken = None,
+        budget!: ResourceBudget = ResourceBudget(),
+        ledger!: ?ResourceLedger = None): Result<ActiveRunSnapshot> {
         if (lane.role != ModelLaneRole.Compactor || !lane.hasNoToolEntriesOrHooks159()) {
             return runtimeConflict("model.maintenance_tools_forbidden", "model maintenance has no Tool directory")
         }
         startTurnOwned(turnId, runId, initiatorItemId,
             ThreadItemContent.SystemNote("Model maintenance: context_compaction"), lane, contextSnapshot,
             createdAtMillis: createdAtMillis, deadlineMillis: deadlineMillis,
+            budget: budget, ledger: ledger,
             runBudgetSnapshot: runBudgetSnapshot, executionLaneId: executionLaneId,
             internalModelMaintenance: true, parentCancellation: parentCancellation)
     }
@@ -907,16 +1130,16 @@ public class AgentThreadRuntime {
             case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return managedJobDenied("task.managed_job_owner_inactive") }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (settling || !owned.directAttestationAllowed || state != RunState.Running ||
+            let (state, _) = owned.machine.snapshot()
+            if (isSettlingLocked() || !owned.directAttestationAllowed() || state != RunState.Running ||
                 owned.runId.value != started.runId.value || owned.epoch != started.epoch ||
-                owned.managedJobAdmission.isNone() || !refEq(owned.managedJobAdmission.getOrThrow(), admission) ||
-                owned.lifecycle.scope.token.isCancelled(nowMillis: nowMillis())) {
+                owned.managedJobAdmission().isNone() || !refEq(owned.managedJobAdmission().getOrThrow(), admission) ||
+                owned.scope.token.isCancelled(nowMillis: nowMillis())) {
                 return managedJobDenied("task.managed_job_owner_inactive")
             }
-            admission.bindOwner({ => validateManagedJobOwner(admission, started.runId, started.epoch) }, owned.lifecycle.scope.token)
+            admission.bindOwner({ => validateManagedJobOwner(admission, started.runId, started.epoch) }, owned.scope.token)
             Result.Ok(started)
         } finally { lock.unlock() }
     }
@@ -924,11 +1147,11 @@ public class AgentThreadRuntime {
     private func validateManagedJobOwner(admission: ManagedJobAdmission, runId: RunId, epoch: Int64): Result<Unit> {
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value; case None => return managedJobDenied("task.managed_job_owner_inactive") }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (settling || !owned.directAttestationAllowed || state != RunState.Running || owned.runId.value != runId.value ||
-                owned.epoch != epoch || owned.managedJobAdmission.isNone() || !refEq(owned.managedJobAdmission.getOrThrow(), admission) ||
-                owned.lifecycle.scope.token.isCancelled(nowMillis: nowMillis())) { return managedJobDenied("task.managed_job_owner_inactive") }
+            let owned = match (activeRunLocked()) { case Some(value) => value; case None => return managedJobDenied("task.managed_job_owner_inactive") }
+            let (state, _) = owned.machine.snapshot()
+            if (isSettlingLocked() || !owned.directAttestationAllowed() || state != RunState.Running || owned.runId.value != runId.value ||
+                owned.epoch != epoch || owned.managedJobAdmission().isNone() || !refEq(owned.managedJobAdmission().getOrThrow(), admission) ||
+                owned.scope.token.isCancelled(nowMillis: nowMillis())) { return managedJobDenied("task.managed_job_owner_inactive") }
             Result.Ok(())
         } finally { lock.unlock() }
     }
@@ -938,12 +1161,12 @@ public class AgentThreadRuntime {
         match (admission.validateInvocation(call)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value; case None => return managedJobDenied("task.managed_job_owner_inactive") }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (settling || !owned.directAttestationAllowed || state != RunState.Running || owned.managedJobCallCommitted ||
-                owned.runId.value != expectedRunId.value || owned.epoch != expectedEpoch || owned.managedJobAdmission.isNone() ||
-                !refEq(owned.managedJobAdmission.getOrThrow(), admission) || admission.cancellationToken.isCancelled(nowMillis: nowMillis()) ||
-                owned.lifecycle.scope.token.isCancelled(nowMillis: nowMillis())) {
+            let owned = match (activeRunLocked()) { case Some(value) => value; case None => return managedJobDenied("task.managed_job_owner_inactive") }
+            let (state, _) = owned.machine.snapshot()
+            if (isSettlingLocked() || !owned.directAttestationAllowed() || state != RunState.Running || owned.managedJobCallCommitted ||
+                owned.runId.value != expectedRunId.value || owned.epoch != expectedEpoch || owned.managedJobAdmission().isNone() ||
+                !refEq(owned.managedJobAdmission().getOrThrow(), admission) || admission.cancellationToken.isCancelled(nowMillis: nowMillis()) ||
+                owned.scope.token.isCancelled(nowMillis: nowMillis())) {
                 return managedJobDenied("task.managed_job_owner_inactive")
             }
             let frozen = parseUnifiedJson(stringifyUnifiedJson(call.arguments), maxBytes: 8388608)
@@ -983,9 +1206,9 @@ public class AgentThreadRuntime {
         }
         lock.lock()
         try {
-            match (active) {
+            match (activeRunLocked()) {
                 case Some(value) =>
-                    if (settling || !value.directAttestationAllowed || value.runId.value != started.runId.value ||
+                    if (isSettlingLocked() || !value.directAttestationAllowed() || value.runId.value != started.runId.value ||
                         value.epoch != started.epoch) {
                         return runtimeConflict("runtime.run_stale", "host service Run changed before admission")
                     }
@@ -1002,17 +1225,17 @@ public class AgentThreadRuntime {
     ): Result<DirectToolCallRef> {
         lock.lock()
         try {
-            let owned = match (active) {
+            let owned = match (activeRunLocked()) {
                 case Some(value) => value
                 case None => return runtimeConflict("runtime.no_active_run", "host service ToolCall requires an active Run")
             }
-            let origin = match (owned.hostServiceOrigin) {
+            let origin = match (owned.hostServiceOrigin()) {
                 case Some(value) => value
                 case None => return runtimeConflict("operation.host_origin_required", "user Run cannot claim host service origin")
             }
-            let (state, _) = owned.lifecycle.machine.snapshot()
+            let (state, _) = owned.machine.snapshot()
             let snapshot = controlMetadataSnapshot()
-            if (!refEq(admission.seal, hostOriginSeal) || settling || !owned.directAttestationAllowed ||
+            if (!refEq(admission.seal, hostOriginSeal) || isSettlingLocked() || !owned.directAttestationAllowed() ||
                 state != RunState.Running || owned.runId.value != expectedRunId.value || owned.epoch != expectedEpoch ||
                 admission.run.threadId.value != snapshot.thread.id.value || admission.run.turnId.value != owned.turnId.value ||
                 admission.run.runId.value != owned.runId.value || admission.run.epoch != owned.epoch ||
@@ -1072,12 +1295,15 @@ public class AgentThreadRuntime {
         }
         lock.lock()
         try {
-            let owned = active.getOrThrow()
-            if (settling || owned.runId.value != started.runId.value || owned.epoch != started.epoch ||
-                owned.externalGuard.isNone() || !refEq(owned.externalGuard.getOrThrow(), guard)) {
+            let owned = match (activeRunLocked()) {
+                case Some(value) => value
+                case None => return runtimeConflict("external.owner_changed", "external request lost its live Thread owner")
+            }
+            if (isSettlingLocked() || owned.runId.value != started.runId.value || owned.epoch != started.epoch ||
+                owned.externalGuard().isNone() || !refEq(owned.externalGuard().getOrThrow(), guard)) {
                 return runtimeConflict("external.owner_changed", "external request lost its live Thread owner")
             }
-            guard.bindOwner({ => validateExternalOwner(guard, started.runId, started.epoch) }, owned.lifecycle.scope.childToken())
+            guard.bindOwner({ => validateExternalOwner(guard, started.runId, started.epoch) }, owned.scope.childToken())
             Result.Ok(ExternalCallAdmission(started, guard, externalOriginSeal))
         } finally { lock.unlock() }
     }
@@ -1085,17 +1311,17 @@ public class AgentThreadRuntime {
     private func validateExternalOwner(guard: ExternalRequestGuard, runId: RunId, epoch: Int64): Result<Unit> {
         lock.lock()
         try {
-            let owned = match (active) {
+            let owned = match (activeRunLocked()) {
                 case Some(value) => value
                 case None => return externalDenied("external.owner_inactive")
             }
-            let (state, _) = owned.lifecycle.machine.snapshot()
+            let (state, _) = owned.machine.snapshot()
             // Cancellation preserves this exact live owner, but its guard
             // separately rejects the cancelled token before any execution.
-            if (settling || !owned.directAttestationAllowed ||
+            if (isSettlingLocked() || !owned.directAttestationAllowed() ||
                 (state != RunState.Running && state != RunState.Cancelling) ||
-                owned.runId.value != runId.value || owned.epoch != epoch || owned.externalGuard.isNone() ||
-                !refEq(owned.externalGuard.getOrThrow(), guard)) {
+                owned.runId.value != runId.value || owned.epoch != epoch || owned.externalGuard().isNone() ||
+                !refEq(owned.externalGuard().getOrThrow(), guard)) {
                 return externalDenied("external.owner_inactive")
             }
             Result.Ok(())
@@ -1110,14 +1336,14 @@ public class AgentThreadRuntime {
         match (admission.validateLive()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         lock.lock()
         try {
-            let owned = match (active) {
+            let owned = match (activeRunLocked()) {
                 case Some(value) => value
                 case None => return externalDenied("external.owner_inactive")
             }
-            let (state, _) = owned.lifecycle.machine.snapshot()
+            let (state, _) = owned.machine.snapshot()
             let snapshot = controlMetadataSnapshot()
-            if (!refEq(admission.seal, externalOriginSeal) || settling || !owned.directAttestationAllowed ||
-                owned.externalGuard.isNone() || !refEq(owned.externalGuard.getOrThrow(), admission.guard) ||
+            if (!refEq(admission.seal, externalOriginSeal) || isSettlingLocked() || !owned.directAttestationAllowed() ||
+                owned.externalGuard().isNone() || !refEq(owned.externalGuard().getOrThrow(), admission.guard) ||
                 state != RunState.Running || owned.runId.value != expectedRunId.value || owned.epoch != expectedEpoch ||
                 admission.run.threadId.value != snapshot.thread.id.value || admission.run.turnId.value != owned.turnId.value ||
                 admission.run.runId.value != owned.runId.value || admission.run.epoch != owned.epoch ||
@@ -1151,20 +1377,19 @@ public class AgentThreadRuntime {
             case _ => () }
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return contextReadDenied("context.read_owner_inactive") }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            let snapshot = controlMetadataSnapshot()
+            let (state, _) = owned.machine.snapshot()
             let parentItem = match (parent) { case Some(value) => value.itemId().value; case None => "" }
             let parentDecision = match (parent) { case Some(OperationRootSource.Committed(value)) => value.decisionId.value; case _ => "" }
             let parentScoped = match (parent) { case Some(OperationRootSource.Committed(value)) => value.scopedToolCallId.value; case _ => "" }
             let parentKind = match (parent) { case Some(OperationRootSource.Committed(_)) => "committed"; case Some(OperationRootSource.Direct(_)) => "direct"; case None => "" }
             let parentOperation = match (parent) { case Some(OperationRootSource.Direct(value)) => value.operationId.value; case _ => "" }
-            if (settling || !owned.directAttestationAllowed || owned.hostServiceOrigin.isSome() || owned.externalOrigin.isSome() || owned.managedJobOrigin.isSome() ||
-                owned.lifecycle.scope.token.isCancelled() || state != RunState.Running ||
+            if (isSettlingLocked() || !owned.directAttestationAllowed() || owned.hasNonUserOrigin() ||
+                owned.scope.token.isCancelled() || state != RunState.Running ||
                 owned.runId.value != expectedRunId.value || owned.epoch != expectedEpoch ||
                 contextReadProjectionDigest(owned.contextSnapshot) != expectedProjectionDigest ||
-                owned.contextReadRequests.size >= 4096 || owned.contextReadRequests.contains(requestId) ||
+                owned.contextReads.size >= 4096 || owned.contextReads.contains(requestId) ||
                 call.name != HOST_CONTEXT_READ_TOOL || call.callId.trimAscii() == "") {
                 return contextReadDenied("context.read_owner_inactive")
             }
@@ -1180,7 +1405,7 @@ public class AgentThreadRuntime {
                 let admission = ContextReadAdmission(activeIdentitySnapshot159(owned), ownerNamespace, packageDigest,
                     configurationDigest, requestId, parentItem, parentDecision, parentScoped, parentKind, parentOperation, frozen, contextReadSeal,
                     { => validateContextReadOwner(expectedRunId, expectedEpoch, expectedProjectionDigest, requestId) })
-                owned.contextReadRequests.add(requestId)
+                owned.contextReads[requestId] = ContextReadStage.Reserved
                 Result.Ok(admission)
             } catch (_: Exception) { contextReadDenied("context.read_input_invalid") }
         } finally { lock.unlock() }
@@ -1189,13 +1414,13 @@ public class AgentThreadRuntime {
     private func validateContextReadOwner(run: RunId, epoch: Int64, projection: String, request: String): Result<Unit> {
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return contextReadDenied("context.read_owner_inactive") }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (settling || !owned.directAttestationAllowed ||
+            let (state, _) = owned.machine.snapshot()
+            if (isSettlingLocked() || !owned.directAttestationAllowed() ||
                 (state != RunState.Running && state != RunState.WaitingApproval) ||
-                owned.lifecycle.scope.token.isCancelled() || owned.runId.value != run.value || owned.epoch != epoch ||
-                !owned.contextReadRequests.contains(request) || contextReadProjectionDigest(owned.contextSnapshot) != projection) {
+                owned.scope.token.isCancelled() || owned.runId.value != run.value || owned.epoch != epoch ||
+                !owned.contextReads.contains(request) || contextReadProjectionDigest(owned.contextSnapshot) != projection) {
                 return contextReadDenied("context.read_owner_inactive")
             }
             Result.Ok(())
@@ -1208,13 +1433,17 @@ public class AgentThreadRuntime {
         match (admission.validateLive()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return contextReadDenied("context.read_owner_inactive") }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (!refEq(admission.seal, contextReadSeal) || settling || !owned.directAttestationAllowed ||
-                state != RunState.Running || owned.lifecycle.scope.token.isCancelled() ||
+            let (state, _) = owned.machine.snapshot()
+            let alreadyCommitted = match (owned.contextReads.get(admission.requestId)) {
+                case Some(ContextReadStage.Committed) => true
+                case _ => false
+            }
+            if (!refEq(admission.seal, contextReadSeal) || isSettlingLocked() || !owned.directAttestationAllowed() ||
+                state != RunState.Running || owned.scope.token.isCancelled() ||
                 owned.runId.value != admission.run.runId.value || owned.epoch != admission.run.epoch ||
-                owned.contextReadCommitted.contains(admission.requestId) || !isContextReadPlan(plan) ||
+                alreadyCommitted || !isContextReadPlan(plan) ||
                 !admission.matchesCallIdentity(canonicalCall) || plan.toolName != canonicalCall.name ||
                 canonicalAgentValue(canonicalCall.arguments) != canonicalAgentValue(plan.canonicalArguments) ||
                 contextReadProjectionDigest(owned.contextSnapshot) != contextReadProjectionDigest(admission.run.contextSnapshot)) {
@@ -1232,7 +1461,7 @@ public class AgentThreadRuntime {
                             directOrigin: Some(DirectCallOrigin.ContextRead(guard.origin))), createdAtMillis: createdAtMillis))
                 match (coordinator.commitContextReadCall(envelope)) {
                     case SemanticCommitDecision.Committed(item, _) =>
-                        owned.contextReadCommitted.add(admission.requestId)
+                        owned.contextReads[admission.requestId] = ContextReadStage.Committed
                         Result.Ok(DirectToolCallRef(item, operationId, owned.runId, owned.epoch, call,
                             contextReadGuard: Some(guard)))
                     case SemanticCommitDecision.Stale(reason) => runtimeConflict(reason.code, reason.message)
@@ -1257,14 +1486,14 @@ public class AgentThreadRuntime {
         blocksModelBoundary!: Bool = false): Result<RunTaskJoin> {
         lock.lock()
         try {
-            if (settling) { return runtimeConflict("runtime.run_settling", "Run is settling") }
-            match (active) {
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is settling") }
+            match (activeRunLocked()) {
                 case Some(value) =>
                     if ((expectedRunId.isSome() && expectedRunId.getOrThrow().value != value.runId.value) ||
                         (expectedEpoch.isSome() && expectedEpoch.getOrThrow() != value.epoch)) {
                         return runtimeConflict("runtime.run_stale", "Task owner identity or epoch is stale")
                     }
-                    value.lifecycle.scope.ownWithJoin(name, future, blocksModelBoundary: blocksModelBoundary)
+                    value.scope.ownWithJoin(name, future, blocksModelBoundary: blocksModelBoundary)
                 case None => runtimeConflict("runtime.no_active_run", "Thread has no active Run")
             }
         } finally {
@@ -1277,13 +1506,13 @@ public class AgentThreadRuntime {
     public func requireModelBoundary(expectedRunId: RunId, expectedEpoch: Int64): Result<Unit> {
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return runtimeConflict("runtime.no_active_run", "Model boundary has no active Run") }
-            if (settling || owned.runId.value != expectedRunId.value || owned.epoch != expectedEpoch ||
-                owned.lifecycle.scope.token.isCancelled()) {
+            if (isSettlingLocked() || owned.runId.value != expectedRunId.value || owned.epoch != expectedEpoch ||
+                owned.scope.token.isCancelled()) {
                 return runtimeConflict("runtime.run_stale", "Model boundary owner changed or was cancelled")
             }
-            if (owned.lifecycle.scope.hasPendingModelBoundaryTask()) {
+            if (owned.scope.hasPendingModelBoundaryTask()) {
                 return runtimeConflict("runtime.model_resources_unsettled", "Owned model resources have not acknowledged cleanup")
             }
             Result.Ok(())
@@ -1298,19 +1527,19 @@ public class AgentThreadRuntime {
         parent: CancellationToken): Result<CancellationRegistration> {
         lock.lock()
         let owned = try {
-            let value = match (active) { case Some(value) => value
+            let value = match (activeRunLocked()) { case Some(value) => value
                 case None => return runtimeConflict("runtime.no_active_run", "cancellation link requires its active owner") }
-            if (settling || value.runId.value != expectedRunId.value || value.epoch != expectedEpoch) {
+            if (isSettlingLocked() || value.runId.value != expectedRunId.value || value.epoch != expectedEpoch) {
                 return runtimeConflict("runtime.run_stale", "cancellation link owner or epoch is stale")
             }
             value
         } finally { lock.unlock() }
         let registration = parent.onCancel({ reason =>
-            let _ = owned.lifecycle.scope.cancel(reason: Some(reason))
+            let _ = owned.scope.cancel(reason: Some(reason))
         })
         lock.lock()
         let current = try {
-            !settling && match (active) {
+            !isSettlingLocked() && match (activeRunLocked()) {
                 case Some(value) => refEq(value, owned)
                 case None => false
             }
@@ -1329,12 +1558,12 @@ public class AgentThreadRuntime {
         expectedEpoch: Int64): Result<CancellationToken> {
         lock.lock()
         try {
-            if (settling) { return runtimeConflict("runtime.run_settling", "Run is settling") }
-            match (active) {
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is settling") }
+            match (activeRunLocked()) {
                 case Some(value) =>
                     if (expectedRunId.value != value.runId.value || expectedEpoch != value.epoch) {
                         return runtimeConflict("runtime.run_stale", "Cancellation owner identity or epoch is stale") }
-                    Result.Ok(value.lifecycle.scope.token)
+                    Result.Ok(value.scope.token)
                 case None => runtimeConflict("runtime.no_active_run", "Thread has no active Run")
             }
         } finally { lock.unlock() }
@@ -1347,8 +1576,8 @@ public class AgentThreadRuntime {
     ): Result<CancellationToken> {
         lock.lock()
         try {
-            if (settling) { return runtimeConflict("runtime.run_settling", "Run is settling") }
-            match (active) {
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is settling") }
+            match (activeRunLocked()) {
                 case Some(value) =>
                     match (expectedRunId) {
                         case Some(expected) => if (expected.value != value.runId.value) {
@@ -1362,7 +1591,7 @@ public class AgentThreadRuntime {
                         }
                         case None => ()
                     }
-                    Result.Ok(value.lifecycle.scope.childToken(deadlineMillis: deadlineMillis))
+                    Result.Ok(value.scope.childToken(deadlineMillis: deadlineMillis))
                 case None => runtimeConflict(
                     "runtime.no_active_run", "Thread has no active Run"
                 )
@@ -1375,14 +1604,15 @@ public class AgentThreadRuntime {
     public func commitResult(envelope: ResultEnvelope): SemanticCommitDecision {
         lock.lock()
         try {
-            match (active) {
-                case Some(value) =>
-                    if (!matchesActive(value, envelope)) {
-                        return coordinator.commit(envelope)
-                    }
-                    coordinator.commit(envelope)
-                case None => coordinator.commit(envelope)
+            if (isBlockedRecoveryLocked()) {
+                return SemanticCommitDecision.Rejected(slotBlockedErrorLocked())
             }
+            if (isSettlingLocked()) {
+                return SemanticCommitDecision.Rejected(AgentError(
+                    AgentErrorKind.Conflict, "runtime.run_settling", "Run is settling and cannot admit new results"
+                ))
+            }
+            coordinator.commit(envelope)
         } finally {
             lock.unlock()
         }
@@ -1391,6 +1621,14 @@ public class AgentThreadRuntime {
     public func commitBatch(envelope: ResultBatchEnvelope): SemanticBatchCommitDecision {
         lock.lock()
         try {
+            if (isBlockedRecoveryLocked()) {
+                return SemanticBatchCommitDecision.Rejected(slotBlockedErrorLocked())
+            }
+            if (isSettlingLocked()) {
+                return SemanticBatchCommitDecision.Rejected(AgentError(
+                    AgentErrorKind.Conflict, "runtime.run_settling", "Run is settling and cannot admit new batches"
+                ))
+            }
             coordinator.commitBatch(envelope)
         } finally {
             lock.unlock()
@@ -1412,41 +1650,41 @@ public class AgentThreadRuntime {
     // Explicit opt-in data projection after canonical settlement. Native
     // compute runs BEFORE this loan; only its final SQL save may consume it.
     public func captureDirectPostCanonicalProjection(source: DirectToolCallRef,
-        budget: ExecutionBudget): Result<DirectPostCanonicalProjectionBoundary> {
+        budget: ResourceLedger): Result<DirectPostCanonicalProjectionBoundary> {
         match (source.origin) { case DirectCallOrigin.UserDirect => ()
             case _ => return Result.Err(AgentError(AgentErrorKind.PermissionDenied,
                 "runtime.projection_direct_origin_invalid", "projection requires an actual UserDirect invocation")) }
         lock.lock()
         try {
-            let owned = match (active) { case Some(value) => value
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
                     "runtime.projection_owner_missing", "post-canonical projection has no active Run")) }
-            let (state, _) = owned.lifecycle.machine.snapshot()
-            if (settling || !owned.directAttestationAllowed || state != RunState.Running ||
+            let (state, _) = owned.machine.snapshot()
+            if (isSettlingLocked() || !owned.directAttestationAllowed() || state != RunState.Running ||
                 owned.runId.value != source.runId.value || owned.epoch != source.epoch ||
                 owned.turnId.value != source.turnId.value || controlMetadataSnapshot().thread.id.value != source.threadId.value ||
-                owned.hostServiceOrigin.isSome() || owned.externalOrigin.isSome() || owned.managedJobOrigin.isSome() ||
-                owned.lifecycle.scope.token.isCancelled() || owned.contextUpdate.isSome() || budget.snapshot().activeTools != 0) {
+                owned.hasNonUserOrigin() ||
+                owned.scope.token.isCancelled() || owned.contextUpdate.isSome() || budget.snapshot().activeTools != 0) {
                 return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
                     "runtime.projection_owner_changed", "post-canonical projection lost its actual Run or slot")) }
             Result.Ok(DirectPostCanonicalProjectionBoundary(source, budget, { action: () -> Result<Unit> =>
                 withDirectPostCanonicalProjection(owned, source, budget, action) }))
         } finally { lock.unlock() }
     }
-    private func withDirectPostCanonicalProjection(expected: OwnedActiveRun, source: DirectToolCallRef,
-        budget: ExecutionBudget, action: () -> Result<Unit>): Result<Unit> {
+    private func withDirectPostCanonicalProjection(expected: ActiveRun, source: DirectToolCallRef,
+        budget: ResourceLedger, action: () -> Result<Unit>): Result<Unit> {
         lock.lock()
         try {
-            let actual = match (active) { case Some(value) => value
+            let actual = match (activeRunLocked()) { case Some(value) => value
                 case None => return directPostCanonicalProjectionFailure("runtime.projection_owner_missing") }
-            let (state, _) = actual.lifecycle.machine.snapshot()
-            if (!refEq(expected, actual) || settling || state != RunState.Running ||
+            let (state, _) = actual.machine.snapshot()
+            if (!refEq(expected, actual) || isSettlingLocked() || state != RunState.Running ||
                 actual.runId.value != source.runId.value || actual.epoch != source.epoch || actual.contextUpdate.isSome() ||
-                actual.lifecycle.scope.token.isCancelled() || budget.snapshot().activeTools != 0) {
+                actual.scope.token.isCancelled() || budget.snapshot().activeTools != 0) {
                 return directPostCanonicalProjectionFailure("runtime.projection_owner_changed") }
             // Runtime -> original Scope -> SQL. Callback contains no Native
             // query/await/Host lock; its SQL guards are cancellation-only.
-            actual.lifecycle.scope.withSettledDataProjection(action)
+            actual.scope.withSettledDataProjection(action)
         } finally { lock.unlock() }
     }
 
@@ -1460,14 +1698,14 @@ public class AgentThreadRuntime {
     ): Result<DirectToolCallRef> {
         lock.lock()
         try {
-            let owned = match (active) {
+            let owned = match (activeRunLocked()) {
                 case Some(value) => value
                 case None => return runtimeConflict("runtime.no_active_run", "Direct attestation requires an active Run")
             }
-            if (settling || !owned.directAttestationAllowed) {
+            if (isSettlingLocked() || !owned.directAttestationAllowed()) {
                 return runtimeConflict("operation.direct_recovery_forbidden", "Direct roots cannot be minted from a settling or recovered Run")
             }
-            let (state, _) = owned.lifecycle.machine.snapshot()
+            let (state, _) = owned.machine.snapshot()
             if (owned.runId.value != expectedRunId.value || owned.epoch != expectedEpoch ||
                 state != RunState.Running) {
                 return runtimeConflict("runtime.run_stale", "Direct attestation requires the current running epoch")
@@ -1485,11 +1723,11 @@ public class AgentThreadRuntime {
                 }
                 match (item.content) {
                     case ThreadItemContent.ToolCall(callId, name, arguments) =>
-                        let expectedOrigin = match (owned.hostServiceOrigin) {
+                        let expectedOrigin = match (owned.hostServiceOrigin()) {
                             case Some(value) => DirectCallOrigin.HostService(value)
-                            case None => match (owned.externalOrigin) {
+                            case None => match (owned.externalOrigin()) {
                                 case Some(value) => DirectCallOrigin.External(value)
-                                case None => match (owned.managedJobOrigin) {
+                                case None => match (owned.managedJobOrigin()) {
                                     case Some(value) => DirectCallOrigin.ManagedJob(value)
                                     case None => DirectCallOrigin.UserDirect
                                 }
@@ -1497,8 +1735,8 @@ public class AgentThreadRuntime {
                         }
                         if (!sameDirectCallOrigin(effectiveDirectCallOrigin(item.provenance), expectedOrigin)) { break }
                         return Result.Ok(DirectToolCallRef(item, operationId, owned.runId,
-                            owned.epoch, ToolCall(callId.value, name, arguments), externalGuard: owned.externalGuard,
-                                managedJobGuard: owned.managedJobAdmission))
+                            owned.epoch, ToolCall(callId.value, name, arguments), externalGuard: owned.externalGuard(),
+                                managedJobGuard: owned.managedJobAdmission()))
                     case _ => break
                 }
             }
@@ -1508,14 +1746,14 @@ public class AgentThreadRuntime {
 
     public func commitOperationResult(
         envelope: ResultEnvelope,
-        receipt: VNextOperationReceipt,
-        nextState!: RunState = RunState.Running
+        receipt: OperationReceipt
     ): SemanticCommitDecision {
         lock.lock()
         try {
-            coordinator.commitOperationResult(
-                envelope, receipt, runStateName(nextState)
-            )
+            if (isBlockedRecoveryLocked()) {
+                return SemanticCommitDecision.Rejected(slotBlockedErrorLocked())
+            }
+            coordinator.commitOperationResult(envelope, receipt)
         } finally {
             lock.unlock()
         }
@@ -1524,7 +1762,91 @@ public class AgentThreadRuntime {
     // Usage may arrive after cancellation. It remains attributable diagnostic
     // evidence, but unlike a late Item it can never mutate Thread semantics.
     public func recordModelUsage(sample: RunModelUsageSample): Result<Unit> {
-        coordinator.recordModelUsage(sample)
+        let persisted = coordinator.recordModelUsage(sample)
+        match (persisted) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
+        }
+        // Keep active live ledger synchronized when an attributable usage
+        // sample commits for the current epoch (idempotent via requestKey).
+        let ledgerKey = if (sample.attemptId != "") {
+            sample.attemptId
+        } else if (sample.requestSequence > 0) {
+            "seq-" + sample.requestSequence.toString()
+        } else { "" }
+        if (ledgerKey != "") {
+            lock.lock()
+            try {
+                if (let Some(owned) <- activeRunLocked()) {
+                    if (owned.runId.value == sample.runId.value && sample.epoch >= 1 && sample.epoch <= owned.epoch) {
+                        // Historical-epoch late physical consumption updates the active
+                        // epoch's cumulative ledger without overwriting recentModelStats
+                        // or conferring any execution control to the stale epoch.
+                        let isInternal = sample.epoch < owned.epoch ||
+                            (sample.role != ModelLaneRole.Main && sample.role != ModelLaneRole.Subagent)
+                        let _ = owned.ledger.reconcileObservedUsage(
+                            sample.actual,
+                            ledgerKey,
+                            isInternal: isInternal
+                        )
+                    }
+                } else if (let Some(spec) <- pendingSuspendedSpec) {
+                    if (spec.runId.value == sample.runId.value && sample.epoch >= 1 && sample.epoch <= spec.epoch) {
+                        let tempLedger = ResourceLedger(budget: spec.budget)
+                        let _ = tempLedger.restore(
+                            spec.restoredUsage,
+                            stats: spec.restoredStats,
+                            recordedEntries: spec.recordedUsageEntries
+                        )
+                        let isInternal = sample.role != ModelLaneRole.Main && sample.role != ModelLaneRole.Subagent
+                        let _ = tempLedger.reconcileObservedUsage(
+                            sample.actual,
+                            ledgerKey,
+                            isInternal: isInternal
+                        )
+                        pendingSuspendedSpec = Some(RecoveredRunSpec(
+                            spec.turnId, spec.runId, spec.epoch, spec.state,
+                            spec.transitionSequence, spec.lane, spec.contextSnapshot,
+                            budget: spec.budget,
+                            restoredUsage: tempLedger.snapshot(),
+                            restoredStats: spec.restoredStats,
+                            deadlineMillis: spec.deadlineMillis,
+                            parentCancellation: spec.parentCancellation,
+                            executionLaneId: spec.executionLaneId,
+                            startedAtMillis: spec.startedAtMillis,
+                            recordedUsageEntries: tempLedger.recordedUsageSnapshot()
+                        ))
+                    }
+                }
+            } finally { lock.unlock() }
+        }
+        Result.Ok(())
+    }
+
+    public func activeUsageSnapshot(): ExecutionUsage {
+        lock.lock()
+        try {
+            match (activeRunLocked()) {
+                case Some(owned) => owned.ledger.snapshot()
+                case None => match (pendingSuspendedSpec) {
+                    case Some(spec) => spec.restoredUsage
+                    case None => ExecutionUsage()
+                }
+            }
+        } finally { lock.unlock() }
+    }
+
+    public func activeStartedAtMillis(): Int64 {
+        lock.lock()
+        try {
+            match (activeRunLocked()) {
+                case Some(owned) => owned.startedAtMillis
+                case None => match (pendingSuspendedSpec) {
+                    case Some(spec) => spec.startedAtMillis
+                    case None => 0
+                }
+            }
+        } finally { lock.unlock() }
     }
 
     public func resolveOperation(
@@ -1540,10 +1862,13 @@ public class AgentThreadRuntime {
         expectedEpoch!: ?Int64 = None,
         knownParentSource!: ?OperationRootSource = None,
         knownParentGuard!: ?()->Result<Unit> = None
-    ): Result<RuntimeOperationResolution> {
+    ): Result<OperationResolutionOutcome> {
         lock.lock()
         try {
-            let owned = match (active) {
+            if (isBlockedRecoveryLocked()) {
+                return Result.Err(slotBlockedErrorLocked())
+            }
+            let owned = match (activeRunLocked()) {
                 case Some(value) => value
                 case None => return runtimeConflict(
                     "runtime.no_active_run", "Operation resolution requires an active Run"
@@ -1559,24 +1884,20 @@ public class AgentThreadRuntime {
                 operationId, callId, plan, stage, attempt, receiptId, observedAtMillis
             )
             match (resolution) {
-                case OperationResolution.WaitingApproval(_) =>
-                    if (settling) {
+                case OperationResolution.WaitingApproval(approval) =>
+                    if (isSettlingLocked()) {
                         return runtimeConflict("runtime.run_settling", "Run is settling")
                     }
                     match (transitionOwned(owned, RunState.WaitingApproval)) {
-                        case Result.Ok(_) => Result.Ok(RuntimeOperationResolution(resolution))
+                        case Result.Ok(_) => Result.Ok(OperationResolutionOutcome.WaitingApproval(approval))
                         case Result.Err(error) => Result.Err(error)
                     }
                 case OperationResolution.Terminal(terminal) =>
                     match (terminal.toolResult) {
                         case Some(result) =>
                             let thread = controlMetadataSnapshot()
-                            let (runState, _) = owned.lifecycle.machine.snapshot()
                             let known:?OwnedCanonicalParentCommit=if(!knownParentHistoryEnabled){None}else{match(knownParentSource){
                                 case Some(source)=>
-                                    // The durable resolution is a DATA projection, not
-                                    // the owner. Borrow the original leased attempt only
-                                    // for this synchronous canonical commit.
                                     let actual = match (attempt) {
                                         case Result.Ok(ToolInvocationResult.Completed(value)) => value
                                         case _ => return runtimeConflict("runtime.known_commit_scope_invalid",
@@ -1612,34 +1933,40 @@ public class AgentThreadRuntime {
                                     )
                                 ),
                                 terminal.receipt,
-                                runStateName(runState),
-                                ownedCanonicalParent:known
+                                ownedCanonicalParent: known
                             )
+                            let allowDetachedEvidence = stage == OperationAttemptStage.Executing &&
+                                known.isNone() &&
+                                !(terminal.receipt.detail.field("code").isSome() &&
+                                    terminal.receipt.detail.field("code").getOrThrow().unifiedKind == ValueKind.Text &&
+                                    terminal.receipt.detail.field("code").getOrThrow().text == "tool.execution_not_admitted")
                             match (decision) {
-                                case SemanticCommitDecision.Committed(_, _) => ()
-                                case _ => if(known.isSome() ||
-                                    (terminal.receipt.detail.field("code").isSome() &&
-                                        terminal.receipt.detail.field("code").getOrThrow().unifiedKind == ValueKind.Text &&
-                                        terminal.receipt.detail.field("code").getOrThrow().text == "tool.execution_not_admitted")){
-                                    // These candidates are valid only with their exact
-                                    // canonical same-TX proof. A rejected proof cannot
-                                    // acquire a detached Receipt in a second transaction.
-                                    ()
-                                }else{match (coordinator.recordOperationReceipt(
-                                    owned.runId, terminal.receipt
-                                )) {
-                                    case Result.Ok(_) => ()
-                                    case Result.Err(error) => return Result.Err(error)
-                                }}
+                                case SemanticCommitDecision.Committed(committedItem, revision) =>
+                                    Result.Ok(OperationResolutionOutcome.Committed(terminal, committedItem, revision))
+                                case SemanticCommitDecision.Stale(stale) =>
+                                    if (allowDetachedEvidence) {
+                                        match (coordinator.recordOperationReceipt(owned.runId, terminal.receipt)) {
+                                            case Result.Ok(_) => ()
+                                            case Result.Err(error) => return Result.Err(error)
+                                        }
+                                    }
+                                    Result.Err(AgentError(AgentErrorKind.Conflict, stale.code, stale.message))
+                                case SemanticCommitDecision.Rejected(error) =>
+                                    if (allowDetachedEvidence) {
+                                        let _ = coordinator.recordOperationReceipt(owned.runId, terminal.receipt)
+                                    }
+                                    // Never disguise a rejected canonical semantic commit as Result.Ok.
+                                    Result.Err(error)
                             }
-                            Result.Ok(RuntimeOperationResolution(
-                                resolution, semanticCommit: Some(decision)
-                            ))
                         case None =>
                             match (coordinator.recordOperationReceipt(
                                 owned.runId, terminal.receipt
                             )) {
-                                case Result.Ok(_) => Result.Ok(RuntimeOperationResolution(resolution))
+                                case Result.Ok(_) => Result.Err(AgentError(
+                                    AgentErrorKind.RecoveryRequired,
+                                    "operation.canonical_result_missing",
+                                    "terminal operation evidence lacks a canonical ToolResult"
+                                ))
                                 case Result.Err(error) => Result.Err(error)
                             }
                     }
@@ -1649,12 +1976,20 @@ public class AgentThreadRuntime {
         }
     }
 
-    public func resumeAfterApproval(): Result<RunTransition> {
+    public func resumeAfterApproval(
+        expectedRunId!: ?RunId = None,
+        expectedEpoch!: ?Int64 = None
+    ): Result<RunTransition> {
         lock.lock()
         try {
-            if (settling) { return runtimeConflict("runtime.run_settling", "Run is settling") }
-            match (active) {
-                case Some(value) => transitionOwned(value, RunState.Running)
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is settling") }
+            match (activeRunLocked()) {
+                case Some(value) =>
+                    if ((expectedRunId.isSome() && expectedRunId.getOrThrow().value != value.runId.value) ||
+                        (expectedEpoch.isSome() && expectedEpoch.getOrThrow() != value.epoch)) {
+                        return runtimeConflict("runtime.run_stale", "approval resume identity or epoch is stale")
+                    }
+                    transitionOwned(value, RunState.Running)
                 case None => runtimeConflict(
                     "runtime.no_active_run", "Thread has no approval-paused Run"
                 )
@@ -1664,12 +1999,20 @@ public class AgentThreadRuntime {
         }
     }
 
-    public func pauseForApproval(): Result<RunTransition> {
+    public func pauseForApproval(
+        expectedRunId!: ?RunId = None,
+        expectedEpoch!: ?Int64 = None
+    ): Result<RunTransition> {
         lock.lock()
         try {
-            if (settling) { return runtimeConflict("runtime.run_settling", "Run is settling") }
-            match (active) {
-                case Some(value) => transitionOwned(value, RunState.WaitingApproval)
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is settling") }
+            match (activeRunLocked()) {
+                case Some(value) =>
+                    if ((expectedRunId.isSome() && expectedRunId.getOrThrow().value != value.runId.value) ||
+                        (expectedEpoch.isSome() && expectedEpoch.getOrThrow() != value.epoch)) {
+                        return runtimeConflict("runtime.run_stale", "approval pause identity or epoch is stale")
+                    }
+                    transitionOwned(value, RunState.WaitingApproval)
                 case None => runtimeConflict(
                     "runtime.no_active_run", "Thread has no Run to pause for approval"
                 )
@@ -1685,22 +2028,18 @@ public class AgentThreadRuntime {
     ): Result<ModelContextProjection> {
         lock.lock()
         try {
-            match (active) {
-                case Some(value) => if ((value.hostServiceOrigin.isSome() || value.externalOrigin.isSome() || value.managedJobOrigin.isSome())) {
+            if (isBlockedRecoveryLocked()) {
+                return Result.Err(slotBlockedErrorLocked())
+            }
+            match (activeRunLocked()) {
+                case Some(value) => if (value.hasNonUserOrigin()) {
                     return runtimeConflict("runtime.host_service_has_no_model", "maintenance Runs cannot project a model request")
                 }
                 case None => ()
             }
-            match (active) {
+            match (activeRunLocked()) {
                 case Some(value) =>
                     let thread = coordinator.snapshot()
-                    // A checkpoint saved by this Run's own rewind call covers
-                    // that call's ToolResult and, therefore, also this Turn's
-                    // initiator Item. Projecting it would hide the Turn intent
-                    // that the current model request must still name, so the
-                    // active Turn's own coverage is excluded here. Completed
-                    // Turns are unaffected: their initiator is already behind
-                    // the checkpoint, which is the intended rewind behavior.
                     let selected: ?ContextCheckpoint = match (checkpoint) {
                         case Some(explicit) => Some(explicit)
                         case None => match (checkpointRepository) {
@@ -1745,16 +2084,16 @@ public class AgentThreadRuntime {
     public func beginCancellationSettlement(expectedRunId: RunId, expectedEpoch: Int64): Result<Unit> {
         lock.lock()
         try {
-            if (settling) { return runtimeConflict("runtime.run_settling", "Run is already joining owned work") }
-            let owned = match (active) { case Some(value) => value
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is already joining owned work") }
+            let owned = match (activeRunLocked()) { case Some(value) => value
                 case None => return runtimeConflict("runtime.no_active_run", "cancellation settlement requires its active owner") }
             if (owned.runId.value != expectedRunId.value || owned.epoch != expectedEpoch) {
                 return runtimeConflict("runtime.run_stale", "cancellation settlement owner or epoch is stale")
             }
-            if (!owned.lifecycle.scope.token.isCancelled(nowMillis: nowMillis())) {
+            if (!owned.scope.token.isCancelled(nowMillis: nowMillis())) {
                 return runtimeConflict("runtime.cancellation_not_requested", "actual Run token has not been cancelled")
             }
-            let (state, _) = owned.lifecycle.machine.snapshot()
+            let (state, _) = owned.machine.snapshot()
             if (state == RunState.Cancelling) { return Result.Ok(()) }
             if (state != RunState.WaitingApproval && state != RunState.Running) {
                 return runtimeConflict("runtime.cancellation_settlement_phase", "early settlement requires a cancelled running or approval-paused owner")
@@ -1763,6 +2102,190 @@ public class AgentThreadRuntime {
                 case Result.Ok(_) => Result.Ok(()); case Result.Err(error) => Result.Err(error)
             }
         } finally { lock.unlock() }
+    }
+
+    // Suspend the active Run cleanly (e.g. on explicit budget exhaustion) while
+    // retaining its Thread/Turn/Run identity and accumulated Usage for explicit
+    // resumption. Releases the ExecutionSlot and in-process Scope/buffers.
+    public func suspend(
+        reason: SuspensionReason,
+        joinTimeoutMillis: Int64,
+        expectedRunId!: ?RunId = None,
+        expectedEpoch!: ?Int64 = None
+    ): Result<RuntimeSettlement> {
+        if (joinTimeoutMillis < 0) {
+            throw IllegalArgumentException("run join timeout must not be negative")
+        }
+        lock.lock()
+        try {
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is settling") }
+            let owned = match (activeRunLocked()) {
+                case Some(value) => value
+                case None => return runtimeConflict("runtime.no_active_run", "Thread has no active Run to suspend")
+            }
+            if ((expectedRunId.isSome() && expectedRunId.getOrThrow().value != owned.runId.value) ||
+                (expectedEpoch.isSome() && expectedEpoch.getOrThrow() != owned.epoch)) {
+                return runtimeConflict("runtime.run_stale", "Run suspension identity or epoch is stale")
+            }
+            slot = ExecutionSlot.Settling(owned)
+            lock.unlock()
+            let report = try {
+                owned.scope.join(joinTimeoutMillis)
+            } catch (error: Exception) {
+                lock.lock()
+                try {
+                    markSettlementRecovery(owned, "owned_suspend_exception")
+                    slot = ExecutionSlot.BlockedRecovery(owned)
+                } finally { lock.unlock() }
+                return runtimeConflict("runtime.owned_settlement_failed", error.message)
+            } finally { lock.lock() }
+            let observedAtMillis = nowMillis()
+            if (report.quarantinedCount() > 0 || report.failedCount() > 0) {
+                let failReason = if (report.quarantinedCount() > 0) {
+                    "suspend_quarantined=" + report.quarantinedCount().toString()
+                } else {
+                    "suspend_owned_failures=" + report.failedCount().toString()
+                }
+                return settleTerminalLocked(owned, RunState.RecoveryRequired, report,
+                    failReason, None, observedAtMillis)
+            }
+            let suspendProposal = match (owned.machine.preview(
+                RunState.Suspended, reason: suspensionReasonCode(reason)
+            )) {
+                case Result.Ok(value) => value
+                case Result.Err(error) =>
+                    markSettlementRecovery(owned, "suspend_invalid_transition")
+                    slot = ExecutionSlot.BlockedRecovery(owned)
+                    return Result.Err(error)
+            }
+            let thread = match (coordinator.suspendRun(
+                owned.binding, suspendProposal, reason, observedAtMillis,
+                finalUsage: Some(owned.ledger.snapshot())
+            )) {
+                case Result.Ok(value) => value
+                case Result.Err(error) =>
+                    markSettlementRecovery(owned, "durable_suspend_failed")
+                    slot = ExecutionSlot.BlockedRecovery(owned)
+                    return Result.Err(error)
+            }
+            let _ = owned.machine.commitPreview(suspendProposal).value().getOrThrow()
+            match (owned.contextUpdate) { case Some(update) => update.cancel(); case None => () }
+            owned.contextUpdate = None
+            // Fork an independent owned lane BEFORE terminalActiveSnapshot230
+            // detaches owned.lane for caller retirement so in-process resumeSuspended
+            // never touches an already-returned ModelLane frame.
+            let suspendedLane = owned.lane.forkOwnedLaneFrame159() ?? owned.lane
+            let run = terminalActiveSnapshot230(owned)
+            clearPendingSuspendedSpecLocked()
+            pendingSuspendedSpec = Some(RecoveredRunSpec(
+                owned.turnId, owned.runId, owned.epoch, RunState.Suspended,
+                suspendProposal.sequence, suspendedLane, owned.contextSnapshot,
+                budget: owned.ledger.budget(),
+                restoredUsage: owned.ledger.snapshot(),
+                restoredStats: Some(owned.ledger.recentStats()),
+                executionLaneId: owned.executionLaneId,
+                startedAtMillis: owned.startedAtMillis,
+                recordedUsageEntries: owned.ledger.recordedUsageSnapshot()
+            ))
+            slot = ExecutionSlot.Idle
+            Result.Ok(RuntimeSettlement(thread, run, report, returnWitness113: Some(owned.scope)))
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    // Resume a previously Suspended Run on the same Thread/Turn/Run identity,
+    // advancing Epoch so stale execution generations cannot mutate the new owner,
+    // and preserving accumulated Usage while optionally expanding ResourceBudget.
+    public func resumeSuspended(
+        recovered: RecoveredRunSpec,
+        expandedBudget!: ?ResourceBudget = None,
+        expandedBudgetSnapshot!: AgentValue = objectValue([])
+    ): Result<ActiveRunSnapshot> {
+        if (recovered.state != RunState.Suspended) {
+            return runtimeConflict("runtime.not_suspended", "resumeSuspended requires a Suspended Run")
+        }
+        lock.lock()
+        try {
+            if (activeRunLocked().isSome()) {
+                return runtimeConflict("runtime.run_already_active", "Thread already owns a live execution slot")
+            }
+            let forkedRuntime159 = recovered.lane.forkOwnedLaneFrame159()
+            let forkedInitialView159 = recovered.lane.forkOwnedLaneFrame159()
+            let runtimeLane159 = match (forkedRuntime159) { case Some(value) => value; case None => recovered.lane }
+            let initialViewLane159 = match (forkedInitialView159) { case Some(value) => value; case None => recovered.lane }
+            let effectiveBudget = expandedBudget ?? recovered.budget
+            let effectiveDeadline = match (expandedBudget) {
+                case Some(expanded) => expanded.deadlineMillis ?? 0
+                case None => if (recovered.deadlineMillis > 0) {
+                    recovered.deadlineMillis
+                } else {
+                    effectiveBudget.deadlineMillis ?? 0
+                }
+            }
+            let seq = if (recovered.transitionSequence > 0) {
+                recovered.transitionSequence
+            } else {
+                match (pendingSuspendedSpec) {
+                    case Some(spec) => spec.transitionSequence
+                    case None => coordinator.lastRunTransitionSequence()
+                }
+            }
+            let machine = RunStateMachine(initial: RunState.Suspended, sequence: seq)
+            let scope = RunScope(deadlineMillis: effectiveDeadline, parent: recovered.parentCancellation)
+            let ledger = ResourceLedger(budget: effectiveBudget)
+            let carriedEntries = if (!recovered.recordedUsageEntries.isEmpty()) {
+                recovered.recordedUsageEntries
+            } else {
+                match (pendingSuspendedSpec) {
+                    case Some(spec) => spec.recordedUsageEntries
+                    case None => Array<RecordedModelUsageEntry>()
+                }
+            }
+            let _ = ledger.restore(
+                recovered.restoredUsage,
+                stats: recovered.restoredStats,
+                recordedEntries: carriedEntries
+            )
+            let resumeProposal = match (machine.preview(RunState.Running, reason: "resumed_from_suspended")) {
+                case Result.Ok(value) => value
+                case Result.Err(error) =>
+                    scope.close()
+                    if (let Some(v) <- forkedRuntime159) { v.returnOwnedLaneFrame159() }
+                    if (let Some(v) <- forkedInitialView159) { v.returnOwnedLaneFrame159() }
+                    return Result.Err(error)
+            }
+            let thread = match (coordinator.resumeSuspendedRun(
+                recovered.turnId, recovered.runId, recovered.epoch,
+                resumeProposal, nowMillis(),
+                expandedBudgetSnapshot: expandedBudgetSnapshot
+            )) {
+                case Result.Ok(value) => value
+                case Result.Err(error) =>
+                    scope.close()
+                    if (let Some(v) <- forkedRuntime159) { v.returnOwnedLaneFrame159() }
+                    if (let Some(v) <- forkedInitialView159) { v.returnOwnedLaneFrame159() }
+                    return Result.Err(error)
+            }
+            let _ = machine.commitPreview(resumeProposal).value().getOrThrow()
+            let owned = ActiveRun(
+                RunBinding(thread.thread.id, recovered.turnId, recovered.runId, thread.activeEpoch),
+                machine, scope, ledger, runtimeLane159, recovered.contextSnapshot,
+                executionLaneId: recovered.executionLaneId,
+                origin: RunOrigin.Recovered(
+                    hostServiceOriginForRun(thread, recovered.turnId, recovered.runId),
+                    externalOriginForRun(thread, recovered.turnId, recovered.runId),
+                    managedJobOriginForRun(thread, recovered.turnId, recovered.runId)
+                ),
+                reservedViewLane159: Some(initialViewLane159),
+                startedAtMillis: recovered.startedAtMillis
+            )
+            slot = ExecutionSlot.Active(owned)
+            clearPendingSuspendedSpecLocked()
+            Result.Ok(reservedActiveSnapshot159(owned))
+        } finally {
+            lock.unlock()
+        }
     }
 
     public func cancel(
@@ -1776,35 +2299,93 @@ public class AgentThreadRuntime {
         }
         lock.lock()
         try {
-            if (settling) { return runtimeConflict("runtime.run_settling", "Run is settling") }
-            let owned = match (active) {
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is settling") }
+            let owned = match (activeRunLocked()) {
                 case Some(value) => value
-                case None => return runtimeConflict(
-                    "runtime.no_active_run", "Thread has no active Run to cancel"
-                )
+                case None =>
+                    match (coordinator.suspendedBinding()) {
+                        case Some(binding) =>
+                            if ((expectedRunId.isSome() && expectedRunId.getOrThrow().value != binding.runId.value) ||
+                                (expectedEpoch.isSome() && expectedEpoch.getOrThrow() != binding.epoch)) {
+                                return runtimeConflict("runtime.run_stale", "Run cancellation identity or epoch is stale")
+                            }
+                            let finishedAtMillis = nowMillis()
+                            let cancellationText = match (reason) {
+                                case Some(value) => value.code + ": " + value.message
+                                case None => "cancel_requested"
+                            }
+                            let prevSeq = match (pendingSuspendedSpec) {
+                                case Some(spec) => spec.transitionSequence
+                                case None => coordinator.lastRunTransitionSequence()
+                            }
+                            let nextSeq = if (prevSeq > 0) { prevSeq + 1 } else { 0 }
+                            let terminalTransition = RunTransition(
+                                nextSeq,
+                                RunState.Suspended,
+                                RunState.Cancelled,
+                                cancellationText
+                            )
+                            match (coordinator.cancelRun(
+                                binding.runId,
+                                finishedAtMillis: Some(finishedAtMillis),
+                                cancellationReason: Some(cancellationText),
+                                terminalTransition: Some(terminalTransition),
+                                expectedEpoch: Some(binding.epoch)
+                            )) {
+                                case Result.Ok(updated) =>
+                                    let lane = match (pendingSuspendedSpec) {
+                                        case Some(spec) => spec.lane
+                                        case None => ModelLane(
+                                            ModelLaneRole.Main, "suspended", "suspended", "suspended",
+                                            ModelLaneCapabilitiesSnapshot(), 1024, 256, 0,
+                                            "default", "default", "default",
+                                            ToolSetSnapshot("empty", []), "v1"
+                                        )
+                                    }
+                                    let ctx = match (pendingSuspendedSpec) {
+                                        case Some(spec) => spec.contextSnapshot
+                                        case None => InvocationContextProjection()
+                                    }
+                                    let laneId = match (pendingSuspendedSpec) {
+                                        case Some(spec) => spec.executionLaneId
+                                        case None => LaneId("main")
+                                    }
+                                    let ownedFrame = OwnedActiveRunFrame159(ActiveRunSnapshot(
+                                        binding.threadId, binding.turnId, binding.runId, binding.epoch,
+                                        lane, ctx, RunState.Cancelled, nextSeq, executionLaneId: laneId
+                                    ))
+                                    pendingSuspendedSpec = None
+                                    return Result.Ok(RuntimeSettlement(
+                                        updated, ownedFrame.snapshot159(), RunJoinReport([])
+                                    ))
+                                case Result.Err(error) => return Result.Err(error)
+                            }
+                        case None => return runtimeConflict(
+                            "runtime.no_active_run", "Thread has no active Run to cancel"
+                        )
+                    }
             }
             if ((expectedRunId.isSome() && expectedRunId.getOrThrow().value != owned.runId.value) ||
                 (expectedEpoch.isSome() && expectedEpoch.getOrThrow() != owned.epoch)) {
                 return runtimeConflict("runtime.run_stale", "Run cancellation identity or epoch is stale")
             }
-            // No new payment refusal may first appear after durable terminal
-            // commit. A failed join/commit retains this same paid private lane.
-            let (beforeCancellation, _) = owned.lifecycle.machine.snapshot()
+            let (beforeCancellation, _) = owned.machine.snapshot()
             if (beforeCancellation != RunState.Cancelling) {
                 match (transitionOwned(owned, RunState.Cancelling, reason: "cancel_requested")) {
                     case Result.Ok(_) => ()
                     case Result.Err(error) => return Result.Err(error)
                 }
             }
-            settling = true
+            slot = ExecutionSlot.Settling(owned)
             lock.unlock()
             let report = try {
-                let _ = owned.lifecycle.scope.cancel(reason: reason)
-                owned.lifecycle.joinOwned(joinTimeoutMillis)
+                let _ = owned.scope.cancel(reason: reason)
+                owned.scope.join(joinTimeoutMillis)
             } catch (error: Exception) {
                 lock.lock()
                 try {
                     markSettlementRecovery(owned, "owned_settlement_exception")
+                    slot = ExecutionSlot.BlockedRecovery(owned)
                 } finally { lock.unlock() }
                 return runtimeConflict("runtime.owned_settlement_failed", error.message)
             } finally { lock.lock() }
@@ -1814,42 +2395,13 @@ public class AgentThreadRuntime {
                 case Some(value) => value.code + ": " + value.message
                 case None => "cancel_requested"
             }
-            let terminalProposal = owned.lifecycle.machine.preview(
-                effective, reason: if (effective == RunState.RecoveryRequired) {
-                    "cancel_quarantined=" + report.quarantinedCount().toString()
-                } else {
-                    cancellationText
-                }
-            )
-                .value().getOrThrow()
-            let threadResult = if (effective == RunState.RecoveryRequired) {
-                coordinator.requireRecoveryTurn(
-                    owned.turnId, owned.runId, owned.epoch,
-                    finishedAtMillis: Some(finishedAtMillis)
-                )
+            let transitionReason = if (effective == RunState.RecoveryRequired) {
+                "cancel_quarantined=" + report.quarantinedCount().toString()
             } else {
-                coordinator.cancelRun(
-                    owned.runId,
-                    finishedAtMillis: Some(finishedAtMillis),
-                    cancellationReason: Some(cancellationText)
-                )
+                cancellationText
             }
-            let thread = match (threadResult) {
-                case Result.Ok(value) => value
-                case Result.Err(error) =>
-                    markSettlementRecovery(owned, "durable_cancel_failed")
-                    return Result.Err(error)
-            }
-            let _ = owned.lifecycle.machine.commitPreview(terminalProposal).value().getOrThrow()
-            let _ = coordinator.recordRunTransition(
-                owned.turnId, owned.runId, owned.epoch, terminalProposal, finishedAtMillis
-            )
-            match (owned.contextUpdate) { case Some(update) => update.cancel(); case None => () }
-            owned.contextUpdate = None
-            let run = terminalActiveSnapshot230(owned)
-            active = None
-            settling = false
-            Result.Ok(RuntimeSettlement(thread, run, report, returnWitness113: Some(owned.lifecycle.scope)))
+            settleTerminalLocked(owned, effective, report, transitionReason,
+                Some(cancellationText), finishedAtMillis)
         } finally {
             lock.unlock()
         }
@@ -1873,15 +2425,13 @@ public class AgentThreadRuntime {
         }
         lock.lock()
         try {
-            if (settling) { return runtimeConflict("runtime.run_settling", "Run is settling") }
-            let owned = match (active) {
+            if (isSettlingLocked()) { return runtimeConflict("runtime.run_settling", "Run is settling") }
+            let owned = match (activeRunLocked()) {
                 case Some(value) => value
                 case None => return runtimeConflict(
                     "runtime.no_active_run", "Thread has no active Run to finish"
                 )
             }
-            // Delayed completion from an old executor must not settle a newer
-            // Run after cancellation released the Thread for fresh admission.
             match (expectedRunId) {
                 case Some(value) => if (value.value != owned.runId.value) {
                     return runtimeConflict("runtime.run_stale", "Run settlement identity is stale")
@@ -1894,14 +2444,15 @@ public class AgentThreadRuntime {
                 }
                 case None => ()
             }
-            settling = true
+            slot = ExecutionSlot.Settling(owned)
             lock.unlock()
             let report = try {
-                owned.lifecycle.joinOwned(joinTimeoutMillis)
+                owned.scope.join(joinTimeoutMillis)
             } catch (error: Exception) {
                 lock.lock()
                 try {
                     markSettlementRecovery(owned, "owned_settlement_exception")
+                    slot = ExecutionSlot.BlockedRecovery(owned)
                 } finally { lock.unlock() }
                 return runtimeConflict("runtime.owned_settlement_failed", error.message)
             } finally { lock.lock() }
@@ -1915,111 +2466,151 @@ public class AgentThreadRuntime {
             } else {
                 "joined"
             }
-            let finishedAtMillis = nowMillis()
-            let terminalProposal = owned.lifecycle.machine.preview(
-                effective, reason: settlementReason
-            )
-                .value().getOrThrow()
-            let threadResult = match (effective) {
-                case RunState.Completed => coordinator.completeTurn(
-                    owned.turnId, owned.runId, owned.epoch,
-                    finishedAtMillis: Some(finishedAtMillis)
-                )
-                case RunState.RecoveryRequired => coordinator.requireRecoveryTurn(
-                    owned.turnId, owned.runId, owned.epoch,
-                    finishedAtMillis: Some(finishedAtMillis)
-                )
-                case _ => coordinator.failTurn(
-                    owned.turnId, owned.runId, owned.epoch,
-                    finishedAtMillis: Some(finishedAtMillis)
-                )
-            }
-            let thread = match (threadResult) {
-                case Result.Ok(value) => value
-                case Result.Err(error) =>
-                    markSettlementRecovery(owned, "durable_settlement_failed")
-                    return Result.Err(error)
-            }
-            let _ = owned.lifecycle.machine.commitPreview(terminalProposal).value().getOrThrow()
-            let _ = coordinator.recordRunTransition(
-                owned.turnId, owned.runId, owned.epoch, terminalProposal, finishedAtMillis
-            )
-            match (owned.contextUpdate) { case Some(update) => update.cancel(); case None => () }
-            owned.contextUpdate = None
-            let run = terminalActiveSnapshot230(owned)
-            active = None
-            settling = false
-            Result.Ok(RuntimeSettlement(thread, run, report, returnWitness113: Some(owned.lifecycle.scope)))
+            settleTerminalLocked(owned, effective, report, settlementReason, None, nowMillis())
         } finally {
             lock.unlock()
         }
     }
 
-    private func markSettlementRecovery(owned: OwnedActiveRun, reason: String): Unit {
-        match (transitionOwned(owned, RunState.RecoveryRequired, reason: reason)) {
-            case Result.Ok(_) => ()
-            case Result.Err(_) =>
-                // Storage failure cannot leave the live owner claiming Running
-                // after its task scope has already stopped accepting work.
-                let _ = owned.lifecycle.machine.transition(RunState.RecoveryRequired, reason: reason)
+    // Unified atomic terminal settlement for Completed, Failed, Cancelled, and
+    // RecoveryRequired. Turn, Run state, terminal Run Journal, Step/Inbox
+    // updates, and Thread revision commit in ONE transaction.
+    private func settleTerminalLocked(
+        owned: ActiveRun,
+        effective: RunState,
+        report: RunJoinReport,
+        transitionReason: String,
+        cancellationReason: ?String,
+        finishedAtMillis: Int64
+    ): Result<RuntimeSettlement> {
+        let terminalProposal = match (owned.machine.preview(effective, reason: transitionReason)) {
+            case Result.Ok(value) => value
+            case Result.Err(error) =>
+                markSettlementRecovery(owned, "terminal_invalid_transition")
+                slot = ExecutionSlot.BlockedRecovery(owned)
+                return Result.Err(error)
+        }
+        let usageSnapshot = Some(owned.ledger.snapshot())
+        let threadResult = match (effective) {
+            case RunState.Completed => coordinator.completeTurn(
+                owned.turnId, owned.runId, owned.epoch,
+                finishedAtMillis: Some(finishedAtMillis),
+                terminalTransition: Some(terminalProposal),
+                finalUsage: usageSnapshot
+            )
+            case RunState.Cancelled => coordinator.cancelRun(
+                owned.runId,
+                finishedAtMillis: Some(finishedAtMillis),
+                cancellationReason: cancellationReason,
+                terminalTransition: Some(terminalProposal),
+                expectedEpoch: Some(owned.epoch),
+                finalUsage: usageSnapshot
+            )
+            case RunState.RecoveryRequired => coordinator.requireRecoveryTurn(
+                owned.turnId, owned.runId, owned.epoch,
+                finishedAtMillis: Some(finishedAtMillis),
+                terminalTransition: Some(terminalProposal),
+                finalUsage: usageSnapshot
+            )
+            case _ => coordinator.failTurn(
+                owned.turnId, owned.runId, owned.epoch,
+                finishedAtMillis: Some(finishedAtMillis),
+                terminalTransition: Some(terminalProposal),
+                finalUsage: usageSnapshot
+            )
+        }
+        let thread = match (threadResult) {
+            case Result.Ok(value) => value
+            case Result.Err(error) =>
+                markSettlementRecovery(owned, "durable_settlement_failed")
+                slot = ExecutionSlot.BlockedRecovery(owned)
+                return Result.Err(error)
+        }
+        let _ = owned.machine.commitPreview(terminalProposal).value().getOrThrow()
+        match (owned.contextUpdate) { case Some(update) => update.cancel(); case None => () }
+        owned.contextUpdate = None
+        let run = terminalActiveSnapshot230(owned)
+        slot = ExecutionSlot.Idle
+        Result.Ok(RuntimeSettlement(thread, run, report, returnWitness113: Some(owned.scope)))
+    }
+
+    public func hasSuspendedRun(): Bool {
+        lock.lock()
+        try {
+            pendingSuspendedSpec.isSome() || coordinator.suspendedBinding().isSome()
+        } finally { lock.unlock() }
+    }
+
+    public func releasePendingSuspendedLane(): Unit {
+        lock.lock()
+        try {
+            clearPendingSuspendedSpecLocked()
+        } finally { lock.unlock() }
+    }
+
+    private func clearPendingSuspendedSpecLocked(): Unit {
+        if (let Some(spec) <- pendingSuspendedSpec) {
+            spec.lane.returnOwnedLaneFrame159()
+            pendingSuspendedSpec = None
         }
     }
 
-    private func reservedActiveSnapshot159(value: OwnedActiveRun): ActiveRunSnapshot {
-        let (state, sequence) = value.lifecycle.machine.snapshot()
+    private func markSettlementRecovery(owned: ActiveRun, reason: String): Unit {
+        // Persist RecoveryRequired before publishing in-memory state. If durable
+        // persistence fails, never mutate owned.machine in memory; the slot
+        // transitions to ExecutionSlot.BlockedRecovery to fence further work.
+        let _ = transitionOwned(owned, RunState.RecoveryRequired, reason: reason)
+    }
+
+    private func reservedActiveSnapshot159(value: ActiveRun): ActiveRunSnapshot {
+        let (state, sequence) = value.machine.snapshot()
         let owned = OwnedActiveRunFrame159(ActiveRunSnapshot(controlMetadataSnapshot().thread.id,
             value.turnId, value.runId, value.epoch, value.reservedOutwardView159(), value.contextSnapshot,
             state, sequence, executionLaneId: value.executionLaneId))
-        // Keep the concrete reserve field until the complete paid carrier was
-        // successfully registered; the surviving view now holds that lane.
         value.clearReservedOutwardView159()
         owned.snapshot159()
     }
-    private func terminalActiveSnapshot230(value: OwnedActiveRun): ActiveRunSnapshot {
-        let (state, sequence) = value.lifecycle.machine.snapshot()
+    private func terminalActiveSnapshot230(value: ActiveRun): ActiveRunSnapshot {
+        let (state, sequence) = value.machine.snapshot()
         let lane = value.lane
-        // The Runtime's original lane/header is already paid. Register the
-        // actual outward carrier before detaching its private owner field.
-        // No metadata fork is needed at an exhausted-bank failure boundary;
-        // earlier public snapshots still own their independent lane copies.
         let owned = OwnedActiveRunFrame159(ActiveRunSnapshot(controlMetadataSnapshot().thread.id,
             value.turnId, value.runId, value.epoch, lane, value.contextSnapshot,
             state, sequence, executionLaneId: value.executionLaneId))
         value.detachTransferredLane159(lane)
         owned.snapshot159()
     }
-    private func activeIdentitySnapshot159(value: OwnedActiveRun): ActiveRunIdentitySnapshot159 {
-        let (state, sequence) = value.lifecycle.machine.snapshot()
+    private func activeIdentitySnapshot159(value: ActiveRun): ActiveRunIdentitySnapshot159 {
+        let (state, sequence) = value.machine.snapshot()
         ActiveRunIdentitySnapshot159(controlMetadataSnapshot().thread.id,
             value.turnId, value.runId, value.epoch, value.contextSnapshot,
             state, sequence, value.executionLaneId)
     }
 
-    private func activeSnapshot(value: OwnedActiveRun): ActiveRunSnapshot {
+    private func activeSnapshot(value: ActiveRun): ActiveRunSnapshot {
         activeOwnedSnapshot159(value).snapshot159()
     }
-    private func activeOwnedSnapshot159(value: OwnedActiveRun): OwnedActiveRunFrame159 {
+    private func activeOwnedSnapshot159(value: ActiveRun): OwnedActiveRunFrame159 {
         let lane = match (value.lane.forkOwnedLaneFrame159()) {
             case Some(owned) => owned; case None => value.lane }
-        let (state, sequence) = value.lifecycle.machine.snapshot()
+        let (state, sequence) = value.machine.snapshot()
         OwnedActiveRunFrame159(ActiveRunSnapshot(controlMetadataSnapshot().thread.id,
             value.turnId, value.runId, value.epoch, lane, value.contextSnapshot,
             state, sequence, executionLaneId: value.executionLaneId))
     }
 
     private func transitionOwned(
-        owned: OwnedActiveRun,
+        owned: ActiveRun,
         to: RunState,
         reason!: String = ""
     ): Result<RunTransition> {
-        let proposal = match (owned.lifecycle.machine.preview(to, reason: reason)) {
+        let proposal = match (owned.machine.preview(to, reason: reason)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
         }
         match (coordinator.recordRunTransition(
             owned.turnId, owned.runId, owned.epoch, proposal, nowMillis()
         )) {
-            case Result.Ok(_) => owned.lifecycle.machine.commitPreview(proposal)
+            case Result.Ok(_) => owned.machine.commitPreview(proposal)
             case Result.Err(error) => Result.Err(error)
         }
     }
@@ -2036,11 +2627,6 @@ func exactExternalText(item: ThreadItem, expected: String, source: String): Bool
             }
         case _ => false
     }
-}
-
-func matchesActive(active: OwnedActiveRun, envelope: ResultEnvelope): Bool {
-    active.turnId.value == envelope.turnId.value &&
-        active.runId.value == envelope.runId.value && active.epoch == envelope.epoch
 }
 
 func runtimeConflict<T>(code: String, message: String): Result<T> {

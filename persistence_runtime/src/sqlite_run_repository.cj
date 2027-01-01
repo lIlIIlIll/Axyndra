@@ -1,8 +1,8 @@
 package persistence_runtime
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_runtime.*
@@ -106,62 +106,35 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
         } finally { ownedSpoolLock.unlock() }
     }
 
-    private func consumeLegacyContinuationImports(): Result<Unit> {
+    public func save(snapshot: RunSnapshot): Result<Unit> {
         try {
-            database.transaction<Result<Unit>>({ transaction =>
+            database.transactionResult<Unit>({ transaction =>
                 let rows = transaction.query(
-                    "SELECT run_id,payload FROM legacy_run_continuation_imports"
+                    "SELECT thread_id,state,finished_at_millis FROM runs WHERE id=?",
+                    [SqlParameter.Text(snapshot.runId.value)]
                 )
-                for (row in rows) {
-                    let runId = RunId(row.required(0))
-                    let source = row.required(1)
-                    let legacy = match (decodeContinuation(source)) {
-                        case Result.Ok(value) => value
-                        case Result.Err(error) => return sqliteRunRecovery<Unit>(
-                            runId,
-                            "legacy continuation migration source is corrupt: " + error.message
-                        )
-                    }
-                    if (legacy.runId.value != runId.value) {
-                        return sqliteRunRecovery<Unit>(
-                            runId, "legacy continuation migration identity is corrupt"
-                        )
-                    }
-                    try {
-                        consumeLegacyRunContinuationSource(
-                            transaction, legacy, source, runContinuationSnapshotValue(legacy)
-                        )
-                    } catch (error: Exception) {
-                        return sqliteRunRecovery<Unit>(
-                            runId, "legacy continuation migration failed: " + error.message
-                        )
-                    }
+                if (rows.size != 1) {
+                    return sqliteRunMissing<Unit>(snapshot.runId, "canonical Run row is missing")
+                }
+                if (rows[0].required(0) != snapshot.sessionId.value) {
+                    return sqliteRunRecovery<Unit>(snapshot.runId, "Run session binding does not match its Thread")
+                }
+                let canonicalState = runStateFromName(rows[0].required(1))
+                if (isTerminalRunState(canonicalState) && snapshot.status != canonicalState) {
+                    return sqliteRunConflict<Unit>(
+                        "cannot overwrite terminal Run snapshot (" + rows[0].required(1) +
+                        ") with contradictory status " + runStateName(snapshot.status)
+                    )
+                }
+                transaction.execute(
+                    "UPDATE runs SET app_snapshot=? WHERE id=?",
+                    [SqlParameter.Text(encodeSnapshot(snapshot)), SqlParameter.Text(snapshot.runId.value)]
+                )
+                if (Int64.parse(transaction.query("SELECT changes()")[0].required(0)) != 1) {
+                    return sqliteRunConflict<Unit>("Run app_snapshot update lost its row")
                 }
                 Result.Ok(())
             })
-        } catch (error: Exception) {
-            sqliteRunStorageError(
-                "persistence.sqlite_continuation_migration", error.message
-            )
-        }
-    }
-
-    public func save(snapshot: RunSnapshot): Result<Unit> {
-        try {
-            let rows = database.query(
-                "SELECT thread_id FROM runs WHERE id=" + sqliteText(snapshot.runId.value)
-            )
-            if (rows.size != 1) {
-                return sqliteRunMissing<Unit>(snapshot.runId, "canonical Run row is missing")
-            }
-            if (rows[0].required(0) != snapshot.sessionId.value) {
-                return sqliteRunRecovery<Unit>(snapshot.runId, "Run session binding does not match its Thread")
-            }
-            database.execute(
-                "UPDATE runs SET app_snapshot=" + sqliteText(encodeSnapshot(snapshot)) +
-                    " WHERE id=" + sqliteText(snapshot.runId.value)
-            )
-            Result.Ok(())
         } catch (error: Exception) {
             sqliteRunStorageError("persistence.sqlite_run_save", error.message)
         }
@@ -194,58 +167,72 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
 
     public func events(runId: RunId, after: Int64): Result<EventPage> {
         try {
-            if (database.scalarInt(
-                "SELECT COUNT(*) FROM runs WHERE id=" + sqliteText(runId.value)
-            ) != 1) {
-                return sqliteRunMissing<EventPage>(runId, "Run was not found")
-            }
-            let rows = database.query(
-                "SELECT sequence_start,sequence_end,payload,delta_count FROM app_run_events WHERE run_id=" +
-                    sqliteText(runId.value) + " ORDER BY sequence"
-            )
-            let decoded = ArrayList<AgentEvent>()
-            let starts = ArrayList<Int64>()
-            let ends = ArrayList<Int64>()
-            for (row in rows) {
-                match (decodeEventLines(row.required(2) + "\n")) {
-                    case Result.Ok(values) =>
-                        if (values.size != 1 || values[0].runId.value != runId.value) {
-                            return sqliteRunRecovery<EventPage>(runId, "Run event binding is corrupt")
-                        }
-                        decoded.add(values[0])
-                        starts.add(Int64.parse(row.required(0)))
-                        ends.add(Int64.parse(row.required(1)))
-                    case Result.Err(_) => return sqliteRunRecovery<EventPage>(runId, "Run event is corrupt")
+            database.readTransaction<Result<EventPage>>({ transaction =>
+                if (transaction.query(
+                    "SELECT 1 FROM runs WHERE id=?",
+                    [SqlParameter.Text(runId.value)]
+                ).size != 1) {
+                    return sqliteRunMissing<EventPage>(runId, "Run was not found")
                 }
-            }
-            let selected = ArrayList<AgentEvent>()
-            var resyncRequired = false
-            var retainedCount: Int64 = 0
-            for (index in 0..decoded.size) {
-                if (ends[index] > after) {
-                    selected.add(decoded[index])
-                    // Each row counts its original events, including interleaved
-                    // streams whose start/end envelope is not continuous coverage.
-                    retainedCount += Int64.parse(rows[index].required(3))
+                let rows = transaction.query(
+                    "SELECT sequence_start,sequence_end,payload,delta_count FROM app_run_events WHERE run_id=? ORDER BY sequence",
+                    [SqlParameter.Text(runId.value)]
+                )
+                let decoded = ArrayList<AgentEvent>()
+                let starts = ArrayList<Int64>()
+                let ends = ArrayList<Int64>()
+                for (row in rows) {
+                    match (decodeEventLines(row.required(2) + "\n")) {
+                        case Result.Ok(values) =>
+                            if (values.size != 1 || values[0].runId.value != runId.value) {
+                                return sqliteRunRecovery<EventPage>(runId, "Run event binding is corrupt")
+                            }
+                            decoded.add(values[0])
+                            starts.add(Int64.parse(row.required(0)))
+                            ends.add(Int64.parse(row.required(1)))
+                        case Result.Err(_) => return sqliteRunRecovery<EventPage>(runId, "Run event is corrupt")
+                    }
                 }
-                if (after > 0 && starts[index] <= after && after < ends[index]) {
-                    resyncRequired = true
+                let selected = ArrayList<AgentEvent>()
+                var resyncRequired = false
+                var retainedCount: Int64 = 0
+                for (index in 0..decoded.size) {
+                    if (ends[index] > after) {
+                        selected.add(decoded[index])
+                        // Each row counts its original events, including interleaved
+                        // streams whose start/end envelope is not continuous coverage.
+                        retainedCount += Int64.parse(rows[index].required(3))
+                    }
+                    if (after > 0 && starts[index] <= after && after < ends[index]) {
+                        resyncRequired = true
+                    }
                 }
-            }
-            let next = database.scalarInt(
-                "SELECT COALESCE((SELECT last_sequence FROM app_run_event_heads WHERE run_id=" +
-                    sqliteText(runId.value) + "),0)+1"
-            )
-            if (after > 0 && after < next - 1 && retainedCount != next - 1 - after) { resyncRequired = true }
-            Result.Ok(EventPage(selected.toArray(), next, resyncRequired: resyncRequired))
+                let headRows = transaction.query(
+                    "SELECT COALESCE((SELECT last_sequence FROM app_run_event_heads WHERE run_id=?),0)+1",
+                    [SqlParameter.Text(runId.value)]
+                )
+                let next = Int64.parse(headRows[0].required(0))
+                if (after > 0 && after < next - 1 && retainedCount != next - 1 - after) { resyncRequired = true }
+                Result.Ok(EventPage(selected.toArray(), next, resyncRequired: resyncRequired))
+            })
         } catch (error: Exception) {
             sqliteRunStorageError("persistence.sqlite_run_events", error.message)
         }
     }
 
+    public func hasRecordedModelUsage(runId: RunId, attemptId: String): Result<Bool> {
+        try {
+            database.readTransaction<Result<Bool>>({ transaction =>
+                Result.Ok(hasRecordedModelUsageForAttempt(transaction, runId, attemptId))
+            })
+        } catch (error: Exception) {
+            sqliteRunStorageError("persistence.sqlite_usage_lookup", error.message)
+        }
+    }
+
     public func append(event: AgentEvent): Result<Unit> {
         try {
-            database.transaction<Result<Unit>>({ transaction =>
+            database.transactionResult<Unit>({ transaction =>
                 appendRunEventInTransaction(transaction, event, eventCapacity, false)
             })
         } catch (error: Exception) {
@@ -258,7 +245,7 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
         event: AgentEvent
     ): Result<Unit> {
         try {
-            database.transaction<Result<Unit>>({ transaction =>
+            database.transactionResult<Unit>({ transaction =>
                 let disposition = runEventDisposition(transaction, event)
                 if (disposition < 0) {
                     return runEventConflict<Unit>(event)
@@ -274,83 +261,116 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
     }
 
     public func bindAcceptedContextRequest(run: RunId, thread: SessionId, epoch: Int64,
-        initiator: ThreadItemContent, request: AgentValue, observedAtMillis: Int64): Result<Unit> {
+        initiator: ThreadItemContent, request: RunRequestSnapshot, laneId: LaneId, observedAtMillis: Int64): Result<Unit> {
         try {
             database.transaction { tx =>
-                bindAcceptedContextRequestInTransaction(tx, run, thread, epoch, initiator, request, observedAtMillis)
+                bindAcceptedContextRequestInTransaction(tx, run, thread, epoch, initiator, request, laneId, observedAtMillis)
             }
             Result.Ok(())
         } catch (_: Exception) { sqliteRunConflict<Unit>("initial context request lost its canonical Accepted binding") }
     }
 
     public func saveContinuation(value: RunContinuation): Result<Unit> {
-        match (consumeLegacyContinuationImports()) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return Result.Err(error)
-        }
-        if (value.approval.sessionId != value.sessionId.value || value.approval.callId == "" ||
-            value.approval.argumentHash == "") {
-            return Result.Err(AgentError(
-                AgentErrorKind.Conflict,
-                "run.continuation_binding_invalid",
-                "pending approval continuation binding is incomplete"
-            ))
-        }
+        let sealed = if (value.isSealed()) { value } else { sealRunContinuation(value) }
         try {
-            database.transaction<Result<Unit>>({ transaction =>
+            database.transactionResult<Unit>({ transaction =>
                 let rows = transaction.query(
-                    "SELECT runs.thread_id,run_continuations.payload FROM runs " +
-                        "LEFT JOIN run_continuations ON run_continuations.run_id=runs.id WHERE runs.id=" +
-                        sqliteText(value.runId.value)
+                    "SELECT thread_id,state,finished_at_millis FROM runs WHERE id=?",
+                    [SqlParameter.Text(sealed.runId.value)]
                 )
                 if (rows.size != 1) {
-                    return sqliteRunMissing<Unit>(value.runId, "pending approval Run is missing")
+                    return sqliteRunMissing<Unit>(sealed.runId, "Run is missing")
                 }
-                if (rows[0].required(0) != value.sessionId.value) {
-                    return sqliteRunRecovery<Unit>(value.runId, "pending approval session binding is corrupt")
+                let runState = runStateFromName(rows[0].required(1))
+                if (isTerminalRunState(runState) || rows[0][2].isSome()) {
+                    return sqliteRunConflict<Unit>("cannot save continuation for terminal Run")
                 }
-                match (canonicalContinuationFromRow(rows[0], value.runId, 1)) {
-                    case Result.Ok(Some(existing)) =>
-                            let sameApprovalBinding =
-                                existing.kind == RunContinuationKind.WaitingApproval &&
-                                value.kind == RunContinuationKind.WaitingApproval &&
-                                existing.approval.operationId.value == value.approval.operationId.value &&
-                                existing.approval.sessionId == value.approval.sessionId &&
-                                existing.approval.callId == value.approval.callId &&
-                                existing.approval.argumentHash == value.approval.argumentHash
-                            if (sameApprovalBinding && sameContinuationBinding(existing, value)) {
-                                return Result.Ok(())
-                            }
-                            let priorDecision = transaction.query(
-                                "SELECT payload FROM approval_decisions WHERE operation_id=" +
-                                    sqliteText(existing.approval.operationId.value)
-                            )
-                            let approvedTransition =
-                                existing.kind == RunContinuationKind.WaitingApproval &&
-                                value.kind == RunContinuationKind.WaitingApproval &&
-                                sameContinuationRequestBinding(existing, value) &&
-                                priorDecision.size == 1 && match (decodeDecisionReceipt(
-                                    priorDecision[0].required(0)
-                                )) {
-                                    case Result.Ok(receipt) =>
-                                        continuationAcceptsDecision(existing, receipt)
-                                    case Result.Err(_) => false
-                                }
-                            if (!sameContinuationBinding(existing, value) && !approvedTransition) {
-                                return operationConflict<Unit>("pending approval continuation binding cannot be changed")
-                            }
-                            if (encodeContinuation(existing) == encodeContinuation(value)) {
-                                return Result.Ok(())
-                            }
-                    case Result.Ok(None) =>
-                        if (!retainedApprovalRequestMatches(rows[0], value.runId, 1, value)) {
-                            return operationConflict<Unit>("pending approval continuation binding cannot be changed")
+                let threadId = ThreadId(rows[0].required(0))
+                if (let Some(cp) <- sealed.approvalCheckpoint()) {
+                    if (cp.request.sessionId != threadId.value || cp.request.callId == "" ||
+                        cp.request.argumentHash == "") {
+                        return Result.Err(AgentError(
+                            AgentErrorKind.Conflict,
+                            "run.continuation_binding_invalid",
+                            "pending approval continuation binding is incomplete"
+                        ))
+                    }
+                }
+                var toPersist = sealed
+                match (loadRunContinuation(transaction, sealed.runId)) {
+                    case Some(existing) =>
+                        if (sealed.compositionSnapshotId.value == "composition-" + sealed.runId.value ||
+                            sealed.modelLaneSnapshotId.value == "lane-" + sealed.runId.value) {
+                            toPersist = sealRunContinuation(RunContinuation(
+                                sealed.runId, sealed.laneId, existing.turnId,
+                                if (sealed.stepOrdinal == 0 && existing.stepOrdinal > 0) { existing.stepOrdinal } else { sealed.stepOrdinal },
+                                sealed.phase,
+                                existing.compositionSnapshotId, existing.modelLaneSnapshotId,
+                                request: if (sealed.request.isSome()) { sealed.request } else { existing.request },
+                                contextManifestId: if (sealed.contextManifestId.isSome()) { sealed.contextManifestId } else { existing.contextManifestId },
+                                toolBatch: if (sealed.toolBatch.isSome()) { sealed.toolBatch } else { existing.toolBatch },
+                                toolLoopState: if (sealed.toolLoopState.consecutiveCapabilityDenials == 0 &&
+                                    sealed.toolLoopState.lastCapabilityDeniedTool == "") { existing.toolLoopState } else { sealed.toolLoopState },
+                                workDebt: if (sealed.workDebt.isEmpty()) { existing.workDebt } else { sealed.workDebt },
+                                recoveryPolicyVersion: sealed.recoveryPolicyVersion
+                            ))
                         }
-                    case Result.Err(error) => return Result.Err(error)
+                        if (sameContinuationBinding(existing, toPersist)) {
+                            return Result.Ok(())
+                        }
+                        match ((existing.approvalCheckpoint(), toPersist.approvalCheckpoint())) {
+                            case (Some(existingCp), Some(nextCp)) =>
+                                if (existingCp.operationId.value == nextCp.operationId.value) {
+                                    if (!isApprovalReviewAttachment(existing, toPersist, existingCp, nextCp)) {
+                                        return operationConflict<Unit>("pending approval continuation binding cannot be changed")
+                                    }
+                                } else {
+                                let isManagedChild = nextCp.parentContinuationDigest == Some(existing.digest) ||
+                                    !transaction.query(
+                                        "SELECT 1 FROM derived_operation_admissions a " +
+                                            "JOIN audit_events m ON m.operation_id=a.operation_id AND m.run_id=? " +
+                                            "AND m.kind='managed_channel_child_prepared_v1' " +
+                                            "WHERE a.parent_operation_id=? AND a.operation_id=?",
+                                        [
+                                            SqlParameter.Text(existing.runId.value),
+                                            SqlParameter.Text(existingCp.operationId.value),
+                                            SqlParameter.Text(nextCp.operationId.value)
+                                        ]
+                                    ).isEmpty()
+                                if (isManagedChild) {
+                                    let _ = publishManagedChildReview(
+                                        transaction, existing, nextCp.request, agentUtcMillis()
+                                    )
+                                    return Result.Ok(())
+                                }
+                                let priorDecision = transaction.query(
+                                    "SELECT payload FROM approval_decisions WHERE operation_id=?",
+                                    [SqlParameter.Text(existingCp.operationId.value)]
+                                )
+                                let approvedTransition = sameContinuationRequestBinding(existing, toPersist) &&
+                                    priorDecision.size == 1 && match (decodeDecisionReceipt(
+                                        priorDecision[0].required(0)
+                                    )) {
+                                        case Result.Ok(receipt) => continuationAcceptsDecision(existing, receipt)
+                                        case Result.Err(_) => false
+                                    }
+                                if (!approvedTransition) {
+                                    return operationConflict<Unit>("pending approval continuation binding cannot be changed")
+                                }
+                                }
+                            case (None, Some(_)) =>
+                                if (existing.request.isSome() && !sameContinuationRequestBinding(existing, toPersist)) {
+                                    return operationConflict<Unit>("approval continuation request binding cannot mutate frozen request")
+                                }
+                            case _ =>
+                                if (existing.request.isSome() && toPersist.request.isSome() &&
+                                    !sameContinuationRequestBinding(existing, toPersist)) {
+                                    return operationConflict<Unit>("sealed continuation request binding cannot be mutated")
+                                }
+                        }
+                    case None => ()
                 }
-                writeRunContinuationSnapshotProjection(
-                    transaction, value, runContinuationSnapshotValue(value)
-                )
+                let _ = persistContinuation(transaction, threadId, None, toPersist, agentUtcMillis())
                 Result.Ok(())
             })
         } catch (error: Exception) {
@@ -359,72 +379,66 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
     }
 
     public func continuation(runId: RunId): Result<RunContinuation> {
-        match (consumeLegacyContinuationImports()) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return Result.Err(error)
-        }
         try {
-            let rows = database.query(
-                "SELECT run_continuations.payload FROM runs " +
-                    "LEFT JOIN run_continuations ON run_continuations.run_id=runs.id " +
-                    "WHERE runs.id=" + sqliteText(runId.value)
-            )
-            if (rows.size != 1) { return sqliteRunMissing<RunContinuation>(runId, "Run was not found") }
-            match (canonicalContinuationFromRow(rows[0], runId, 0)) {
-                case Result.Ok(Some(value)) =>
-                    if (value.runId.value == runId.value) { Result.Ok(value) } else {
-                        sqliteRunRecovery<RunContinuation>(runId, "pending approval Run binding is corrupt")
-                    }
-                case Result.Ok(None) => sqliteRunRecovery<RunContinuation>(
-                    runId, "awaiting approval Run has no continuation"
-                )
-                case Result.Err(error) => Result.Err(error)
-            }
+            database.readTransaction<Result<RunContinuation>>({ transaction =>
+                if (transaction.query("SELECT 1 FROM runs WHERE id=?", [SqlParameter.Text(runId.value)]).size != 1) {
+                    return sqliteRunMissing<RunContinuation>(runId, "Run was not found")
+                }
+                match (loadRunContinuation(transaction, runId)) {
+                    case Some(value) => Result.Ok(value)
+                    case None => sqliteRunRecovery<RunContinuation>(
+                        runId, "Run has no durable continuation"
+                    )
+                }
+            })
         } catch (error: Exception) {
             sqliteRunStorageError("persistence.sqlite_run_continuation_read", error.message)
         }
     }
 
     public func pendingContinuation(sessionId: SessionId): Result<?RunContinuation> {
-        match (consumeLegacyContinuationImports()) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return Result.Err(error)
-        }
         try {
-            let rows = database.query(
-                "SELECT runs.app_snapshot,run_continuations.payload FROM runs " +
-                    "LEFT JOIN run_continuations ON run_continuations.run_id=runs.id WHERE runs.thread_id=" +
-                    sqliteText(sessionId.value) +
-                    " AND run_continuations.payload IS NOT NULL"
-            )
-            var pending: ?RunContinuation = None
-            for (row in rows) {
-                let snapshot = match (row[0]) {
-                    case Some(source) => match (decodeSnapshot(source)) {
-                        case Result.Ok(value) => value
-                        case Result.Err(_) => return sqliteRunRecovery<?RunContinuation>(RunId("unknown"), "pending approval snapshot is corrupt")
+            database.readTransaction<Result<?RunContinuation>>({ transaction =>
+                let rows = transaction.query(
+                    "SELECT r.id,r.state,f.payload,c.digest,f.request_snapshot_digest,s.payload FROM runs r " +
+                        "JOIN run_continuations c ON c.run_id=r.id " +
+                        "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+                        "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+                        "WHERE r.thread_id=? AND r.state='waiting_approval' AND r.finished_at_millis IS NULL",
+                    [SqlParameter.Text(sessionId.value)]
+                )
+                var pending: ?RunContinuation = None
+                for (row in rows) {
+                    let rowRunId = RunId(row.required(0))
+                    if (pending.isSome()) {
+                        return Result.Err(AgentError(
+                            AgentErrorKind.RecoveryRequired,
+                            "run.multiple_pending_approvals",
+                            "session has multiple pending approval runs",
+                            fields: [ErrorField("session_id", sessionId.value)]
+                        ))
                     }
-                    case None => continue
+                    let decoded = try {
+                        decodeRunContinuationFact(
+                            row.required(2),
+                            requestPayload: row[5],
+                            expectedRequestDigest: row[4]
+                        )
+                    } catch (error: Exception) {
+                        return sqliteRunRecovery<?RunContinuation>(rowRunId, "pending approval continuation is corrupt: " + error.message)
+                    }
+                    if (decoded.runId.value != rowRunId.value || decoded.digest != row.required(3)) {
+                        return sqliteRunRecovery<?RunContinuation>(rowRunId, "pending approval continuation is inconsistent")
+                    }
+                    match (interpretRunContinuation(decoded)) {
+                        case Result.Ok(ContinuationAction.AwaitApproval(_)) => pending = Some(decoded)
+                        case Result.Ok(_) =>
+                            return sqliteRunRecovery<?RunContinuation>(rowRunId, "pending approval continuation phase is inconsistent")
+                        case Result.Err(error) => return Result.Err(error)
+                    }
                 }
-                if (snapshot.status != RunState.WaitingApproval) { continue }
-                if (pending.isSome()) {
-                    return Result.Err(AgentError(
-                        AgentErrorKind.RecoveryRequired,
-                        "run.multiple_pending_approvals",
-                        "session has multiple pending approval runs",
-                        fields: [ErrorField("session_id", sessionId.value)]
-                    ))
-                }
-                let value = match (canonicalContinuationFromRow(row, snapshot.runId, 1)) {
-                    case Result.Ok(Some(item)) => item
-                    case Result.Ok(None) => return sqliteRunRecovery<?RunContinuation>(
-                        snapshot.runId, "pending approval continuation is missing"
-                    )
-                    case Result.Err(error) => return Result.Err(error)
-                }
-                pending = Some(value)
-            }
-            Result.Ok(pending)
+                Result.Ok(pending)
+            })
         } catch (error: Exception) {
             sqliteRunStorageError("persistence.sqlite_pending_scan", error.message)
         }
@@ -432,11 +446,13 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
 
     public func contextBoundaryPressureItem(runId: RunId): Result<Bool> {
         try { database.transaction<Result<Bool>>({ tx =>
-            let rows = tx.query("SELECT payload FROM run_continuations WHERE run_id=?", [SqlParameter.Text(runId.value)])
-            if (rows.size != 1) { throw IllegalStateException("pressure recovery has no context boundary") }
-            let boundary = requireContextBoundaryCurrent(tx, RunContextBoundary(decodeDurableRunContinuation(rows[0].required(0))))
+            let value = match (loadRunContinuation(tx, runId)) {
+                case Some(c) => c
+                case None => throw IllegalStateException("pressure recovery has no context boundary")
+            }
+            let boundary = requireContextBoundaryCurrent(tx, RunContextBoundary(value))
             let items = tx.query("SELECT payload,provenance FROM items WHERE id=? AND thread_id=? AND turn_id=? AND kind='user_message'",
-                [SqlParameter.Text("budget-pressure-" + runId.value), SqlParameter.Text(contextBoundaryText(boundary.data(), "thread_id")),
+                [SqlParameter.Text("budget-pressure-" + runId.value), SqlParameter.Text(boundary.state.threadId.value),
                     SqlParameter.Text(boundary.continuation.turnId.value)])
             if (items.isEmpty()) { return Result.Ok(false) }
             let expected = encodeStoredThreadContent(ThreadItemContent.UserMessage(textMessageParts(
@@ -454,24 +470,35 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
 
     public func contextBoundary(runId: RunId): Result<?RunContextBoundary> {
         try { database.transaction<Result<?RunContextBoundary>>({ tx =>
-            let rows = tx.query("SELECT payload FROM run_continuations WHERE run_id=?", [SqlParameter.Text(runId.value)])
-            if (rows.isEmpty()) { return Result.Ok(None) }
-            if (rows.size != 1) { throw IllegalStateException("multiple context boundaries") }
-            let value = decodeDurableRunContinuation(rows[0].required(0))
-            if (contextBoundaryData(value).isNone()) { return Result.Ok(None) }
-            Result.Ok(Some(requireContextBoundaryCurrent(tx, RunContextBoundary(value))))
+            match (loadRunContinuation(tx, runId)) {
+                case None => Result.Ok(None)
+                case Some(value) =>
+                    if (value.contextBoundary().isNone()) { return Result.Ok(None) }
+                    Result.Ok(Some(requireContextBoundaryCurrent(tx, RunContextBoundary(value))))
+            }
         }) } catch (error: Exception) { Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
             "context.boundary_recovery_required", error.message)) }
     }
+
     public func pendingContextBoundary(sessionId: SessionId): Result<?RunContextBoundary> {
-        try { database.transaction<Result<?RunContextBoundary>>({ tx =>
-            let rows = tx.query("SELECT c.payload FROM run_continuations c JOIN runs r ON r.id=c.run_id " +
-                "WHERE r.thread_id=? AND r.state IN ('running','waiting_approval','cancelling','recovery_required')",
-                [SqlParameter.Text(sessionId.value)])
+        try { database.readTransaction<Result<?RunContextBoundary>>({ tx =>
+            let rows = tx.query(
+                "SELECT f.payload,f.request_snapshot_digest,s.payload FROM run_continuations c " +
+                    "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+                    "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+                    "JOIN runs r ON r.id=c.run_id " +
+                    "WHERE r.thread_id=? AND r.state IN ('running','waiting_approval','suspended','cancelling') " +
+                    "AND r.finished_at_millis IS NULL",
+                [SqlParameter.Text(sessionId.value)]
+            )
             var pending: ?RunContextBoundary = None
             for (row in rows) {
-                let value = decodeDurableRunContinuation(row.required(0))
-                if (contextBoundaryData(value).isNone()) { continue }
+                let value = decodeRunContinuationFact(
+                    row.required(0),
+                    requestPayload: row[2],
+                    expectedRequestDigest: row[1]
+                )
+                if (value.contextBoundary().isNone()) { continue }
                 if (pending.isSome()) { throw IllegalStateException("multiple pending context boundaries") }
                 pending = Some(requireContextBoundaryCurrent(tx, RunContextBoundary(value)))
             }
@@ -479,15 +506,16 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
         }) } catch (error: Exception) { Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
             "context.boundary_recovery_required", error.message)) }
     }
+
     public func reserveContextBoundaryTurn(expected: RunContextBoundary, event: AgentEvent,
-        replacement: AgentValue): Result<Unit> {
+        replacement: ContextBoundaryState): Result<Unit> {
         try { database.transaction { tx =>
             if (event.runId.value != expected.continuation.runId.value || runEventDisposition(tx, event) != 1) {
                 throw IllegalStateException("context boundary accounting event is not fresh") }
             let charged = match (event.payload) { case AgentEventPayload.BudgetUpdated(value) => value
                 case _ => throw IllegalArgumentException("context boundary reservation requires original BudgetUpdated") }
             if (canonicalAgentValue(contextBoundaryUsageValue(charged)) !=
-                canonicalAgentValue(contextBoundaryField(replacement, "usage"))) {
+                canonicalAgentValue(contextBoundaryUsageValue(replacement.usage))) {
                 throw IllegalStateException("context boundary event and paid snapshot disagree") }
             let next = advanceContextBoundaryTurn(tx, expected, replacement, event.meta.occurredAtMillis)
             match (appendRunEventInTransaction(tx, event, eventCapacity, false)) {
@@ -496,54 +524,71 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
         }; Result.Ok(()) } catch (error: Exception) { Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
             "context.boundary_reservation_conflict", error.message)) }
     }
+
     public func prepareContextBoundaryModelAttempt(expected: RunContextBoundary, attempt: DurableModelAttempt,
         event: AgentEvent, continuation: RunContinuation): Result<Unit> {
         prepareModelAttemptWithBoundary(attempt, event, continuation, Some(expected))
     }
 
     public func pendingRecoveryContinuation(sessionId: SessionId): Result<?RunContinuation> {
-        match (consumeLegacyContinuationImports()) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return Result.Err(error)
-        }
         try {
-            let rows = database.query(
-                "SELECT runs.id,run_continuations.payload FROM runs " +
-                    "LEFT JOIN run_continuations ON run_continuations.run_id=runs.id WHERE runs.thread_id=" +
-                    sqliteText(sessionId.value) +
-                    " AND runs.state IN ('running','waiting_approval','cancelling','recovery_required')" +
-                    " AND run_continuations.payload IS NOT NULL"
-            )
-            var pending: ?RunContinuation = None
-            for (row in rows) {
-                let rowRunId = RunId(row.required(0))
-                let durable = decodeDurableRunContinuation(row.required(1))
-                match (optionalRunRequestSnapshotFromDurableContinuation(durable)) {
-                    case Some(initial) => if (isInitialContextRequest(initial) && contextBoundaryData(durable).isNone() &&
-                        database.query("SELECT id FROM runs WHERE id=? AND state IN ('running','waiting_approval','cancelling','recovery_required')",
-                            [SqlParameter.Text(rowRunId.value)]).size == 1) {
-                        return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
-                            "context.initial_preparation_interrupted",
-                            "initial context data is retained; its live host preparation cannot be replayed after restart",
-                            retryable: false, fields: [ErrorField("run_id", rowRunId.value)])) }
-                    case None => () }
-                let value = match (canonicalContinuationFromRow(row, rowRunId, 1)) {
-                    case Result.Ok(Some(item)) => item
-                    case Result.Ok(None) => continue
-                    case Result.Err(error) => return Result.Err(error)
+            database.readTransaction<Result<?RunContinuation>>({ transaction =>
+                let rows = transaction.query(
+                    "SELECT r.id,f.payload,c.digest,f.request_snapshot_digest,s.payload FROM runs r " +
+                        "JOIN run_continuations c ON c.run_id=r.id " +
+                        "JOIN run_continuation_facts f ON f.run_id=c.run_id AND f.revision=c.revision " +
+                        "LEFT JOIN run_request_snapshots s ON s.run_id=f.run_id AND s.snapshot_digest=f.request_snapshot_digest " +
+                        "WHERE r.thread_id=? AND r.state IN ('running','waiting_approval','suspended','cancelling') " +
+                        "AND r.finished_at_millis IS NULL",
+                    [SqlParameter.Text(sessionId.value)]
+                )
+                var pending: ?RunContinuation = None
+                for (row in rows) {
+                    let rowRunId = RunId(row.required(0))
+                    let decoded = try {
+                        decodeRunContinuationFact(
+                            row.required(1),
+                            requestPayload: row[4],
+                            expectedRequestDigest: row[3]
+                        )
+                    } catch (error: Exception) {
+                        return sqliteRunRecovery<?RunContinuation>(rowRunId, "canonical continuation is corrupt: " + error.message)
+                    }
+                    if (decoded.runId.value != rowRunId.value || decoded.digest != row.required(2)) {
+                        return sqliteRunRecovery<?RunContinuation>(rowRunId, "canonical continuation identity or digest mismatch")
+                    }
+                    let action = match (interpretRunContinuation(decoded)) {
+                        case Result.Ok(value) => value
+                        case Result.Err(error) => return Result.Err(error)
+                    }
+                    match (action) {
+                        case ContinuationAction.CompileAcceptedInput(_) =>
+                            if (decoded.request.isSome()) {
+                                return Result.Err(AgentError(AgentErrorKind.RecoveryRequired,
+                                    "context.initial_preparation_interrupted",
+                                    "initial context data is retained; its live host preparation cannot be replayed after restart",
+                                    retryable: false, fields: [ErrorField("run_id", rowRunId.value)]))
+                            }
+                        case ContinuationAction.DispatchModelEffect(_) |
+                             ContinuationAction.SettleModelEffect(_) =>
+                            if (pending.isSome()) {
+                                return Result.Err(AgentError(
+                                    AgentErrorKind.RecoveryRequired,
+                                    "run.multiple_pending_model_executions",
+                                    "session has multiple pending model executions",
+                                    fields: [ErrorField("session_id", sessionId.value)]
+                                ))
+                            }
+                            pending = Some(decoded)
+                        case ContinuationAction.ResumeSuspended(_) =>
+                            // Suspended Runs await explicit resumeSuspended() with budget/confirmation;
+                            // they must NOT be auto-dispatched to AgentCore.resume() at startup.
+                            ()
+                        case _ => ()
+                    }
                 }
-                if (value.kind != RunContinuationKind.RunningModel) { continue }
-                if (pending.isSome()) {
-                    return Result.Err(AgentError(
-                        AgentErrorKind.RecoveryRequired,
-                        "run.multiple_pending_model_executions",
-                        "session has multiple pending model executions",
-                        fields: [ErrorField("session_id", sessionId.value)]
-                    ))
-                }
-                pending = Some(value)
-            }
-            Result.Ok(pending)
+                Result.Ok(pending)
+            })
         } catch (error: Exception) {
             sqliteRunStorageError("persistence.sqlite_recovery_scan", error.message)
         }
@@ -553,36 +598,56 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
         expected: ?RunContinuation,
         next: RunContinuation
     ): Result<RunContinuation> {
-        match (consumeLegacyContinuationImports()) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return Result.Err(error)
-        }
+        let sealed = if (next.isSealed()) { next } else { sealRunContinuation(next) }
         try {
-            database.transaction<Result<RunContinuation>>({ transaction =>
-                let rows = transaction.query(
-                    "SELECT run_continuations.payload FROM runs " +
-                        "LEFT JOIN run_continuations ON run_continuations.run_id=runs.id WHERE runs.id=" +
-                        sqliteText(next.runId.value)
+            database.transactionResult<RunContinuation>({ transaction =>
+                let runRows = transaction.query(
+                    "SELECT thread_id,state,finished_at_millis FROM runs WHERE id=?",
+                    [SqlParameter.Text(sealed.runId.value)]
                 )
-                if (rows.size != 1) {
-                    return sqliteRunMissing<RunContinuation>(next.runId, "Run was not found")
+                if (runRows.size != 1) {
+                    return sqliteRunMissing<RunContinuation>(sealed.runId, "Run was not found")
                 }
-                let current = match (canonicalContinuationFromRow(rows[0], next.runId, 0)) {
-                    case Result.Ok(value) => value
-                    case Result.Err(error) => return Result.Err(error)
+                let runState = runStateFromName(runRows[0].required(1))
+                if (isTerminalRunState(runState) || runRows[0][2].isSome()) {
+                    return sqliteRunConflict<RunContinuation>("cannot update continuation on terminal Run")
                 }
-                if (!sameOptionalRunContinuation(current, expected)) {
+                let threadId = ThreadId(runRows[0].required(0))
+                let current = loadRunContinuation(transaction, sealed.runId)
+                let normalizedExpected: ?RunContinuation = match ((current, expected)) {
+                    case (Some(existing), Some(exp)) => Some(normalizeContinuationSnapshotIds(existing, exp))
+                    case _ => expected
+                }
+                let normalizedNext = match (current) {
+                    case Some(existing) => normalizeContinuationSnapshotIds(existing, sealed)
+                    case None => sealed
+                }
+                if (!sameOptionalRunContinuation(current, normalizedExpected)) {
                     return match (current) {
-                        case Some(winner) => if (sameContinuationBinding(winner, next)) {
+                        case Some(winner) => if (sameContinuationBinding(winner, normalizedNext)) {
                             Result.Ok(winner)
                         } else { sqliteRunConflict<RunContinuation>("Run continuation changed concurrently") }
                         case None => sqliteRunConflict<RunContinuation>("Run continuation changed concurrently")
                     }
                 }
-                writeRunContinuationSnapshotProjection(
-                    transaction, next, runContinuationSnapshotValue(next)
+                let allowSnapUpdate = match (normalizedExpected) {
+                    case Some(exp) =>
+                        match ((exp.request, normalizedNext.request)) {
+                            case (Some(er), Some(sr)) =>
+                                requestSnapshotDiffersOnlyInCacheKey(er, sr)
+                            case _ => false
+                        }
+                    case None => false
+                }
+                let _ = persistContinuation(
+                    transaction,
+                    threadId,
+                    None,
+                    normalizedNext,
+                    agentUtcMillis(),
+                    allowRequestSnapshotUpdate: allowSnapUpdate
                 )
-                Result.Ok(next)
+                Result.Ok(normalizedNext)
             })
         } catch (error: Exception) {
             sqliteRunStorageError("persistence.sqlite_continuation_cas", error.message)
@@ -592,7 +657,7 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
     public func prepareInternalModelAttempt(attempt: DurableModelAttempt, event: AgentEvent,
         input: InternalModelAttemptInput): Result<Unit> {
         try {
-            database.transaction<Result<Unit>>({ transaction =>
+            database.transactionResult<Unit>({ transaction =>
                 if (event.runId.value != input.runId.value || event.meta.attemptId.isNone() ||
                     event.meta.attemptId.getOrThrow().value != attempt.id.value || runEventDisposition(transaction, event) != 1) {
                     return sqliteRunConflict<Unit>("internal model prepare event binding changed")
@@ -651,136 +716,108 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
         continuation: RunContinuation,
         expectedBoundary: ?RunContextBoundary
     ): Result<Unit> {
-        match (consumeLegacyContinuationImports()) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return Result.Err(error)
-        }
-        if (!modelContinuationMatchesAttempt(continuation, attempt)) {
+        let sealed = if (continuation.isSealed()) { continuation } else { sealRunContinuation(continuation) }
+        if (!modelContinuationMatchesAttempt(sealed, attempt)) {
             return sqliteRunConflict<Unit>("model continuation does not match its Attempt")
         }
         try {
-            database.transaction<Result<Unit>>({ transaction =>
-                let rows = transaction.query(
-                    "SELECT run_continuations.payload FROM runs " +
-                        "LEFT JOIN run_continuations ON run_continuations.run_id=runs.id WHERE runs.id=" +
-                        sqliteText(attempt.runId.value)
+            database.transactionResult<Unit>({ transaction =>
+                let runRows = transaction.query(
+                    "SELECT thread_id,state,finished_at_millis FROM runs WHERE id=?",
+                    [SqlParameter.Text(attempt.runId.value)]
                 )
-                if (rows.size != 1) { return sqliteRunMissing<Unit>(attempt.runId, "Run was not found") }
-                match (expectedBoundary) { case Some(expected) =>
-                    let actual = requireContextBoundaryCurrent(transaction, expected)
-                    let data = actual.data()
-                    requireBoundaryFreshModelRequest(data, continuation)
-                    let checkpoint = continuation.runningModel.getOrThrow()
-                    let count = contextBoundaryField(data, "counter")
-                    if (contextBoundaryText(data, "point") != "turn_reserved" || attempt.attemptNo != 1 || attempt.parentAttemptId.isSome() ||
-                        contextBoundaryText(contextBoundaryField(data, "request"), "run_id") != continuation.runId.value ||
-                        contextBoundaryText(data, "thread_id") != continuation.sessionId.value ||
-                        contextBoundaryInteger(count, "turns") != checkpoint.turns ||
-                        contextBoundaryInteger(count, "model_requests") == Int64.Max ||
-                        attempt.semanticRequestId.value != "semantic-" + attempt.runId.value + "-model-" +
-                            (contextBoundaryInteger(count, "model_requests") + 1).toString() ||
-                        checkpoint.modelRequests != contextBoundaryInteger(count, "model_requests") ||
-                        checkpoint.workModelRequests != contextBoundaryInteger(count, "work_model_requests") ||
-                        checkpoint.drainModelRequests != contextBoundaryInteger(count, "drain_model_requests") ||
-                        checkpoint.inputTokens != contextBoundaryInteger(count, "input_tokens") ||
-                        checkpoint.outputTokens != contextBoundaryInteger(count, "output_tokens") ||
-                        checkpoint.reasoningTokens != contextBoundaryInteger(count, "reasoning_tokens") ||
-                        checkpoint.cacheReadTokens != contextBoundaryInteger(count, "cache_read_tokens") ||
-                        checkpoint.cacheWriteTokens != contextBoundaryInteger(count, "cache_write_tokens") ||
-                        checkpoint.lastInputTokens != contextBoundaryInteger(count, "last_input_tokens") ||
-                        checkpoint.lastOutputTokens != contextBoundaryInteger(count, "last_output_tokens") ||
-                        checkpoint.lastRequestDurationMillis != contextBoundaryInteger(count, "last_duration_millis") ||
-                        checkpoint.toolCalls != contextBoundaryInteger(count, "tool_calls") ||
-                        canonicalAgentValue(match (checkpoint.costMicros) { case Some(cost) => integerValue(cost); case None => nullValue() }) !=
-                            canonicalAgentValue(contextBoundaryField(count, "cost_micros")) ||
-                        checkpoint.consecutiveCapabilityDenials != contextBoundaryInteger(contextBoundaryField(data, "tool_loop_state"), "consecutive_capability_denials") ||
-                        checkpoint.lastCapabilityDeniedTool != contextBoundaryText(contextBoundaryField(data, "tool_loop_state"), "last_capability_denied_tool") ||
-                        checkpoint.stableTurnId != contextBoundaryText(contextBoundaryField(data, "control"), "active_turn_id") ||
-                        contextBoundaryInteger(contextBoundaryField(data, "control"), "request_serial") == Int64.Max ||
-                        checkpoint.stableRequestId != attempt.runId.value + "-request-" +
-                            (contextBoundaryInteger(contextBoundaryField(data, "control"), "request_serial") + 1).toString()) {
-                        throw IllegalStateException("fresh model Attempt does not match the paid context boundary") }
-                    case None => if (rows[0][0].isSome() && contextBoundaryData(
-                        decodeDurableRunContinuation(rows[0].required(0))).isSome()) {
-                        throw IllegalStateException("context boundary requires its exact fresh Attempt prepare") } }
-                match (canonicalContinuationFromRow(rows[0], attempt.runId, 0)) {
-                    case Result.Ok(Some(existing)) =>
-                            let exactMatch = sameContinuationBinding(existing, continuation)
+                if (runRows.size != 1) { return sqliteRunMissing<Unit>(attempt.runId, "Run was not found") }
+                let runStateText = runRows[0].required(1)
+                if (runStateText == "suspended") {
+                    return sqliteRunConflict<Unit>("suspended Run must resume before preparing a model attempt")
+                }
+                if ((runStateText != "running" && runStateText != "waiting_approval") || runRows[0][2].isSome()) {
+                    return sqliteRunConflict<Unit>("only an active running Run can prepare a model attempt (state=" + runStateText + ")")
+                }
+                let threadId = ThreadId(runRows[0].required(0))
+                let existingOpt = loadRunContinuation(transaction, attempt.runId)
+                match (expectedBoundary) {
+                    case Some(expected) =>
+                        let actual = requireContextBoundaryCurrent(transaction, expected)
+                        requireBoundaryFreshModelRequest(actual, sealed, attempt)
+                    case None =>
+                        if (let Some(existing) <- existingOpt) {
+                            if (existing.contextBoundary().isSome()) {
+                                throw IllegalStateException("context boundary requires its exact fresh Attempt prepare")
+                            }
+                        }
+                }
+                if (let Some(existing) <- existingOpt) {
+                    let exactMatch = sameContinuationBinding(existing, sealed)
+                    let approvedTransition = match (existing.approvalCheckpoint()) {
+                        case Some(cp) =>
                             let priorDecision = transaction.query(
-                                "SELECT payload FROM approval_decisions WHERE operation_id=" +
-                                    sqliteText(existing.approval.operationId.value)
+                                "SELECT payload FROM approval_decisions WHERE operation_id=?",
+                                [SqlParameter.Text(cp.operationId.value)]
                             )
-                            let approvedTransition =
-                                existing.kind == RunContinuationKind.WaitingApproval &&
-                                continuation.kind == RunContinuationKind.RunningModel &&
-                                sameContinuationRequestBinding(existing, continuation) &&
-                                priorDecision.size == 1 && match (decodeDecisionReceipt(
-                                    priorDecision[0].required(0)
-                                )) {
-                                    case Result.Ok(receipt) =>
-                                        continuationAcceptsDecision(existing, receipt)
+                            sameContinuationRequestBinding(existing, sealed) &&
+                                priorDecision.size == 1 && match (decodeDecisionReceipt(priorDecision[0].required(0))) {
+                                    case Result.Ok(receipt) => continuationAcceptsDecision(existing, receipt)
                                     case Result.Err(_) => false
                                 }
-                            let retryRequestMatch =
-                                sameContinuationRequestBinding(existing, continuation)
-                            let retryTransition =
-                                retryRequestMatch &&
-                                match ((existing.kind, continuation.kind, existing.runningModel,
-                                    continuation.runningModel, attempt.parentAttemptId)) {
-                                    case (RunContinuationKind.RunningModel,
-                                        RunContinuationKind.RunningModel,
-                                        Some(previous), Some(next), Some(parentId)) =>
-                                        if (parentId.value != previous.activeAttemptId.value ||
-                                            next.originalAttemptId.value != previous.originalAttemptId.value ||
-                                            next.semanticRequestId.value != previous.semanticRequestId.value) {
+                        case None => false
+                    }
+                    let retryTransition = match ((existing.modelCheckpoint(), sealed.modelCheckpoint(), attempt.parentAttemptId)) {
+                        case (Some(previous), Some(nextCp), Some(parentId)) =>
+                            if (!sameContinuationRequestBinding(existing, sealed) ||
+                                parentId.value != previous.activeAttemptId.value ||
+                                nextCp.originalAttemptId.value != previous.originalAttemptId.value ||
+                                nextCp.semanticRequestId.value != previous.semanticRequestId.value) {
+                                false
+                            } else {
+                                match (readModelAttempt(transaction, parentId)) {
+                                    case Result.Ok(parent) =>
+                                        let samePolicyRetry =
+                                            parent.lifecycle == ModelAttemptLifecycle.Abandoned &&
+                                            parent.attemptNo + 1 == attempt.attemptNo &&
+                                            parent.semanticRequestId.value == attempt.semanticRequestId.value &&
+                                            nextCp.semanticRequestDigest == previous.semanticRequestDigest &&
+                                            nextCp.wirePolicyDigest == previous.wirePolicyDigest
+                                        if (samePolicyRetry) {
+                                            true
+                                        } else if (parent.lifecycle != ModelAttemptLifecycle.Abandoned ||
+                                            parent.attemptNo + 1 != attempt.attemptNo ||
+                                            parent.semanticRequestId.value != attempt.semanticRequestId.value ||
+                                            (parent.failureKind != "output_limited" &&
+                                                parent.failureKind != "output_limited_before_decision")) {
                                             false
                                         } else {
-                                            match (readModelAttempt(transaction, parentId)) {
-                                                case Result.Ok(parent) =>
-                                                    let samePolicyRetry =
-                                                        parent.lifecycle == ModelAttemptLifecycle.Abandoned &&
-                                                        parent.attemptNo + 1 == attempt.attemptNo &&
-                                                        parent.semanticRequestId.value == attempt.semanticRequestId.value &&
-                                                        next.semanticRequestDigest == previous.semanticRequestDigest &&
-                                                        next.wirePolicyDigest == previous.wirePolicyDigest
-                                                    if (samePolicyRetry) {
-                                                        true
-                                                    } else if (parent.lifecycle != ModelAttemptLifecycle.Abandoned ||
-                                                        parent.attemptNo + 1 != attempt.attemptNo ||
-                                                        parent.semanticRequestId.value != attempt.semanticRequestId.value ||
-                                                        (parent.failureKind != "output_limited" &&
-                                                            parent.failureKind != "output_limited_before_decision")) {
-                                                        false
-                                                    } else {
-                                                        let parentDecisions = transaction.query(
-                                                            "SELECT id FROM model_decisions WHERE attempt_id=" +
-                                                                sqliteText(parentId.value)
-                                                        )
-                                                        if (parentDecisions.size != 0) {
-                                                            false
-                                                        } else {
-                                                            match (exactOutputLimitRecoveryBoundary(
-                                                                existing, continuation, attempt, parent
-                                                            )) {
-                                                                case Result.Ok(value) => value
-                                                                case Result.Err(error) => return Result.Err(error)
-                                                            }
-                                                        }
-                                                    }
-                                                case Result.Err(_) => false
+                                            let parentDecisions = transaction.query(
+                                                "SELECT id FROM model_decisions WHERE attempt_id=?",
+                                                [SqlParameter.Text(parentId.value)]
+                                            )
+                                            if (parentDecisions.size != 0) {
+                                                false
+                                            } else {
+                                                match (exactOutputLimitRecoveryBoundary(
+                                                    existing, sealed, attempt, parent
+                                                )) {
+                                                    case Result.Ok(value) => value
+                                                    case Result.Err(error) => return Result.Err(error)
+                                                }
                                             }
                                         }
-                                    case _ => false
+                                    case Result.Err(_) => false
                                 }
-                            if (!exactMatch && !approvedTransition && !retryTransition) {
-                                return sqliteRunConflict<Unit>("model continuation changed concurrently")
                             }
-                    case Result.Ok(None) =>
-                        if (expectedBoundary.isNone() &&
-                            !retainedApprovalRequestMatches(rows[0], attempt.runId, 0, continuation)) {
-                            return sqliteRunConflict<Unit>("model continuation changed concurrently")
-                        }
-                    case Result.Err(error) => return Result<Unit>.Err(error)
+                        case _ => false
+                    }
+                    let freshFromSettled = match (existing.phase) {
+                        case RunExecutionPhase.Accepted(_) |
+                             RunExecutionPhase.ContextCompiling(_) |
+                             RunExecutionPhase.ContextReady(_, _) |
+                             RunExecutionPhase.Checkpoint(_) =>
+                            expectedBoundary.isSome() || sameContinuationRequestBinding(existing, sealed) || existing.request.isNone()
+                        case _ => false
+                    }
+                    if (!exactMatch && !approvedTransition && !retryTransition && !freshFromSettled) {
+                        return sqliteRunConflict<Unit>("model continuation changed concurrently")
+                    }
                 }
                 let disposition = runEventDisposition(transaction, event)
                 if (disposition < 0) { return runEventConflict<Unit>(event) }
@@ -796,8 +833,26 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
                         case Result.Err(error) => return Result<Unit>.Err(error)
                     }
                 }
-                writeRunContinuationSnapshotProjection(
-                    transaction, continuation, runContinuationSnapshotValue(continuation)
+                var modelContinuation = sealed
+                if (let Some(existing) <- existingOpt) {
+                    if (sealed.compositionSnapshotId.value == "composition-" + sealed.runId.value ||
+                        sealed.modelLaneSnapshotId.value == "lane-" + sealed.runId.value) {
+                        modelContinuation = sealRunContinuation(RunContinuation(
+                            sealed.runId, sealed.laneId, existing.turnId,
+                            if (sealed.stepOrdinal == 0 && existing.stepOrdinal > 0) { existing.stepOrdinal } else { sealed.stepOrdinal },
+                            sealed.phase,
+                            existing.compositionSnapshotId, existing.modelLaneSnapshotId,
+                            request: if (sealed.request.isSome()) { sealed.request } else { existing.request },
+                            contextManifestId: if (sealed.contextManifestId.isSome()) { sealed.contextManifestId } else { existing.contextManifestId },
+                            toolBatch: if (sealed.toolBatch.isSome()) { sealed.toolBatch } else { existing.toolBatch },
+                            toolLoopState: sealed.toolLoopState,
+                            workDebt: if (sealed.workDebt.isEmpty()) { existing.workDebt } else { sealed.workDebt },
+                            recoveryPolicyVersion: sealed.recoveryPolicyVersion
+                        ))
+                    }
+                }
+                let _ = persistContinuation(
+                    transaction, threadId, None, modelContinuation, attempt.startedAtMillis
                 )
                 Result.Ok(())
             })
@@ -813,10 +868,7 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
         duplicateEvent: AgentEvent,
         continuation: RunContinuation
     ): Result<Unit> {
-        match (consumeLegacyContinuationImports()) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return Result.Err(error)
-        }
+        let sealed = if (continuation.isSealed()) { continuation } else { sealRunContinuation(continuation) }
         if (attempt.parentAttemptId.isNone() ||
             attempt.parentAttemptId.getOrThrow().value != parent.id.value ||
             attempt.attemptNo != parent.attemptNo + 1 ||
@@ -827,11 +879,11 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
             attempt.semanticRequestDigest != parent.semanticRequestDigest ||
             attempt.wirePolicyDigest != parent.wirePolicyDigest ||
             duplicateEvent.sequence != policyEvent.sequence + 1 ||
-            !modelContinuationMatchesAttempt(continuation, attempt)) {
+            !modelContinuationMatchesAttempt(sealed, attempt)) {
             return sqliteRunConflict<Unit>("restart model boundary identity drift")
         }
         try {
-            database.transaction<Result<Unit>>({ transaction =>
+            database.transactionResult<Unit>({ transaction =>
                 let stored = readModelAttempt(transaction, parent.id)
                 let current = match (stored) {
                     case Result.Ok(value) => value
@@ -842,37 +894,44 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
                     current.replayBarrier != ModelAttemptReplayBarrier.NoBarrier) {
                     return sqliteRunRecovery<Unit>(parent.runId, "restart parent Attempt is not recoverable")
                 }
-                let continuationRows = transaction.query(
-                    "SELECT run_continuations.payload FROM runs " +
-                        "LEFT JOIN run_continuations ON run_continuations.run_id=runs.id WHERE runs.id=" +
-                        sqliteText(parent.runId.value)
+                let runRows = transaction.query(
+                    "SELECT thread_id,state,finished_at_millis FROM runs WHERE id=?",
+                    [SqlParameter.Text(parent.runId.value)]
                 )
-                if (continuationRows.size != 1) {
-                    return sqliteRunRecovery<Unit>(parent.runId, "restart continuation is missing")
+                if (runRows.size != 1) {
+                    return sqliteRunRecovery<Unit>(parent.runId, "restart Run is missing")
                 }
-                let previous = match (canonicalContinuationFromRow(
-                    continuationRows[0], parent.runId, 0
-                )) {
-                    case Result.Ok(Some(value)) => value
-                    case Result.Ok(None) => return sqliteRunRecovery<Unit>(
-                        parent.runId, "restart continuation is missing"
-                    )
-                    case Result.Err(error) => return Result.Err(error)
+                if (runRows[0].required(1) != "running" || runRows[0][2].isSome()) {
+                    return sqliteRunConflict<Unit>("restart model attempt requires active running Run")
                 }
-                if (previous.runningModel.isNone() ||
-                    previous.runningModel.getOrThrow().activeAttemptId.value != parent.id.value ||
+                let threadId = ThreadId(runRows[0].required(0))
+                let previous = match (loadRunContinuation(transaction, parent.runId)) {
+                    case Some(value) => value
+                    case None => return sqliteRunRecovery<Unit>(parent.runId, "restart continuation is missing")
+                }
+                let prevCp = match (previous.modelCheckpoint()) {
+                    case Some(cp) => cp
+                    case None => return sqliteRunConflict<Unit>("restart continuation has no active model checkpoint")
+                }
+                if (prevCp.activeAttemptId.value != parent.id.value ||
                     runEventDisposition(transaction, policyEvent) != 1 ||
                     runEventDispositionAfter(transaction, duplicateEvent, policyEvent.sequence) != 1) {
                     return sqliteRunConflict<Unit>("restart model boundary changed concurrently")
                 }
                 transaction.execute(
-                    "UPDATE model_attempts SET lifecycle='abandoned',failure_kind=" +
-                        sqliteText("process_restart_possible_duplicate") +
-                        ",completed_at_millis=" + duplicateEvent.meta.occurredAtMillis.toString() +
-                        ",last_activity_at_millis=" + duplicateEvent.meta.occurredAtMillis.toString() +
-                        " WHERE id=" + sqliteText(parent.id.value) +
-                        " AND lifecycle IN ('created','streaming')"
+                    "UPDATE model_attempts SET lifecycle='abandoned',failure_kind=?," +
+                        "completed_at_millis=?,last_activity_at_millis=? " +
+                        "WHERE id=? AND lifecycle IN ('created','streaming')",
+                    [
+                        SqlParameter.Text("process_restart_possible_duplicate"),
+                        SqlParameter.Int64Value(duplicateEvent.meta.occurredAtMillis),
+                        SqlParameter.Int64Value(duplicateEvent.meta.occurredAtMillis),
+                        SqlParameter.Text(parent.id.value)
+                    ]
                 )
+                if (transaction.query("SELECT changes()")[0].required(0) != "1") {
+                    return sqliteRunRecovery<Unit>(parent.runId, "restart parent Attempt is no longer created or streaming")
+                }
                 persistModelAttemptInTransaction(transaction, attempt)
                 match (appendRunEventInTransaction(transaction, policyEvent, eventCapacity, true)) {
                     case Result.Ok(_) => ()
@@ -882,8 +941,8 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
                     case Result.Ok(_) => ()
                     case Result.Err(error) => return Result.Err(error)
                 }
-                writeRunContinuationSnapshotProjection(
-                    transaction, continuation, runContinuationSnapshotValue(continuation)
+                let _ = persistContinuation(
+                    transaction, threadId, None, sealed, attempt.startedAtMillis
                 )
                 Result.Ok(())
             })
@@ -911,13 +970,21 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
         event: AgentEvent
     ): Result<Bool> {
         try {
-            database.transaction<Result<Bool>>({ transaction =>
+            database.transactionResult<Bool>({ transaction =>
                 let attempt = match (readModelAttempt(transaction, attemptId)) {
                     case Result.Ok(value) => value
-                    case Result.Err(error) => return Result.Err(error)
+                    case Result.Err(error) => return Result<Bool>.Err(error)
                 }
                 if (attempt.runId.value != event.runId.value) {
                     return sqliteRunConflict<Bool>("model dispatch event Run binding drift")
+                }
+                let runStateRows = transaction.query(
+                    "SELECT state,finished_at_millis FROM runs WHERE id=?",
+                    [SqlParameter.Text(attempt.runId.value)]
+                )
+                if (runStateRows.size != 1 || runStateRows[0][1].isSome() ||
+                    (runStateRows[0].required(0) != "running" && runStateRows[0].required(0) != "waiting_approval")) {
+                    return sqliteRunConflict<Bool>("cannot claim model dispatch on non-active Run")
                 }
                 if (attempt.policyReason == "internal_approval_review" || attempt.policyReason == "internal_context_compaction") {
                     if (event.meta.attemptId.isNone() || event.meta.attemptId.getOrThrow().value != attempt.id.value ||
@@ -940,13 +1007,20 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
                 }
                 transaction.execute(
                     "UPDATE model_attempts SET lifecycle='streaming',dispatch_state='dispatch_claimed'," +
-                        "dispatch_started_at_millis=" + event.meta.occurredAtMillis.toString() +
-                        ",last_activity_at_millis=" + event.meta.occurredAtMillis.toString() +
-                        " WHERE id=" + sqliteText(attemptId.value) + " AND dispatch_state='prepared'"
+                        "dispatch_started_at_millis=?,last_activity_at_millis=? " +
+                        "WHERE id=? AND dispatch_state='prepared'",
+                    [
+                        SqlParameter.Int64Value(event.meta.occurredAtMillis),
+                        SqlParameter.Int64Value(event.meta.occurredAtMillis),
+                        SqlParameter.Text(attemptId.value)
+                    ]
                 )
+                if (Int64.parse(transaction.query("SELECT changes()")[0].required(0)) != 1) {
+                    return sqliteRunConflict<Bool>("model dispatch claim CAS failed")
+                }
                 match (appendRunEventInTransaction(transaction, event, eventCapacity, true)) {
                     case Result.Ok(_) => Result.Ok(true)
-                    case Result.Err(error) => Result.Err(error)
+                    case Result.Err(error) => Result<Bool>.Err(error)
                 }
             })
         } catch (error: Exception) {
@@ -963,10 +1037,10 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
             return sqliteRunConflict<Unit>("model replay barrier cannot be cleared")
         }
         try {
-            database.transaction<Result<Unit>>({ transaction =>
+            database.transactionResult<Unit>({ transaction =>
                 let attempt = match (readModelAttempt(transaction, attemptId)) {
                     case Result.Ok(value) => value
-                    case Result.Err(error) => return Result.Err(error)
+                    case Result.Err(error) => return Result<Unit>.Err(error)
                 }
                 let disposition = runEventDisposition(transaction, event)
                 if (attempt.replayBarrier == barrier) {
@@ -985,6 +1059,9 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
                         } else { "" } +
                         " WHERE id=" + sqliteText(attemptId.value) + " AND replay_barrier='none'"
                 )
+                if (Int64.parse(transaction.query("SELECT changes()")[0].required(0)) != 1) {
+                    return sqliteRunConflict<Unit>("model replay barrier CAS failed")
+                }
                 appendRunEventInTransaction(transaction, event, eventCapacity, true)
             })
         } catch (error: Exception) {
@@ -995,10 +1072,6 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
     public func clearModelExecutionContinuation(
         runId: RunId, activeAttemptId: ModelAttemptId
     ): Result<Unit> {
-        match (consumeLegacyContinuationImports()) {
-            case Result.Ok(_) => ()
-            case Result.Err(error) => return Result.Err(error)
-        }
         try {
             database.transaction<Result<Unit>>({ transaction =>
                 settleModelExecutionContinuation(transaction, runId, activeAttemptId)
@@ -1011,7 +1084,7 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
 
     public func saveDecision(receipt: ApprovalDecisionReceipt): Result<Unit> {
         try {
-            database.transaction<Result<Unit>>({ transaction =>
+            database.transactionResult<Unit>({ transaction =>
                 saveSqliteDecision(transaction, receipt)
             })
         } catch (error: Exception) {
@@ -1040,7 +1113,7 @@ public class SqliteRunRepository <: RunRepository & OwnedRunEventRepository & Ow
 
     public func recordDecision(receipt: ApprovalDecisionReceipt): Result<RunSnapshot> {
         try {
-            database.transaction<Result<RunSnapshot>>({ transaction =>
+            database.transactionResult<RunSnapshot>({ transaction =>
                 let rows = transaction.query(
                     "SELECT thread_id,app_snapshot FROM runs WHERE id=" + sqliteText(receipt.runId.value)
                 )
@@ -1446,6 +1519,50 @@ func runEventConflict<T>(event: AgentEvent): Result<T> {
     ))
 }
 
+func requestSnapshotDiffersOnlyInCacheKey(
+    left: RunRequestSnapshot,
+    right: RunRequestSnapshot
+): Bool {
+    let normalizedLeft = RunRequestSnapshot(
+        left.model, left.prompt, system: left.system, thinking: left.thinking,
+        requestedPolicy: left.requestedPolicy,
+        modelCapabilitiesSnapshot: left.modelCapabilitiesSnapshot,
+        resolverVersion: left.resolverVersion, capabilities: left.capabilities,
+        initialBudget: left.initialBudget, approvalMode: left.approvalMode,
+        autoRetry: left.autoRetry, serviceTier: left.serviceTier, pricing: left.pricing,
+        imageInputs: left.imageInputs, structuredOutput: left.structuredOutput,
+        cachePolicy: left.cachePolicy, cacheKey: right.cacheKey,
+        parallelToolCalls: left.parallelToolCalls,
+        contextSnapshotPayload: left.contextSnapshotPayload,
+        contextWindow: left.contextWindow, providerSafetyMargin: left.providerSafetyMargin,
+        toolContextPayload: left.toolContextPayload, planContextFacts: left.planContextFacts
+    )
+    runRequestSnapshotDigest(normalizedLeft) == runRequestSnapshotDigest(right)
+}
+
+func normalizeContinuationSnapshotIds(
+    existing: RunContinuation,
+    candidate: RunContinuation
+): RunContinuation {
+    if (candidate.compositionSnapshotId.value == "composition-" + candidate.runId.value ||
+        candidate.modelLaneSnapshotId.value == "lane-" + candidate.runId.value) {
+        return sealRunContinuation(RunContinuation(
+            candidate.runId, candidate.laneId, existing.turnId,
+            if (candidate.stepOrdinal == 0 && existing.stepOrdinal > 0) { existing.stepOrdinal } else { candidate.stepOrdinal },
+            candidate.phase,
+            existing.compositionSnapshotId, existing.modelLaneSnapshotId,
+            request: if (candidate.request.isSome()) { candidate.request } else { existing.request },
+            contextManifestId: if (candidate.contextManifestId.isSome()) { candidate.contextManifestId } else { existing.contextManifestId },
+            toolBatch: if (candidate.toolBatch.isSome()) { candidate.toolBatch } else { existing.toolBatch },
+            toolLoopState: if (candidate.toolLoopState.consecutiveCapabilityDenials == 0 &&
+                candidate.toolLoopState.lastCapabilityDeniedTool == "") { existing.toolLoopState } else { candidate.toolLoopState },
+            workDebt: if (candidate.workDebt.isEmpty()) { existing.workDebt } else { candidate.workDebt },
+            recoveryPolicyVersion: candidate.recoveryPolicyVersion
+        ))
+    }
+    if (candidate.isSealed()) { candidate } else { sealRunContinuation(candidate) }
+}
+
 func sameOptionalRunContinuation(
     left: ?RunContinuation,
     right: ?RunContinuation
@@ -1461,15 +1578,15 @@ func modelContinuationMatchesAttempt(
     continuation: RunContinuation,
     attempt: DurableModelAttempt
 ): Bool {
-    if (continuation.kind != RunContinuationKind.RunningModel ||
-        continuation.runId.value != attempt.runId.value || continuation.runningModel.isNone()) {
-        return false
+    if (continuation.runId.value != attempt.runId.value) { return false }
+    match (continuation.modelCheckpoint()) {
+        case Some(checkpoint) =>
+            checkpoint.semanticRequestId.value == attempt.semanticRequestId.value &&
+                checkpoint.activeAttemptId.value == attempt.id.value &&
+                checkpoint.semanticRequestDigest == attempt.semanticRequestDigest &&
+                checkpoint.wirePolicyDigest == attempt.wirePolicyDigest
+        case None => false
     }
-    let checkpoint = continuation.runningModel.getOrThrow()
-    checkpoint.semanticRequestId.value == attempt.semanticRequestId.value &&
-        checkpoint.activeAttemptId.value == attempt.id.value &&
-        checkpoint.semanticRequestDigest == attempt.semanticRequestDigest &&
-        checkpoint.wirePolicyDigest == attempt.wirePolicyDigest
 }
 
 func modelAttemptSelect(): String {
@@ -1576,178 +1693,39 @@ func sqliteRunConflict<T>(message: String): Result<T> {
     Result.Err(AgentError(AgentErrorKind.Conflict, "run.sqlite_conflict", message))
 }
 
-// run_continuations is the only production continuation register. New writes
-// carry a structured, digest-verified Run request snapshot in the sealed phase
-// payload. The opaque v4 projection remains a read-only migration format.
-// Current durable request equality, not a source grant. All properties below
-// come from the real RunContinuation about to enter the original prepare path.
-func requireBoundaryFreshModelRequest(data: AgentValue, value: RunContinuation): Unit {
-    let request = contextBoundaryField(data, "request")
-    let blocks = ArrayList<ModelBlock>()
-    blocks.add(ModelBlock(ModelBlockKind.Text, text: value.prompt))
-    for (image in value.imageInputs) { blocks.add(ModelBlock(ModelBlockKind.Image, image: Some(image))) }
-    let model = modelRequestSnapshotValue(ModelRequest(value.model, [ModelMessage(ModelRole.User, blocks.toArray())],
-        system: value.system, thinking: value.thinking, maxOutputTokens: value.budget.maxOutputTokens,
-        streaming: true, parallelToolCalls: value.parallelToolCalls, serviceTier: value.serviceTier,
-        cachePolicy: value.cachePolicy, structuredOutput: value.structuredOutput, cacheKey: value.cacheKey))
-    // The continuation transport nests facts in toolContextPayload; the
-    // boundary request freezes them separately. Compare both complete data
-    // projections without discarding any other descriptor fields.
-    let descriptorFields = ArrayList<ValueField>()
-    for (field in value.toolContextPayload.fields where field.name != "plan_context_facts") {
-        descriptorFields.add(field)
+func requireBoundaryFreshModelRequest(
+    boundary: RunContextBoundary,
+    value: RunContinuation,
+    attempt: DurableModelAttempt
+): Unit {
+    let state = boundary.state
+    let checkpoint = match (value.modelCheckpoint()) {
+        case Some(cp) => cp
+        case None => throw IllegalStateException("fresh boundary prepare requires ModelCheckpoint")
     }
-    if (canonicalAgentValue(request.field("plan_context_facts") ?? objectValue([])) !=
-        canonicalAgentValue(value.toolContextPayload.field("plan_context_facts") ?? objectValue([]))) {
-        throw IllegalStateException("context boundary plan facts changed before fresh prepare")
-    }
-    if (contextBoundaryText(request, "run_id") != value.runId.value || contextBoundaryText(request, "thread_id") != value.sessionId.value ||
-        contextBoundaryText(request, "lane_id") != value.executionLaneId.value ||
-        canonicalAgentValue(contextBoundaryField(request, "model_input")) != canonicalAgentValue(model) ||
-        canonicalAgentValue(contextBoundaryField(request, "tool_context")) != canonicalAgentValue(objectValue(descriptorFields.toArray())) ||
-        canonicalAgentValue(contextBoundaryField(request, "context_snapshot")) != canonicalAgentValue(value.contextSnapshotPayload) ||
-        contextBoundaryText(request, "approval_mode") != value.approvalMode ||
-        canonicalAgentValue(contextBoundaryField(request, "auto_retry")) != canonicalAgentValue(boolValue(value.autoRetry)) ||
-        contextBoundaryInteger(request, "resolver_version") != Int64(value.resolverVersion) ||
-        contextBoundaryInteger(request, "context_window") != value.contextWindow ||
-        contextBoundaryInteger(request, "provider_margin") != value.providerSafetyMargin) {
-        throw IllegalStateException("context boundary full request changed before fresh prepare") }
-    let capabilities = listValue(value.capabilities.values.map { c => objectValue([ValueField("kind", textValue(capabilityDisplayName(c.kind))), ValueField("resource", textValue(c.resource))]) })
-    if (canonicalAgentValue(contextBoundaryField(request, "capabilities")) != canonicalAgentValue(capabilities)) {
-        throw IllegalStateException("context boundary capabilities changed") }
-    let budget = contextBoundaryField(request, "budget")
-    for (field in budgetValue(value.budget).fields) {
-        if (canonicalAgentValue(field.value) != canonicalAgentValue(contextBoundaryField(budget, field.name))) {
-            throw IllegalStateException("context boundary budget ceiling changed") } }
-    let output = contextBoundaryField(budget, "request_output_budget")
-    if (contextBoundaryInteger(budget, "max_concurrent_tools") != value.budget.maxConcurrentTools ||
-        contextBoundaryInteger(output, "hard_limit") != value.budget.requestOutputBudget.hardLimit ||
-        contextBoundaryInteger(output, "min_visible_response_tokens") != value.budget.requestOutputBudget.minVisibleResponseTokens) {
-        throw IllegalStateException("context boundary concurrency or response reserve changed") }
-    let policy = value.requestedPolicy.getOrThrow()
-    let frozenPolicy = contextBoundaryField(request, "requested_policy")
-    if (contextBoundaryText(frozenPolicy, "policy_requested_thinking") != thinkingName(policy.policyRequestedThinking) ||
-        contextBoundaryText(frozenPolicy, "thinking_source") != thinkingPreferenceSourceName(policy.thinkingSource) ||
-        canonicalAgentValue(contextBoundaryField(frozenPolicy, "user_requested_thinking")) != canonicalAgentValue(match (policy.userRequestedThinking) {
-            case Some(level) => textValue(thinkingName(level)); case None => nullValue() }) ||
-        contextBoundaryInteger(contextBoundaryField(frozenPolicy, "request_output_budget"), "hard_limit") != policy.requestOutputBudget.hardLimit ||
-        contextBoundaryInteger(contextBoundaryField(frozenPolicy, "request_output_budget"), "min_visible_response_tokens") != policy.requestOutputBudget.minVisibleResponseTokens) {
-        throw IllegalStateException("context boundary requested policy changed") }
-    let caps = value.modelCapabilitiesSnapshot.getOrThrow()
-    let frozenCaps = contextBoundaryField(request, "model_capabilities")
-    let encodedCaps = modelCapabilitiesSnapshotValue(caps)
-    if (contextBoundaryInteger(frozenCaps, "schema_version") != Int64(caps.snapshotSchemaVersion) ||
-        contextBoundaryText(frozenCaps, "configuration_digest") != caps.configurationDigest) {
-        throw IllegalStateException("context boundary capability version or configuration changed") }
-    for (name in ["model_id", "model_max_output_tokens", "endpoint_max_output_tokens", "capability_fingerprint"]) {
-        if (canonicalAgentValue(contextBoundaryField(frozenCaps, name)) != canonicalAgentValue(contextBoundaryField(encodedCaps, name))) {
-            throw IllegalStateException("context boundary model capabilities changed") } }
-    let frozenThinking = contextBoundaryField(frozenCaps, "thinking")
-    if (contextBoundaryText(frozenThinking, "mode") != contextBoundaryText(encodedCaps, "thinking_mode")) {
-        throw IllegalStateException("context boundary thinking mode changed") }
-    for (name in ["supported_levels", "budget_tiers"]) {
-        if (canonicalAgentValue(contextBoundaryField(frozenThinking, name)) != canonicalAgentValue(contextBoundaryField(encodedCaps, name))) {
-            throw IllegalStateException("context boundary full thinking capabilities changed") } }
-    let pricing = match (value.pricing) { case None => nullValue(); case Some(p) => objectValue([
-        ValueField("input", optionalIntegerValue(p.inputMicrosPerMillion)), ValueField("output", optionalIntegerValue(p.outputMicrosPerMillion)),
-        ValueField("cache_read", optionalIntegerValue(p.cacheReadMicrosPerMillion)), ValueField("cache_write", optionalIntegerValue(p.cacheWriteMicrosPerMillion))]) }
-    if (canonicalAgentValue(contextBoundaryField(request, "pricing")) != canonicalAgentValue(pricing)) {
-        throw IllegalStateException("context boundary pricing changed") }
-}
-
-// A settled approval has no replay authority. Its retained immutable
-// request remains a data fence for the next ordinary approval/model write.
-// A separately authenticated fresh context boundary validates its own full
-// request and does not derive authority from this old diagnostic snapshot.
-func retainedApprovalRequestMatches(row: SqliteRow, run: RunId, index: Int64,
-    next: RunContinuation): Bool {
-    let source = match (row[index]) { case None => return true; case Some(value) => value }
-    let durable = decodeDurableRunContinuation(source)
-    if (durable.runId.value != run.value) { throw IllegalStateException("retained request Run binding is corrupt") }
-    if (contextBoundaryData(durable).isSome()) { return true }
-    let snapshot = match (optionalRunRequestSnapshotFromDurableContinuation(durable)) {
-        case None => return true
-        case Some(value) => value
-    }
-    if (isInitialContextRequest(snapshot)) { return true }
-    let previous = match (decodeContinuation(encodeAgentValue(snapshot))) {
-        case Result.Ok(value) => value
-        case Result.Err(error) => throw IllegalStateException("retained request snapshot is corrupt: " + error.message)
-    }
-    if (previous.runId.value != run.value) { throw IllegalStateException("retained request snapshot Run binding is corrupt") }
-    previous.kind != RunContinuationKind.WaitingApproval || sameContinuationRequestBinding(previous, next)
-}
-
-func canonicalContinuationFromRow(
-    row: SqliteRow,
-    runId: RunId,
-    durableIndex: Int64
-): Result<?RunContinuation> {
-    match (row[durableIndex]) {
-        case Some(source) =>
-            let durable = try { decodeDurableRunContinuation(source) }
-            catch (error: Exception) {
-                return sqliteRunRecovery<?RunContinuation>(
-                    runId, "canonical continuation is corrupt: " + error.message
-                )
+    match ((boundary.continuation.request, value.request)) {
+        case (Some(br), Some(vr)) =>
+            if (canonicalAgentValue(br.planContextFacts) != canonicalAgentValue(vr.planContextFacts)) {
+                throw IllegalStateException("context boundary plan facts changed before fresh prepare")
             }
-            if (durable.runId.value != runId.value) {
-                return sqliteRunRecovery<?RunContinuation>(
-                    runId, "canonical continuation Run binding is corrupt"
-                )
-            }
-            // Settled model checkpoints retain request data for diagnosis and
-            // canonical context compilation, not permission to replay the old
-            // RunningModel projection. Only its actual effect phase owns it.
-            match (durable.phase) {
-                case RunExecutionPhase.Checkpoint(_) | RunExecutionPhase.ContextCompiling(_) |
-                    RunExecutionPhase.ContextReady(_) => if (durable.attemptId.isNone() &&
-                        durable.pendingOperationId.isNone() && durable.pendingApprovalId.isNone()) {
-                        return Result.Ok(None)
-                    }
-                case _ => ()
-            }
-            match (optionalRunRequestSnapshotFromDurableContinuation(durable)) {
-                case Some(snapshot) =>
-                    if (isInitialContextRequest(snapshot)) {
-                        if (httpIntentText(snapshot, "run_id") != durable.runId.value) {
-                            return sqliteRunRecovery<?RunContinuation>(runId, "initial request Run binding is corrupt") }
-                        return Result.Ok(None)
-                    }
-                    match (decodeContinuation(encodeAgentValue(snapshot))) {
-                    case Result.Ok(value) => if (value.runId.value == runId.value) {
-                        Result.Ok(Some(value))
-                    } else {
-                        sqliteRunRecovery<?RunContinuation>(
-                            runId, "canonical request snapshot Run binding is corrupt"
-                        )
-                    }
-                    case Result.Err(error) => return sqliteRunRecovery<?RunContinuation>(
-                        runId, "canonical request snapshot is corrupt: " + error.message
-                    )
-                    }
-                case None => match (optionalLegacyPayloadFromDurableContinuation(durable)) {
-                    case Some(payload) => match (decodeContinuation(payload)) {
-                        case Result.Ok(value) => if (value.runId.value == runId.value) {
-                            Result.Ok(Some(value))
-                        } else {
-                            sqliteRunRecovery<?RunContinuation>(
-                                runId, "legacy projection Run binding is corrupt"
-                            )
-                        }
-                        case Result.Err(error) => sqliteRunRecovery<?RunContinuation>(
-                            runId, "legacy projection is corrupt: " + error.message
-                        )
-                    }
-                    case None => Result.Ok(None)
-                }
-            }
-        case None => Result.Ok(None)
+        case _ => ()
     }
-}
-
-func runContinuationSnapshotValue(value: RunContinuation): AgentValue {
-    continuationValue(value, approvalRequestValue(value.approval))
+    if (state.point != ContextBoundaryPoint.TurnReserved ||
+        attempt.attemptNo != 1 || attempt.parentAttemptId.isSome() ||
+        boundary.continuation.runId.value != value.runId.value ||
+        boundary.continuation.laneId.value != value.laneId.value ||
+        boundary.continuation.turnId.value != value.turnId.value ||
+        !sameContinuationRequestBinding(boundary.continuation, value) ||
+        value.toolLoopState.consecutiveCapabilityDenials != boundary.continuation.toolLoopState.consecutiveCapabilityDenials ||
+        value.toolLoopState.lastCapabilityDeniedTool != boundary.continuation.toolLoopState.lastCapabilityDeniedTool ||
+        state.usage.modelRequests == Int64.Max ||
+        attempt.semanticRequestId.value != "semantic-" + attempt.runId.value + "-model-" +
+            (state.usage.modelRequests + 1).toString() ||
+        state.activeTurnId != Some(checkpoint.stableTurnId) ||
+        state.requestSerial == Int64.Max ||
+        checkpoint.stableRequestId != attempt.runId.value + "-request-" + (state.requestSerial + 1).toString()) {
+        throw IllegalStateException("fresh model Attempt does not match the paid context boundary")
+    }
 }
 
 func saveSqliteDecision(

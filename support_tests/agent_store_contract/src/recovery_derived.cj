@@ -3,8 +3,8 @@ package agent_store_contract
 import agent_domain.*
 import agent_store.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func recoveryOwnershipFacts(database: SqliteDatabase): String {
     let tables = ArrayList<AgentValue>()
@@ -44,7 +44,7 @@ func derivedRecoveryOwnershipContract(): Unit {
                         "fixture.recovery_unknown", "effect requires reconciliation")),
                     "receipt-" + valid.prefix + "-parent", 42,
                     expectedRunId: Some(valid.run), expectedEpoch: Some(valid.epoch)), "canonical root Unknown result")
-                expect(resolution.semanticCommit.isSome() && isStoreCommitted(resolution.semanticCommit.getOrThrow()),
+                expect(isStoreResolutionCommitted(resolution),
                     "root Unknown is paired with its real canonical ToolResult")
                 httpContractRequire(valid.runtime.finish(RunState.RecoveryRequired, 1000,
                     expectedRunId: Some(valid.run), expectedEpoch: Some(valid.epoch)), "recovery-required Run settlement")

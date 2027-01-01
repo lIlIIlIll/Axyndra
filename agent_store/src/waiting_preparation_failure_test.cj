@@ -7,7 +7,7 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 // Every case starts a real disk-backed Runtime, commits its canonical call,
 // attests that call, and prepares the actual Direct operation. SQL changes
@@ -68,12 +68,12 @@ class WaitingFailureFixture {
     }
     func commit(value:OperationTerminalResolution,verification!:?AgentValue=None):SemanticCommitDecision{
         let result=value.toolResult.getOrThrow();let original=value.receipt
-        let receipt=match(verification){case Some(v)=>VNextOperationReceipt(original.receiptId,original.operationId,
+        let receipt=match(verification){case Some(v)=>OperationReceipt(original.receiptId,original.operationId,
             original.outcome,original.detail,v,original.observedAtMillis);case None=>original}
         let snapshot=runtime.threadSnapshot();let active=runtime.activeRun().getOrThrow()
         coordinator.commitOperationResult(ResultEnvelope(thread,turn,run,active.epoch,snapshot.nextResultSequence,
             ThreadItemDraft(resultItem,ThreadItemContent.ToolResult(call,operation,receipt.receiptId,result.output,result.isError),
-                ItemProvenance("operation",runId:Some(run),operationId:Some(operation)),createdAtMillis:4)),receipt,"running")
+                ItemProvenance("operation",runId:Some(run),operationId:Some(operation)),createdAtMillis:4)),receipt)
     }
     func close():Unit{database.close();remove(root,recursive:true)}
 }
@@ -137,7 +137,6 @@ class WaitingPreparationFailureTests{
                     f.operations.markExecutionHandoff(f.operation,f.run,f.thread,3).value().getOrThrow()
                     // A corrupt state rollback cannot hide a real handoff.
                     f.database.execute("UPDATE operations SET state='waiting_approval' WHERE id=?",[SqlParameter.Text(f.operation.value)])
-                    f.database.execute("UPDATE operation_state_registers SET state='waiting_approval' WHERE operation_id=?",[SqlParameter.Text(f.operation.value)])
                 }
                 let terminal=if(fault=="unknown"){f.terminal(kind:AgentErrorKind.RecoveryRequired)}else{actual}
                 let before=f.runtime.threadSnapshot()

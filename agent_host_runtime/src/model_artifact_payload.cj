@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import agent_store.*
 import model_provider_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Concrete model/Attempt authority remains in this trusted Product adapter.
 // It borrows a fixed-purpose pin transaction from the sole artifact owner;

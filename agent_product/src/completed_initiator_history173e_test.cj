@@ -13,8 +13,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func completedHistoryCheckpointGrant173e(name: String): AgentValue {
     objectValue([ValueField("name", textValue(name)), ValueField("provider", textValue("summarize")),
@@ -32,7 +32,7 @@ private func actualHistoricalServiceFrame173e(f: CompactionPolicyFixture): Unit 
         ValueField("source",textValue("external")),ValueField("principal",textValue("root"))]))
     let result=f.product.vnext.executeCanonicalHostServiceTool(f.session,hostServiceEntryTestOrigin(),
         CapabilitySet(values:[Capability(CapabilityKind.WorkspaceRead)]),call,Some(ApprovalDecision.Approve),
-        ExecutionBudget(maxToolCalls:1,maxConcurrentTools:1),None<agent_domain.CancellationToken>)
+        ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(1),maxConcurrentTools:1)),None<agent_domain.CancellationToken>)
     match(result){case Result.Ok(ToolInvocationResult.Completed(value))=>
         try {@Expect(!value.isError);@Expect(probe.calls,1)}finally{value.releasePayload()}
         case Result.Err(error)=>throw IllegalStateException(error.describe())
@@ -244,7 +244,7 @@ private func actualHistoricalExternalFrame173f(f: CompactionPolicyFixture): Exte
     try{
         let result=f.product.vnext.executeExternalTool(connection,ExternalRequestId(ExternalRequestIdKind.Text,
             value:"external-historical-request173f"),call,approvalDecision:Some(ApprovalDecision.Approve),
-            budget:ExecutionBudget(maxToolCalls:1,maxConcurrentTools:1))
+            budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(1),maxConcurrentTools:1)))
         match(result){case Result.Ok(ToolInvocationResult.Completed(actual))=>
             try{@Expect(!actual.isError);@Expect(probe.calls,1)}finally{actual.releasePayload()}
             case Result.Err(error)=>throw IllegalStateException(error.describe())

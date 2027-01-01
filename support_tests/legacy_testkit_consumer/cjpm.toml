@@ -9,5 +9,5 @@ description = "Original external cooperative harness oracle"
 "agent_sdk" = { path = "../../agent_sdk", output-type = "static" }
 "legacy_extension_sdk" = { path = "../legacy_extension_sdk", output-type = "static" }
 "legacy_extension_testkit" = { path = "../legacy_extension_testkit", output-type = "static" }
-"yjson_support" = { path = "../../libs/yjson_support", output-type = "static" }
-"yjson" = { git = "https://github.com/lIlIIlIll/yjson.git", tag = "0.1.0", output-type = "static" }
+"json_support" = { path = "../../libs/json_support", output-type = "static" }
+"oros" = { path = "../../vendor/oros/src/core", output-type = "static" }

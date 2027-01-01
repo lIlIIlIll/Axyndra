@@ -5,8 +5,8 @@ import std.env.getVariable
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ContextReadStoreFixture {
     let root: String
@@ -80,7 +80,7 @@ class ContextReadStoreFixture {
         let resolution = runtime.resolveOperation(ItemId("result-" + operation.value), operation, CanonicalToolCallId(call.callId), plan,
             OperationAttemptStage.Executing, Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call.callId, output))),
             "receipt-" + operation.value, 13, expectedRunId: Some(run), expectedEpoch: Some(active.epoch)).value().getOrThrow()
-        expect(resolution.semanticCommit.isSome() && isStoreCommitted(resolution.semanticCommit.getOrThrow()),
+        expect(isStoreResolutionCommitted(resolution),
             "real context read commits its single Completed result before parent preparation")
         store.loadContextReadFact(operation, run).value().getOrThrow()
     }
@@ -181,7 +181,7 @@ func contextReadSourceStoreContract(): Unit {
                 Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(fixture.call.callId, output))),
                 "receipt-" + fixture.operation.value, 13, expectedRunId: Some(fixture.run), expectedEpoch: Some(fixture.active.epoch))
                 .value().getOrThrow()
-            expect(resolution.semanticCommit.isSome() && isStoreCommitted(resolution.semanticCommit.getOrThrow()),
+            expect(isStoreResolutionCommitted(resolution),
                 "read result and one Receipt commit atomically on the existing Run")
             let fact = fixture.store.loadContextReadFact(fixture.operation, fixture.run).value().getOrThrow()
             expect(fact.output().field("content").getOrThrow().text == "observed data" &&

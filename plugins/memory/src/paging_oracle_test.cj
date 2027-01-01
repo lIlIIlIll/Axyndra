@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Test-only transport/index driver. It calls the production pure page algebra,
 // never a test action in the native protocol and never its own comparator.

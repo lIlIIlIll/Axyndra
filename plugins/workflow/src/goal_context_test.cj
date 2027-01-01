@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func goalContextTestQuery(document:AgentValue,total!:Int64=100,now!:Int64=2000):AgentValue{
     let raw=stringifyUnifiedJson(document)

@@ -8,8 +8,8 @@ import std.convert.*
 import std.env.*
 import std.io.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let PROGRAM_FRAME_BYTES: Int64 = 262144
 let programPayloadOwner = LogicalJsonOwnerBudget()

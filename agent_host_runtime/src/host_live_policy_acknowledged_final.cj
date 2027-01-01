@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Separate opt-in marker. The old Host owner and both old factories retain
 // their exact route. Only a real same-Session factory constructs this owner;

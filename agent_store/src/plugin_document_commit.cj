@@ -24,15 +24,15 @@ public class SqlitePluginDocumentCommitProof <: PluginDocumentCommitProof {
     public prop operationId: OperationId { get() { actualOperation } }
 
     init(transaction: SqliteTransaction, run: RunId, parent: OperationId, plan: NormalizedOperationPlan,
-        receipt: VNextOperationReceipt) {
+        receipt: OperationReceipt) {
         this.transaction = transaction; this.actualRun = run; this.actualParent = parent; this.actualOperation = receipt.operationId
         this.planEncoded = encodeOperationPlan(plan); this.receiptId = receipt.receiptId
         this.detailEncoded = encodeStoredValue(receipt.detail); this.verificationEncoded = encodeStoredValue(receipt.verification)
         this.observedAt = receipt.observedAtMillis
     }
     public func plan(): NormalizedOperationPlan { decodeOperationPlan(planEncoded) }
-    public func receipt(): VNextOperationReceipt {
-        VNextOperationReceipt(receiptId, actualOperation, OperationOutcome.Completed,
+    public func receipt(): OperationReceipt {
+        OperationReceipt(receiptId, actualOperation, OperationOutcome.Completed,
             decodeStoredValue(detailEncoded), decodeStoredValue(verificationEncoded), observedAt)
     }
     public func withTransaction(action: (SqliteTransaction) -> Result<Unit>): Result<Unit> {

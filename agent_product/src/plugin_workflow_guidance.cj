@@ -5,8 +5,8 @@ import agent_plugin_registry.*
 import agent_domain.*
 import agent_sdk.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Presentation data borrowed from the actual operator-selected pure Provider.
 // This pin cannot approve a plan, create a source or expand a Root capability.
@@ -18,13 +18,23 @@ class ProductWorkflowGuidance {
     let planVersion: String
     let planFingerprint: String
     private let pin: ?ProductWorkflowPin
+    private var payment: ?LogicalJsonOwnerReservation
     init(planTool: String, guide: String, system: String, correction: String,
-        pin!: ?ProductWorkflowPin = None, planVersion!: String = "", planFingerprint!: String = "") {
+        pin!: ?ProductWorkflowPin = None, planVersion!: String = "", planFingerprint!: String = "",
+        payment!: ?LogicalJsonOwnerReservation = None<LogicalJsonOwnerReservation>) {
         this.planTool=planTool;this.guide=guide;this.system=system;this.correction=correction;this.pin=pin
-        this.planVersion=planVersion;this.planFingerprint=planFingerprint
+        this.planVersion=planVersion;this.planFingerprint=planFingerprint;this.payment=payment
     }
     func validateCurrent(): Result<Unit> {
         match(pin){case Some(value)=>value.validateCurrent();case None=>Result.Ok(())}
+    }
+    func close(): Unit {
+        match (payment) {
+            case Some(value) =>
+                payment = None<LogicalJsonOwnerReservation>
+                value.close()
+            case None => ()
+        }
     }
 }
 

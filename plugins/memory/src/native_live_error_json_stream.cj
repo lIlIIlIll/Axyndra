@@ -3,10 +3,11 @@ package memory_plugin
 import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
-import std.io.*
+import oros.bytes.ByteView
+import oros.io.Writer
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Data decoding only. Neither complete JSON, its hash, nor a typed error is
 // Source/approval/handoff/Receipt authority. The actual Host must still supply
@@ -289,11 +290,11 @@ private func memoryLiveErrorObservationScalar321(value:AgentValue):Unit{
         case _=>()
     }
 }
-private class MemoryLiveErrorObservationCounter321 <: OutputStream {
+private class MemoryLiveErrorObservationCounter321 <: Writer {
     var bytes:Int64=0
-    public func write(value:Array<Byte>):Unit{
+    public func write(value: ByteView): Int64 {
         if(value.size>65536-bytes){throw IllegalArgumentException("operation observation exceeds its inline byte bound")}
         bytes+=value.size
+        value.size
     }
-    public func flush():Unit{}
 }

@@ -2,8 +2,8 @@ package agent_product
 
 import agent_domain.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ProductCompactionPageResult {
     let value: AgentValue

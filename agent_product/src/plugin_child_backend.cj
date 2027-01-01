@@ -5,8 +5,8 @@ import agent_core.*
 import agent_runtime.*
 import agent_domain.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Generic frozen child data. Role selection, prompt construction, Task/Yield
 // grammar and output interpretation live in the selected Native contribution.
@@ -33,11 +33,21 @@ class ProductPluginChildRequest111 {
         let requested=value.field("requested_limits").getOrThrow()
         workflowRequireFields(requested,["max_output_tokens","max_model_requests","max_turns","max_tool_calls",
             "max_wall_millis","max_idle_millis","max_children","max_depth","max_concurrent_children"])
-        limits=ResourceBudget(maxOutputTokens:workflowRoleLimit(requested,"max_output_tokens"),
-            maxModelRequests:workflowRoleLimit(requested,"max_model_requests"),maxTurns:workflowRoleLimit(requested,"max_turns"),
-            maxToolCalls:workflowRoleLimit(requested,"max_tool_calls"),maxWallMillis:workflowRoleLimit(requested,"max_wall_millis"),
-            maxIdleMillis:workflowRoleLimit(requested,"max_idle_millis"),maxChildren:workflowRoleLimit(requested,"max_children"),
-            maxDepth:workflowRoleLimit(requested,"max_depth"),maxConcurrentChildren:workflowRoleLimit(requested,"max_concurrent_children"))
+        let reqModelReqs = workflowRoleLimit(requested, "max_model_requests")
+        let reqTurns = workflowRoleLimit(requested, "max_turns")
+        let reqToolCalls = workflowRoleLimit(requested, "max_tool_calls")
+        let reqWall = workflowRoleLimit(requested, "max_wall_millis")
+        limits=ResourceBudget(
+            maxRequestOutputTokens:workflowRoleLimit(requested,"max_output_tokens"),
+            maxModelRequests:if(reqModelReqs>0){Some(reqModelReqs)}else{None},
+            maxWorkTurns:if(reqTurns>0){Some(reqTurns)}else{None},
+            maxToolCalls:if(reqToolCalls>0){Some(reqToolCalls)}else{None},
+            maxWallMillis:if(reqWall>0){Some(reqWall)}else{None},
+            maxIdleMillis:workflowRoleLimit(requested,"max_idle_millis"),
+            maxChildren:workflowRoleLimit(requested,"max_children"),
+            maxDepth:workflowRoleLimit(requested,"max_depth"),
+            maxConcurrentChildren:workflowRoleLimit(requested,"max_concurrent_children")
+        )
     }
     init(value: AgentValue) {
         if (value.field("admission_only").isSome()) {
@@ -59,11 +69,21 @@ class ProductPluginChildRequest111 {
         let requested = value.field("requested_limits").getOrThrow()
         workflowRequireFields(requested, ["max_output_tokens", "max_model_requests", "max_turns", "max_tool_calls",
             "max_wall_millis", "max_idle_millis", "max_children", "max_depth", "max_concurrent_children"])
-        limits = ResourceBudget(maxOutputTokens: workflowRoleLimit(requested, "max_output_tokens"),
-            maxModelRequests: workflowRoleLimit(requested, "max_model_requests"), maxTurns: workflowRoleLimit(requested, "max_turns"),
-            maxToolCalls: workflowRoleLimit(requested, "max_tool_calls"), maxWallMillis: workflowRoleLimit(requested, "max_wall_millis"),
-            maxIdleMillis: workflowRoleLimit(requested, "max_idle_millis"), maxChildren: workflowRoleLimit(requested, "max_children"),
-            maxDepth: workflowRoleLimit(requested, "max_depth"), maxConcurrentChildren: workflowRoleLimit(requested, "max_concurrent_children"))
+        let reqModelReqs = workflowRoleLimit(requested, "max_model_requests")
+        let reqTurns = workflowRoleLimit(requested, "max_turns")
+        let reqToolCalls = workflowRoleLimit(requested, "max_tool_calls")
+        let reqWall = workflowRoleLimit(requested, "max_wall_millis")
+        limits = ResourceBudget(
+            maxRequestOutputTokens: workflowRoleLimit(requested, "max_output_tokens"),
+            maxModelRequests: if (reqModelReqs > 0) { Some(reqModelReqs) } else { None },
+            maxWorkTurns: if (reqTurns > 0) { Some(reqTurns) } else { None },
+            maxToolCalls: if (reqToolCalls > 0) { Some(reqToolCalls) } else { None },
+            maxWallMillis: if (reqWall > 0) { Some(reqWall) } else { None },
+            maxIdleMillis: workflowRoleLimit(requested, "max_idle_millis"),
+            maxChildren: workflowRoleLimit(requested, "max_children"),
+            maxDepth: workflowRoleLimit(requested, "max_depth"),
+            maxConcurrentChildren: workflowRoleLimit(requested, "max_concurrent_children")
+        )
     }
 }
 
@@ -74,7 +94,7 @@ class ProductPluginChildBackend111 <: HostPluginChildBackend111 {
         admission: HostPluginChildAdmission111): Result<ToolResult> {
         tasks.startPluginChild111(context, request, admission)
     }
-    public func wait(context: ToolInvocationContext, receipt: VNextOperationReceipt,
+    public func wait(context: ToolInvocationContext, receipt: OperationReceipt,
         admission: HostPluginChildAdmission111): Result<ToolResult> { tasks.waitPluginChild111(context,receipt,admission) }
     public func observeJobs165(context: ToolInvocationContext, admission: HostPluginChildAdmission111): Result<ToolResult> {
         tasks.observePluginJobs165(context, admission)
@@ -171,9 +191,11 @@ func productPluginChildRequest111(
     base: AgentRunRequest,
     description: ProductPluginChildRequest111,
     capabilities: CapabilitySet,
-    parentBudget: ExecutionBudget
+    parentBudget: ResourceLedger
 ): AgentRunRequest {
+    let parentPolicy = parentBudget.budget()
     let remaining = parentBudget.remainingCumulativeBudget()
+    let childReqOut = min(description.limits.maxRequestOutputTokens, base.budget.maxRequestOutputTokens)
     AgentRunRequest(
         base.runId,
         base.sessionId,
@@ -191,40 +213,43 @@ func productPluginChildRequest111(
             capabilities, description.ceiling, capabilities
         ),
         budget: ResourceBudget(
-            maxInputTokens: base.budget.maxInputTokens,
-            maxOutputTokens: min(description.limits.maxOutputTokens, base.budget.maxOutputTokens),
-            requestOutputBudget: Some(RequestOutputBudget(min(description.limits.maxOutputTokens, base.budget.maxOutputTokens),
+            maxRequestInputTokens: base.budget.maxRequestInputTokens,
+            maxRequestOutputTokens: childReqOut,
+            requestOutputBudget: Some(RequestOutputBudget(childReqOut,
                 minVisibleResponseTokens: base.budget.requestOutputBudget.minVisibleResponseTokens)),
-            maxDrainModelRequests: base.budget.maxDrainModelRequests,
-            maxDrainTurns: base.budget.maxDrainTurns,
-            maxTotalInputTokens: productChildCumulativeLimit(
-                base.budget.maxTotalInputTokens,
-                parentBudget.maxTotalInputTokens,
+            maxInputTokens: productChildOptionalCumulativeLimit(
+                base.budget.maxInputTokens,
+                parentPolicy.maxInputTokens,
                 remaining.inputTokens
             ),
-            maxTotalOutputTokens: productChildCumulativeLimit(
-                base.budget.maxTotalOutputTokens,
-                parentBudget.maxTotalOutputTokens,
+            maxOutputTokens: productChildOptionalCumulativeLimit(
+                base.budget.maxOutputTokens,
+                parentPolicy.maxOutputTokens,
                 remaining.outputTokens
             ),
-            maxModelRequests: min(description.limits.maxModelRequests, base.budget.maxModelRequests),
-            maxTurns: min(description.limits.maxTurns, base.budget.maxTurns),
-            maxToolCalls: min(description.limits.maxToolCalls, base.budget.maxToolCalls),
-            maxWallMillis: productRequestedChildLimit(description.limits.maxWallMillis, base.budget.maxWallMillis),
+            maxTotalTokens: productChildOptionalCumulativeLimit(
+                base.budget.maxTotalTokens,
+                parentPolicy.maxTotalTokens,
+                remaining.totalTokens
+            ),
+            maxModelRequests: productChildOptionalLimit(description.limits.maxModelRequests, base.budget.maxModelRequests),
+            maxWorkTurns: productChildOptionalLimit(description.limits.maxWorkTurns, base.budget.maxWorkTurns),
+            maxToolCalls: productChildOptionalLimit(description.limits.maxToolCalls, base.budget.maxToolCalls),
+            maxWallMillis: productChildOptionalLimit(description.limits.maxWallMillis, base.budget.maxWallMillis),
             maxIdleMillis: min(description.limits.maxIdleMillis, base.budget.maxIdleMillis),
             maxChildren: min(description.limits.maxChildren, base.budget.maxChildren),
-            maxDepth: min(description.limits.maxDepth, min(base.budget.maxDepth, parentBudget.maxDepth)),
+            maxDepth: min(description.limits.maxDepth, min(base.budget.maxDepth, parentPolicy.maxDepth)),
             maxConcurrentChildren: min(description.limits.maxConcurrentChildren, base.budget.maxConcurrentChildren),
             maxContextMessages: base.budget.maxContextMessages,
             maxConcurrentTools: base.budget.maxConcurrentTools,
             processLimits: base.budget.processLimits,
-            maxCostMicros: productChildCumulativeLimit(
+            maxCostMicros: productChildOptionalCumulativeLimit(
                 base.budget.maxCostMicros,
-                parentBudget.maxCostMicros,
+                parentPolicy.maxCostMicros,
                 remaining.costMicros
             ),
-            deadlineMillis: productChildDeadline(
-                base.budget.deadlineMillis, parentBudget.deadlineMillis
+            deadlineMillis: productChildOptionalDeadline(
+                base.budget.deadlineMillis, parentPolicy.deadlineMillis
             )
         ),
         approvalModeOverride: None<ApprovalMode>,

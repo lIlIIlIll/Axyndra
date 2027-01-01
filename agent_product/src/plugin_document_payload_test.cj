@@ -10,8 +10,8 @@ import std.collection.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Actual Product artifact owner and canonical SQLite Runtime source, exercised
 // below the public Tool/provider hydration adapter. These tests do not claim
@@ -76,8 +76,7 @@ class DocumentPayloadProductRead {
             CanonicalToolCallId(call.callId), plan, OperationAttemptStage.Executing,
             Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call.callId, value))),
             "receipt-payload-read", 23, expectedRunId: Some(source.runId), expectedEpoch: Some(source.epoch)))
-        @Expect(result.semanticCommit.isSome())
-        @Expect(match (result.semanticCommit.getOrThrow()) { case SemanticCommitDecision.Committed(_, _) => true; case _ => false })
+        @Expect(match (result) { case OperationResolutionOutcome.Committed(_, _, _) => true; case _ => false })
     }
 }
 
@@ -307,7 +306,7 @@ func productDocumentPayloadReplacementScenario(mode: String): Unit {
         let guard={=>if(mode=="cancelled" && guardCalls.fetchAdd(1)==4){let _=cancellation.cancel()};cancellation.token.check()}
         let reader=artifacts.documentPayloadCommitReader(run,parent,child,guard)
         let intent=parsePluginDocumentIntent(value).value().getOrThrow()
-        let receipt=VNextOperationReceipt("receipt-payload-child",child,OperationOutcome.Completed,intent.result(),objectValue([]),34)
+        let receipt=OperationReceipt("receipt-payload-child",child,OperationOutcome.Completed,intent.result(),objectValue([]),34)
         let pressure=reserveNativeDocumentPayload(4194304)
         let entered=AtomicInt64(0)
         if(mode=="root-before-commit"){swapRoot()}
@@ -332,7 +331,7 @@ func productDocumentPayloadReplacementScenario(mode: String): Unit {
         } else {
             @Expect(result.isError());@Expect(latest.encoded,original.original.encoded);@Expect(latest.revision,original.original.revision)
             @Expect(lifecycleTestRequire(store.loadDerivedOperationReceipt(child,run)).isNone())
-            lifecycleTestRequire(withDerivedReceiptBinding(child, childPlan.bindingDigest, false, { binding => store.settleDerivedOperation(run,parent,VNextOperationReceipt(receipt.receiptId,child,
+            lifecycleTestRequire(withDerivedReceiptBinding(child, childPlan.bindingDigest, false, { binding => store.settleDerivedOperation(run,parent,OperationReceipt(receipt.receiptId,child,
                 OperationOutcome.Unknown,objectValue([]),objectValue([]),35), binding) }))
             if(mode=="cancelled"){@Expect(cancellation.token.isCancelled())}
         }

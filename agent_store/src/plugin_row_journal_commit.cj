@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func journalCopyPath(value:AgentValue):Array<String>{
     if(value.unifiedKind!=ValueKind.List || value.items.isEmpty() || value.items.size>16){throw IllegalStateException("opaque copy path is not bounded")}

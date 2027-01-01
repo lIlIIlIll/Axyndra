@@ -15,8 +15,8 @@ import std.fs.*
 import std.math.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func validatePluginReadViewParent(host: ProductJavaScriptPluginHost, settingsRoot: String,
     parent: NormalizedOperationPlan, namespace: String, tool: String, generation: UInt64): Result<AgentValue> {

@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Origin is evidence, not a grant. All callers hold the existing operation
 // transaction; no second database or independent admission registry is used.

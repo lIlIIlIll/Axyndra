@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Selection uses the same frozen intent validators as the execution boundary.
 // Dynamic strings in public return values must be independent of the live input.

@@ -6,8 +6,8 @@ import std.time.*
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These are real Runtime.cancel transitions, not SQL changes to Run.state.
 // An owned worker settles its existing obligation while cancellation joins it.
@@ -56,7 +56,7 @@ func hostServiceHttpCancellationScenario(stage: String): Unit {
             httpContractRequire(store.waitForApproval(child, run), "host HTTP child waiting")
         }
         let outcome = if (stage == "executing") { OperationOutcome.Unknown } else { OperationOutcome.Rejected }
-        let receipt = VNextOperationReceipt("receipt-host-http-child", child, outcome,
+        let receipt = OperationReceipt("receipt-host-http-child", child, outcome,
             objectValue([ValueField("retained", textValue("cancelled transport observation"))]),
             objectValue([ValueField("stage", textValue(stage))]), 15)
         let token = httpContractRequire(runtime.childCancellationToken(expectedRunId: Some(run),
@@ -71,23 +71,21 @@ func hostServiceHttpCancellationScenario(stage: String): Unit {
                 store.markExecutionHandoff(child, run, thread, 16).isError(),
                 "origin cleanup permission cannot reprepare, execute or hand off while cancelling")
             for (forbidden in [OperationOutcome.Completed, OperationOutcome.Failed]) {
-                expect(settleFixtureDerived(store, child, plan, run, parent, VNextOperationReceipt("receipt-host-http-child",
+                expect(settleFixtureDerived(store, child, plan, run, parent, OperationReceipt("receipt-host-http-child",
                     child, forbidden, objectValue([]), objectValue([]), 16)).isError(),
                     "cancelling HostService cannot assert a known HTTP success or failure")
             }
             if (stage == "executing") {
-                expect(settleFixtureDerived(store, child, plan, run, parent, VNextOperationReceipt("receipt-host-http-child",
+                expect(settleFixtureDerived(store, child, plan, run, parent, OperationReceipt("receipt-host-http-child",
                     child, OperationOutcome.Rejected, objectValue([]), objectValue([]), 16)).isError(),
                     "real HTTP handoff cannot become unexecuted rejection")
                 database.execute("UPDATE operations SET state='prepared' WHERE id='host-http-child'")
-                database.execute("UPDATE operation_state_registers SET state='prepared' WHERE operation_id='host-http-child'")
-                expect(settleFixtureDerived(store, child, plan, run, parent, VNextOperationReceipt("receipt-host-http-child",
+                expect(settleFixtureDerived(store, child, plan, run, parent, OperationReceipt("receipt-host-http-child",
                     child, OperationOutcome.Rejected, objectValue([]), objectValue([]), 16)).isError(),
                     "a stale prepared register cannot erase durable HTTP handoff")
                 database.execute("UPDATE operations SET state='executing' WHERE id='host-http-child'")
-                database.execute("UPDATE operation_state_registers SET state='executing' WHERE operation_id='host-http-child'")
             } else {
-                expect(settleFixtureDerived(store, child, plan, run, parent, VNextOperationReceipt("receipt-host-http-child",
+                expect(settleFixtureDerived(store, child, plan, run, parent, OperationReceipt("receipt-host-http-child",
                     child, OperationOutcome.Unknown, objectValue([]), objectValue([]), 16)).isError(),
                     "unexecuted child cannot invent in-flight HTTP effects")
             }
@@ -113,7 +111,7 @@ func hostServiceHttpCancellationScenario(stage: String): Unit {
                     "host.http_cancelled", "owned HTTP operation cancelled")), "receipt-host-http-parent", 18,
                 expectedRunId: Some(run), expectedEpoch: Some(admission.run.epoch)),
                 "host HTTP parent records its existing cancellation obligation")
-            expect(parentResult.semanticCommit.isSome() && isStoreCommitted(parentResult.semanticCommit.getOrThrow()),
+            expect(isStoreResolutionCommitted(parentResult),
                 "cancellation closes the actual canonical root ToolCall before Run settlement")
         }
         httpContractRequire(runtime.ownTask("host-http-settlement", task), "host HTTP worker belongs to its Run")

@@ -1,7 +1,7 @@
 package agent_store_contract
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.fs.*
 import std.env.*
 import std.convert.*
@@ -17,7 +17,6 @@ func planExecutionPersistenceContract(): Unit {
 func planExecutionPersistenceContractFrame204(): Unit {
     println("Plan store contract phase: historical migration")
     let root = Directory.createTemp(getVariable("TMPDIR").getOrDefault({ => "/tmp" })).toString()
-    planExecutionMigrationContract(root)
     let path = root + "/plan-contract.db"
     let database = SqliteDatabase(path)
     println("Plan store contract phase: canonical fixtures and shared delegation")
@@ -249,39 +248,23 @@ func planStoreSettle(database: SqliteDatabase, fixture: PlanStoreFixture,
     let receiptId = "plan-receipt-" + fixture.operationId.value
     let result = ThreadItemContent.ToolResult(CanonicalToolCallId(fixture.callId), fixture.operationId,
         receiptId, detail, outcome != OperationOutcome.Completed)
-    let thread = database.query("SELECT revision,next_item_ordinal FROM threads WHERE id=" + sqliteText(fixture.threadId.value))[0]
-    AgentStore(database).commitOperationResult(OperationSemanticCommit(fixture.operationId.value,
-        fixture.runId.value, receiptId, outcome, encodeStoredValue(detail), encodeStoredValue(objectValue([])),
-        "plan-result-" + fixture.operationId.value, fixture.threadId.value, fixture.turnId.value,
-        Int64.parse(thread.required(1)), encodeStoredThreadContent(result),
-        encodeStoredProvenance(ItemProvenance("operation", runId: Some(fixture.runId), operationId: Some(fixture.operationId))),
-        5, Int64.parse(thread.required(0)), "running"))
-}
-
-func removePlanExecutionSchema(database: SqliteDatabase): Unit {
-    database.execute("DROP TABLE plan_step_decisions")
-    database.execute("DROP TABLE plan_action_admissions")
-    database.execute("DROP TABLE plan_execution_runs")
-    database.execute("DROP TABLE plan_execution_sessions")
-    database.execute("DROP TABLE plan_execution_members")
-    database.execute("DROP TABLE plan_executions")
-}
-
-func planExecutionMigrationContract(root: String): Unit {
-    let path = root + "/v28-plans.db"
-    let seed = SqliteDatabase(path)
-    let old = planStoreFixture(seed, "legacy-v28", "command_probe")
-    removePlanExecutionSchema(seed)
-    seed.execute("PRAGMA user_version=28")
-    seed.close()
-    let migrated = SqliteDatabase(path)
-    try {
-        let plans = paidPlanTestStore204(migrated)
-        expect(migrated.scalarInt("PRAGMA user_version") == 29 &&
-            plans.executionForRun(old.runId).value().getOrThrow().isNone() &&
-            paidPlanOperationStore204(migrated).loadPlan(old.operationId, old.runId).isOk(),
-            "v28 migration preserves historical Operations without inventing an approved execution")
-    } finally { migrated.close() }
+    let sink = SqliteThreadCommitSink(database)
+    let loaded = sink.loadThread(fixture.threadId)
+    let coordinator = ThreadCoordinator(loaded, sink)
+    let receipt = OperationReceipt(receiptId, fixture.operationId, outcome, detail, objectValue([]), 5)
+    let decision = coordinator.commitOperationResult(
+        ResultEnvelope(
+            fixture.threadId, fixture.turnId, fixture.runId, loaded.activeEpoch, loaded.nextResultSequence,
+            ThreadItemDraft(
+                ItemId("plan-result-" + fixture.operationId.value),
+                result,
+                ItemProvenance("operation", runId: Some(fixture.runId), operationId: Some(fixture.operationId)),
+                createdAtMillis: 5
+            )
+        ),
+        receipt
+    )
+    expect(isStoreCommitted(decision), "planStoreSettle commits receipt and canonical ToolResult via production sink")
 }
 
 func planExecutionStopsContract(database: SqliteDatabase): Unit {

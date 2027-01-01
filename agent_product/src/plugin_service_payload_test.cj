@@ -9,8 +9,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func payloadProductLimits(): AgentValue {
     objectValue([ValueField("version", integerValue(1)), ValueField("max_message_bytes", integerValue(16777216)),

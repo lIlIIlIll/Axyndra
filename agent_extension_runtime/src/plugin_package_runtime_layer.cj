@@ -4,8 +4,8 @@ import std.collection.*
 import std.convert.*
 import std.fs.*
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Runtime-layer opt-in. A package becomes a v3 runtime-layer package only when
 // this exact root-level marker exists; every other package keeps the original

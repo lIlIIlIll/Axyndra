@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_store.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func payloadStoreProfile(): AgentValue {
     objectValue([ValueField("version", integerValue(1)), ValueField("max_message_bytes", integerValue(16777216)),
@@ -148,7 +148,7 @@ func servicePayloadCancellationContract(committed: Bool): Unit {
                 CanonicalToolCallId(fixture.call.callId), fixture.rootPlan, OperationAttemptStage.Executing,
                 Result<ToolInvocationResult>.Err(AgentError(AgentErrorKind.RecoveryRequired, "payload.cancel_unknown", "cancelled after possible write")),
                 "receipt-payload-parent", 42, expectedRunId: Some(fixture.run), expectedEpoch: Some(fixture.epoch)), "payload parent Unknown")
-            expect(result.semanticCommit.isSome() && isStoreCommitted(result.semanticCommit.getOrThrow()), "payload root Unknown is a real canonical commit")
+            expect(isStoreResolutionCommitted(result), "payload root Unknown is a real canonical commit")
         }
         httpContractRequire(fixture.runtime.ownTask("payload-settlement", task), "owned late payload cleanup")
         let cancelled = fixture.runtime.cancel(5000, expectedRunId: Some(fixture.run), expectedEpoch: Some(fixture.epoch))

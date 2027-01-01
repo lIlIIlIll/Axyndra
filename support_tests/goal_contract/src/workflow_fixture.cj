@@ -6,8 +6,8 @@ import agent_product.*
 import std.env.*
 import std.fs.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class GoalRegistryCopyDebt {
     let payment: LogicalJsonOwnerReservation
@@ -125,7 +125,7 @@ func canonicalGoalOperation(product: ProductRuntime, namespace: String,
     session: SessionId, call: ToolCall): Result<ToolInvocationResult> {
     product.vnext.executeCanonicalTool(session,
         CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke, resource: namespace)]),
-        call, budget: ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+        call, budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
 }
 
 func completedGoalOperation(product: ProductRuntime, namespace: String,

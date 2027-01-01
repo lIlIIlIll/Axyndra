@@ -3,8 +3,8 @@ package agent_runtime
 import agent_domain.*
 import std.collection.*
 import std.overflow.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // An estimator that might retain an item must retain this actual custody.
 // Ordinary/custom estimators do not acquire this contract implicitly.

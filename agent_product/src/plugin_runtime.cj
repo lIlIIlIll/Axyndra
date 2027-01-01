@@ -1,8 +1,8 @@
 package agent_product
 
 import agent_extension_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.fs.*
 import std.time.*
@@ -427,7 +427,7 @@ public class ProductPluginToolExecutor <: ToolExecutor {
         match (host.invoke(
             extensionId,
             prepared,
-            processLimits: context.budget.processLimits
+            processLimits: context.budget.budget().processLimits
         )) {
             case Result.Err(error) => Result.Err(error)
             case Result.Ok(value) =>

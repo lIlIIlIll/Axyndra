@@ -9,8 +9,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Host-installed protocol composition, never decoded from plugin data. Any
 // backend discovery I/O belongs in this actual canonical startup window.
@@ -63,11 +63,11 @@ public class HostPluginLifecycleManager {
     // Every backend process/write/close is a later independently approved child.
     public func startOwnedChannelProtocol(vnext:HostServiceToolControl,targetContext:ToolInvocationContext,maintenanceThread:ThreadId,
         configuration:HostPluginLifecycleConfiguration,serviceId:String,route:String,expectedGeneration:UInt64,
-        approval:ApprovalDecision,budget!:ExecutionBudget=ExecutionBudget(maxToolCalls:1,maxConcurrentTools:1)):Result<HostPluginManagedStart>{
+        approval:ApprovalDecision,budget!:ResourceLedger=hostLedger(maxToolCalls:Some(1),maxConcurrentTools:1)):Result<HostPluginManagedStart>{
         let port=match(ownedChannelPort){case Some(value)=>value
             case None=>return managedChannelDriverError("managed_channel.actual_factory_not_installed")}
         let grant=match(host.bindLifecycleService(configuration,serviceId,ThreadId(targetContext.sessionId.value),
-            targetContext.workspaceRoot,budget.processLimits,hostPluginInvocationAuthorityScope(targetContext),expectedGeneration)){
+            targetContext.workspaceRoot,budget.budget().processLimits,hostPluginInvocationAuthorityScope(targetContext),expectedGeneration)){
             case Result.Err(error)=>return Result.Err(error);case Result.Ok(value)=>value}
         if(maintenanceThread.value==grant.targetThread.value || targetContext.cancellation.isCancelled()){
             return managedChannelDriverError("managed_channel.maintenance_scope_invalid")}
@@ -139,10 +139,10 @@ public class HostPluginLifecycleManager {
     public func start(vnext: HostServiceToolControl, targetContext: ToolInvocationContext, maintenanceThread: ThreadId,
         configuration: HostPluginLifecycleConfiguration, serviceId: String, route: String,
         expectedGeneration: UInt64, startup: HostPluginManagedStartup, approvalDecision: ApprovalDecision,
-        budget!: ExecutionBudget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+        budget!: ResourceLedger = hostLedger(maxToolCalls: Some(1), maxConcurrentTools: 1)
     ): Result<HostPluginManagedStart> {
         let grant = match (host.bindLifecycleService(configuration, serviceId, ThreadId(targetContext.sessionId.value),
-            targetContext.workspaceRoot, budget.processLimits, hostPluginInvocationAuthorityScope(targetContext), expectedGeneration)) {
+            targetContext.workspaceRoot, budget.budget().processLimits, hostPluginInvocationAuthorityScope(targetContext), expectedGeneration)) {
             case Result.Err(error) => return Result.Err(error)
             case Result.Ok(value) => value
         }
@@ -217,7 +217,7 @@ public class HostPluginLifecycleManager {
     public func startHttpProtocol(vnext: HostServiceToolControl, targetContext: ToolInvocationContext, maintenanceThread: ThreadId,
         configuration: HostPluginHttpConfiguration, serviceId: String, route: String,
         expectedGeneration: UInt64, approval: ApprovalDecision,
-        budget!: ExecutionBudget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)): Result<HostPluginManagedStart> {
+        budget!: ResourceLedger = hostLedger(maxToolCalls: Some(1), maxConcurrentTools: 1)): Result<HostPluginManagedStart> {
         if (httpControl.isNone() || httpRefreshControl.isNone() || httpTransportFactory.isNone()) {
             return hostLifecycleLeaseError("plugin.http_service_not_installed")
         }
@@ -323,7 +323,7 @@ public class HostPluginLifecycleManager {
     public func startProtocol(vnext: HostServiceToolControl, targetContext: ToolInvocationContext, maintenanceThread: ThreadId,
         configuration: HostPluginLifecycleConfiguration, serviceId: String, route: String,
         expectedGeneration: UInt64, approvalDecision: ApprovalDecision,
-        budget!: ExecutionBudget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+        budget!: ResourceLedger = hostLedger(maxToolCalls: Some(1), maxConcurrentTools: 1)
     ): Result<HostPluginManagedStart> {
         start(vnext, targetContext, maintenanceThread, configuration, serviceId, route, expectedGeneration,
             { endpoint, lease, context, prepared =>
@@ -332,7 +332,7 @@ public class HostPluginLifecycleManager {
     }
 
     public func refresh(vnext: HostServiceToolControl, context: ToolInvocationContext,
-        namespace: String, serviceId: String, approval: ApprovalDecision, budget: ExecutionBudget): Result<ToolInvocationResult> {
+        namespace: String, serviceId: String, approval: ApprovalDecision, budget: ResourceLedger): Result<ToolInvocationResult> {
         lock.lock(); let retained = try { if (closed) { return hostLifecycleLeaseError("plugin.lifecycle_manager_closed") }; services.toArray() }
             finally { lock.unlock() }
         for (service in retained where service.matches(ThreadId(context.sessionId.value), namespace, serviceId) && service.active()) {
@@ -616,6 +616,7 @@ public class HostPluginManagedService {
                 additionalCapabilityResolver:Some({_=>required[1..].clone()}),
                 networkPolicyResolver:Some({_=>resource.networkPolicy()}),
                 implementationVersion:HOST_MANAGED_CHANNEL_OWNED_VERSION,implementationFingerprint:"owned-v1:"+instance,
+                coreMetadataResolverClosed204: true,
                 preparationReadResolver:Some({context,call=>preparationRead(context,call,revision)}),
                 canonicalArgumentsResolver:Some({context,call=>canonicalize(context,call,revision)})),
                 HostManagedChannelOwnedDriver(HostManagedChannelActualOwnedEndpoint(this,revision))))
@@ -646,6 +647,7 @@ public class HostPluginManagedService {
                 networkPolicyResolver: Some({ _ => resource.networkPolicy() }),
                 implementationVersion: "plugin-managed-service-v1",
                 implementationFingerprint: "plugin-managed-service-v1:" + instance,
+                coreMetadataResolverClosed204: true,
                 preparationReadResolver: Some({ context, call => preparationRead(context, call, revision) }),
                 canonicalArgumentsResolver: Some({ context, call => canonicalize(context, call, revision) })),
                 HostPluginManagedToolExecutor(this, localName, revision)))
@@ -842,10 +844,12 @@ public class HostPluginManagedService {
                 case None => () }
             if (managedJobPreparations.size >= 4096) { return hostLifecycleLeaseError("task.managed_job_preparation_capacity") }
             var deadline = agentUtcMillis() + timeout
-            for (limit in [context.cancellation.deadlineMillis, context.budget.deadlineMillis] where limit > 0) { deadline = min(deadline, limit) }
+            for (limit in [context.cancellation.deadlineMillis, ledgerDeadlineMillis(context.budget)] where limit > 0) { deadline = min(deadline, limit) }
             if (deadline <= agentUtcMillis()) { return hostLifecycleLeaseError("task.managed_job_deadline_invalid") }
             let count = frozen.field("host_plan").getOrThrow().field("intents").getOrThrow().items.size + 1
-            if (count > context.budget.maxToolCalls) { return hostLifecycleLeaseError("task.managed_job_budget_invalid") }
+            if (let Some(maxToolCalls) <- context.budget.budget().maxToolCalls && count > maxToolCalls) {
+                return hostLifecycleLeaseError("task.managed_job_budget_invalid")
+            }
             let declaration = managedJobDeclarationValue(ManagedJobDeclaration(managedJobIds.nextInvocationId(),
                 ThreadId(managedJobIds.nextSessionId().value), managedJobIds.nextRunId(), deadline, count))
             managedJobPreparations[key] = HostManagedJobPreparation(digest, stringifyUnifiedJson(declaration))
@@ -1122,6 +1126,25 @@ public class HostPluginManagedService {
                 case Result.Ok(value) => hostManagedServiceDurableResult(prepared, value)
                 case Result.Err(error) => Result<ToolResult>.Err(error)
             }
+            if (outcome.isError() && response.isOk() && current.isError()) {
+                let error = outcome.error().getOrThrow()
+                if (error.kind == AgentErrorKind.RecoveryRequired && error.observation.isNone()) {
+                    // When a backend exits immediately after emitting a valid
+                    // correlated "unknown" terminal (e.g. command timeout),
+                    // lease revocation can race with post-call validation.
+                    // Preserve the filtered observation without altering the
+                    // fail-closed RecoveryRequired outcome.
+                    match (hostManagedChannelTerminal(prepared.call.callId, response.value().getOrThrow(), true)) {
+                        case Result.Err(observedErr) =>
+                            if (observedErr.kind == AgentErrorKind.RecoveryRequired && observedErr.observation.isSome()) {
+                                outcome = Result.Err(AgentError(error.kind, error.code, error.message, fields: error.fields,
+                                    retryable: error.retryable, fallbackAllowed: error.fallbackAllowed,
+                                    attemptFailure: error.attemptFailure, observation: observedErr.observation))
+                            }
+                        case _ => ()
+                    }
+                }
+            }
             if (outcome.isError() && response.isOk() && payloadOwner.isSome() && servicePayloadLimits(binding).value().getOrThrow().isSome()) {
                 let error = outcome.error().getOrThrow()
                 // Preserve a complete filtered observation when either a
@@ -1179,7 +1202,7 @@ public class HostPluginManagedService {
         if (!valid) { return hostLifecycleLeaseError("plugin.lifecycle_maintenance_scope_invalid") }
         resource.maintenancePlan(context, prepared, action)
     }
-    public func refresh(vnext: HostServiceToolControl, context: ToolInvocationContext, approval: ApprovalDecision, budget: ExecutionBudget): Result<ToolInvocationResult> {
+    public func refresh(vnext: HostServiceToolControl, context: ToolInvocationContext, approval: ApprovalDecision, budget: ResourceLedger): Result<ToolInvocationResult> {
         refreshController.refresh(vnext, this, context, approval, budget)
     }
     func executeStartup(context: ToolInvocationContext, prepared: PreparedToolInvocation): Result<AgentValue> {

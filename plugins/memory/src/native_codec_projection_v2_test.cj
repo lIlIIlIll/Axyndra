@@ -1,12 +1,12 @@
 package memory_plugin
 
-import yjson.*
+import oros.json.*
 import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 func codecV2StreamProject(raw:String,owner:LogicalJsonOwnerReservation):AgentValue{
     let rules=MEMORY_CODEC_PROJECTION_PATHS.map{path=>JsonFieldProjectionRule(path,

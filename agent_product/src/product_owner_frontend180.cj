@@ -1,8 +1,8 @@
 package agent_product
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import agent_runtime.*
 import persistence_runtime.decodeCompleteProcessBrokerError180
 import std.time.MonoTime

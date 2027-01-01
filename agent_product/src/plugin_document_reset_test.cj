@@ -6,7 +6,7 @@ import persistence_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 class PluginDocumentResetFixture {
     let root: String

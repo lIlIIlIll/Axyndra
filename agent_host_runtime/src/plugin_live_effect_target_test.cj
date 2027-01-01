@@ -7,8 +7,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func liveTargetCeiling(root:String):AgentValue{
     objectValue([ValueField("schema",textValue(PLUGIN_LIVE_POLICY_CEILING_SCHEMA)),

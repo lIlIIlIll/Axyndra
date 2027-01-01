@@ -2,8 +2,8 @@ package legacy_testkit_consumer
 
 import agent_sdk.*
 import legacy_extension_sdk.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import legacy_extension_testkit.*
 import std.unittest.*
 import std.unittest.testmacro.*

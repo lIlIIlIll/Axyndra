@@ -6,8 +6,8 @@ import std.collection.*
 import std.env.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Allocation accounting is shared by physical frames, logical input and the
 // result consumer. It is not a capability, a Run, or a second source registry.

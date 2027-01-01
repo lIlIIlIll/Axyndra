@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_plugin_registry.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These are DATA payments for copied maintenance/presentation values. They
 // confer no registration, Source, effect, approval or I/O authority. A copied
@@ -154,6 +154,27 @@ func productRegistryCopyText83(result: PluginRegistryResult<OwnedRegistryUtf8>, 
     } finally { bytes.close() }
 }
 
+// Scoped synchronous text copy for purely local comparisons or configuration
+// lookups whose copied String never escapes `action`. Retires its DATA child
+// immediately on return so a closed Product does not pin its Registry metadata
+// custody while other Products remain open in the same process.
+func withProductRegistryCopiedText83<T>(result: PluginRegistryResult<OwnedRegistryUtf8>,
+    action: (String) -> T): T {
+    let bytes = match (result) {
+        case PluginRegistryResult.Ok(value) => value
+        case PluginRegistryResult.Err(_) =>
+            throw LogicalJsonPayloadError("registry copied data cannot fit the original shared capacity")
+    }
+    try {
+        let size = bytes.byteCount
+        let payment = bytes.deriveCopiedDataPayment(productRegistryCopyInvoice83(size, 0))
+        try {
+            let copied = Array<UInt8>(size, { index => bytes.byteAt(index) })
+            action(String.fromUtf8(copied))
+        } finally { payment.close() }
+    } finally { bytes.close() }
+}
+
 func productRegistryErrorText83(error: PluginRegistryOwnedError, field: PluginRegistryErrorText, custody!: ?OwnedApplicationRegistryResponse161 = None): String {
     let message = match (error.staticReason) {
         case PluginRegistryStaticReason.MetadataCapacity => "registry metadata cannot fit the original shared capacity"
@@ -249,28 +270,47 @@ func productRegistryCopyJson83(result: PluginRegistryResult<OwnedRegistryUtf8>, 
         case PluginRegistryResult.Err(_) => throw LogicalJsonPayloadError("registry copied data cannot fit the original shared capacity")
     }
     try {
-        let size = source.byteCount
-        var quoted = false; var escaped = false; var primitive = false; var nodes: Int64 = 0
-        for (index in 0..size) {
-            let byte = source.byteAt(index)
-            if (quoted) {
-                if (escaped) { escaped = false }
-                else if (byte == 92u8) { escaped = true }
-                else if (byte == 34u8) { quoted = false }
-                continue
-            }
-            if (byte == 34u8) { nodes += 1; quoted = true; primitive = false }
-            else if (byte == 123u8 || byte == 91u8) { nodes += 1; primitive = false }
-            else if (byte == 44u8 || byte == 58u8 || byte == 125u8 || byte == 93u8 || byte <= 32u8) { primitive = false }
-            else if (!primitive) { nodes += 1; primitive = true }
-        }
-        if (nodes > (134217728 - 8192) / 1024) { throw LogicalJsonPayloadError("registry copied data cannot fit the original shared capacity") }
-        let payment = source.deriveCopiedDataPayment(productRegistryCopyInvoice83(size, nodes * 1024))
+        let (value, payment) = productRegistryCopyJsonOwned83(source)
         productRegistryAdoptCopied161(payment, custody: custody)
+        value
+    } finally { source.close() }
+}
+
+func productRegistryWithCopiedJson83<T>(result: PluginRegistryResult<OwnedRegistryUtf8>, action: (AgentValue) -> T): T {
+    let source = match (result) {
+        case PluginRegistryResult.Ok(value) => value
+        case PluginRegistryResult.Err(_) => throw LogicalJsonPayloadError("registry copied data cannot fit the original shared capacity")
+    }
+    let (value, payment) = try { productRegistryCopyJsonOwned83(source) } finally { source.close() }
+    try { action(value) } finally { payment.close() }
+}
+
+private func productRegistryCopyJsonOwned83(source: OwnedRegistryUtf8): (AgentValue, LogicalJsonOwnerReservation) {
+    let size = source.byteCount
+    var quoted = false; var escaped = false; var primitive = false; var nodes: Int64 = 0
+    for (index in 0..size) {
+        let byte = source.byteAt(index)
+        if (quoted) {
+            if (escaped) { escaped = false }
+            else if (byte == 92u8) { escaped = true }
+            else if (byte == 34u8) { quoted = false }
+            continue
+        }
+        if (byte == 34u8) { nodes += 1; quoted = true; primitive = false }
+        else if (byte == 123u8 || byte == 91u8) { nodes += 1; primitive = false }
+        else if (byte == 44u8 || byte == 58u8 || byte == 125u8 || byte == 93u8 || byte <= 32u8) { primitive = false }
+        else if (!primitive) { nodes += 1; primitive = true }
+    }
+    if (nodes > (134217728 - 8192) / 1024) { throw LogicalJsonPayloadError("registry copied data cannot fit the original shared capacity") }
+    let payment = source.deriveCopiedDataPayment(productRegistryCopyInvoice83(size, nodes * 1024))
+    try {
         let bytes = Array<UInt8>(size, { index => source.byteAt(index) })
         // Preserve the original component snapshot's semantic decode limit.
-        parseUnifiedJson(String.fromUtf8(bytes), maxBytes: RUN_CONTEXT_SNAPSHOT_MAX_BYTES)
-    } finally { source.close() }
+        (parseUnifiedJson(String.fromUtf8(bytes), maxBytes: RUN_CONTEXT_SNAPSHOT_MAX_BYTES), payment)
+    } catch (error: Exception) {
+        payment.close()
+        throw error
+    }
 }
 
 

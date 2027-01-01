@@ -14,8 +14,8 @@ import std.env.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ProgramDelegationFixture {
     let root: String
@@ -63,7 +63,7 @@ class ProgramDelegationFixture {
     func input(code!: String = "return await tools.read({\"path\":\"first.txt\"});"): AgentValue {
         objectValue([ValueField("code", textValue(code))])
     }
-    func direct(thread: String, args: AgentValue, budget: ExecutionBudget): Result<ToolInvocationResult> {
+    func direct(thread: String, args: AgentValue, budget: ResourceLedger): Result<ToolInvocationResult> {
         product.vnext.executeCanonicalTool(SessionId(thread), CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead),
             Capability(CapabilityKind.ExtensionInvoke)]), ToolCall("program-call", name, args), budget: budget)
     }
@@ -86,7 +86,7 @@ class PluginProgramDelegationTests {
     func actualInstalledProgramWorkspaceAndReadviewShareOneDirectRootAndOneSlot(): Unit {
         let f = ProgramDelegationFixture()
         try {
-            let budget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1))
             let result = f.completed(f.direct("program-direct", f.input(), budget))
             @Expect(!result.isError); @Expect(httpIntentText(result.output, "status"), "completed")
             @Expect(httpIntentText(result.output.field("value").getOrThrow(), "content"), "[first.txt#F27C]\n1:before\n2:")
@@ -155,8 +155,8 @@ class PluginProgramDelegationTests {
     func actualReadviewProcessOutputFailureCannotPublishProgramSuccess(): Unit {
         let f = ProgramDelegationFixture()
         try {
-            let strictBudget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1,
-                processLimits: ExecutionResourceLimits(maxOutputBytes: 16384))
+            let strictBudget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1,
+                processLimits: ExecutionResourceLimits(maxOutputBytes: 16384)))
             let strictRefused = f.direct("program-strict-limit", f.input(), strictBudget)
             @Expect(match (strictRefused) {
                 case Result.Err(error) => error.code == "plugin.resource_limit_unavailable"
@@ -164,7 +164,7 @@ class PluginProgramDelegationTests {
             })
             @Expect(f.children("program-strict-limit"), 0)
             File.writeTo(f.root + "/workspace/first.txt", Array<Byte>(40000, repeat: 0))
-            let budget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1))
             let result = f.direct("program-output-failure", f.input(), budget)
             @Expect(f.completed(result).isError)
             @Expect(f.children("program-output-failure"), 2)
@@ -179,7 +179,7 @@ class PluginProgramDelegationTests {
     func readonlyGrantCannotDelegateWritesOutsidePathsUnknownAliasesOrExhaustedBudgets(): Unit {
         let wrong = ProgramDelegationFixture(target: "edit")
         try {
-            let denied = wrong.direct("program-wrong-target", wrong.input(), ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+            let denied = wrong.direct("program-wrong-target", wrong.input(), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
             @Expect(match (denied) { case Result.Err(_) => true; case Result.Ok(ToolInvocationResult.Completed(value)) => value.isError; case Result.Ok(ToolInvocationResult.Denied(_)) => true; case _ => false })
             @Expect(wrong.children("program-wrong-target"), 0)
         } finally { wrong.close() }
@@ -188,7 +188,7 @@ class PluginProgramDelegationTests {
             for ((thread, code, calls) in [("program-outside", "return await tools.read({\"path\":\"../outside.txt\"});", 3),
                 ("program-alias", "return await tools.write({\"path\":\"new.txt\",\"content\":\"bad\"});", 3),
                 ("program-budget", "return await tools.read({\"path\":\"first.txt\"});", 2)]) {
-                let denied = f.direct(thread, f.input(code: code), ExecutionBudget(maxToolCalls: calls, maxConcurrentTools: 1))
+                let denied = f.direct(thread, f.input(code: code), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(calls), maxConcurrentTools: 1)))
                 @Expect(match (denied) { case Result.Err(_) => true; case Result.Ok(ToolInvocationResult.Completed(value)) => value.isError; case Result.Ok(ToolInvocationResult.Denied(_)) => true; case _ => false })
                 @Expect(f.count(thread, "SELECT COUNT(*) FROM operations o JOIN runs r ON r.id=o.run_id JOIN operation_effect_records e ON e.operation_id=o.id JOIN operation_receipts p ON p.operation_id=o.id WHERE r.thread_id=? AND e.tool_id='host.process.readview' AND p.outcome='completed'"), 0)
             }
@@ -196,7 +196,7 @@ class PluginProgramDelegationTests {
             @Expect(String.fromUtf8(File.readFrom(f.root + "/outside.txt")), "private outside\n")
             match (f.product.setPluginEnabled(productRegistryCopyText83(f.workspace.descriptor.copyText(PluginDescriptorText.Namespace)), false, PluginInstallScope.Workspace)) {
                 case PluginRegistryResult.Ok(_) => (); case PluginRegistryResult.Err(error) => throw IllegalStateException(error.code) }
-            let stale = f.direct("program-stale", f.input(), ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+            let stale = f.direct("program-stale", f.input(), ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
             @Expect(match (stale) { case Result.Err(_) => true; case Result.Ok(ToolInvocationResult.Completed(value)) => value.isError; case Result.Ok(ToolInvocationResult.Denied(_)) => true; case _ => false })
             @Expect(f.children("program-stale"), 0)
         } finally { f.close() }

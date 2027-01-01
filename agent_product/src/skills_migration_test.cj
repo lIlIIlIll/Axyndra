@@ -12,8 +12,8 @@ import std.fs.*
 import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The same normal distribution, registry and request path as the App. No
 // fixture flag changes selection, grants, source validation or file reading.

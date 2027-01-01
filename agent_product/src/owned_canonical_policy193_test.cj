@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_store.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real installed Native calls, original Direct admission and real SQLite.
 // The scalar observes only independent public metadata exports. It neither

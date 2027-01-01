@@ -5,8 +5,8 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real SQLite codec/accounting controls, not a Root, Receipt, successful
 // canonical commit or recovery fixture. Full actual Core controls are separate.

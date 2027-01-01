@@ -6,9 +6,9 @@ import agent_host_runtime
 
 import agent_plugin_registry
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import process4cj.*
 
@@ -578,7 +578,7 @@ public class LocalWorkspace <: WorkspacePort & agent_host_runtime.HostReadTarget
         )
     }
 
-    public func commit(mutation: WorkspaceMutation): Result<OperationReceipt> {
+    public func commit(mutation: WorkspaceMutation): Result<WorkspaceMutationReceipt> {
         let path = match (resolve(mutation.path)) {
             case Result.Ok(value) => value
             case Result.Err(error) => return Result.Err(error)
@@ -592,7 +592,7 @@ public class LocalWorkspace <: WorkspacePort & agent_host_runtime.HostReadTarget
             temporary = workspaceTemporary(path, mutation.replacement)
             workspacePublish(temporary, path, exists(Path(path)))
             Result.Ok(
-                OperationReceipt(
+                WorkspaceMutationReceipt(
                     mutation.operationId,
                     true,
                     objectValue(
@@ -613,7 +613,7 @@ public class LocalWorkspace <: WorkspacePort & agent_host_runtime.HostReadTarget
         }
     }
 
-    public func commitAll(mutations: Array<WorkspaceMutation>): Result<Array<OperationReceipt>> {
+    public func commitAll(mutations: Array<WorkspaceMutation>): Result<Array<WorkspaceMutationReceipt>> {
         if (mutations.isEmpty()) {
             return Result.Ok([])
         }
@@ -666,11 +666,11 @@ public class LocalWorkspace <: WorkspacePort & agent_host_runtime.HostReadTarget
                 rename(file.temporary, to: file.resolved, overwrite: false)
                 file.installed = true
             }
-            let receipts = ArrayList<OperationReceipt>()
+            let receipts = ArrayList<WorkspaceMutationReceipt>()
             for (file in files) {
                 if (file.backup != "") { let _ = removeIfExists(file.backup) }
                 receipts.add(
-                    OperationReceipt(
+                    WorkspaceMutationReceipt(
                         file.mutation.operationId,
                         true,
                         objectValue(

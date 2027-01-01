@@ -10,8 +10,8 @@ import std.convert.*
 import std.env.*
 import std.fs.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public class HostFrozenPluginContentQuery {
     public let query: AgentValue

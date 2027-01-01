@@ -3,8 +3,8 @@ package agent_product
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func metadataProjectionRow(kind: String, path: String, source: String, witness: String): AgentValue {
     objectValue([ValueField("kind", textValue(kind)), ValueField("path", textValue(path)),

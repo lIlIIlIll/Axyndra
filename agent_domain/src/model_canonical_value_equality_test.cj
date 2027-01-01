@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -40,10 +40,9 @@ class ModelCanonicalValueEqualityTests {
             ModelMessage(ModelRole.Assistant, [ModelBlock(ModelBlockKind.ToolCall, callId: "call", name: "tool",
                 arguments: objectValue([ValueField("early", textValue("same")), ValueField("late", numberValue("-0"))]))])],
             system: "system", streaming: true, requestId: "data-only-comparison"))
-        // The pinned generic DOM parser turns integer -0 into 0. Its typed
-        // JsonReader.readNode entry keeps every raw number literal unchanged.
+        // The generic DOM normalizes integer -0; the fixture reads raw tokens.
         let reparsed = modelCanonicalFixtureJson(original.stringify(), JsonDuplicateKeyPolicy.Reject)
-        @Expect(YJson.toJson(original, codec: ModelCanonicalFixtureNodeCodec()), original.stringify())
+        @Expect(Json.toJson(original, codec: ModelCanonicalFixtureNodeCodec()), original.stringify())
         @Expect(canonicalAgentValue(reparsed), canonicalAgentValue(original))
         let normalized = parseUnifiedJson(original.stringify())
         @Expect(canonicalAgentValuesEqual(original, normalized), canonicalAgentValue(original) == canonicalAgentValue(normalized))
@@ -71,7 +70,28 @@ class ModelCanonicalValueEqualityTests {
 // This codec delegates decoding to the actual pinned SDK semantic reader.
 // It neither reconstructs the request nor changes the production comparator.
 private class ModelCanonicalFixtureNodeCodec <: JsonCodec<JsonNode> {
-    public func read(reader: JsonReader): JsonNode { reader.readNode() }
+    // This oracle compares number spellings, not just integer values.
+    public func read(reader: JsonReader): JsonNode {
+        match (reader.peekKind()) {
+            case JsonKind.Number => JsonNode.number(reader.readNumberLiteral())
+            case JsonKind.Array =>
+                let items: JsonNode = JsonArray()
+                reader.startArray()
+                while (reader.hasArrayItem()) { items.add(read(reader)) }
+                reader.endArray()
+                items
+            case JsonKind.Object =>
+                let fields: JsonNode = JsonObject()
+                reader.startObject()
+                while (reader.hasObjectField()) {
+                    let name = reader.readName()
+                    fields.put(name, read(reader))
+                }
+                reader.endObject()
+                fields
+            case _ => reader.readNode()
+        }
+    }
     public func write(value: JsonNode, writer: JsonWriter): Unit {
         match (value.kind()) {
             case JsonKind.Null => writer.writeNull()
@@ -95,7 +115,7 @@ private class ModelCanonicalFixtureNodeCodec <: JsonCodec<JsonNode> {
 }
 
 private func modelCanonicalFixtureJson(source: String, policy: JsonDuplicateKeyPolicy): AgentValue {
-    YJson.fromJson(source, codec: ModelCanonicalFixtureNodeCodec(), options: JsonReadOptions(
+    Json.fromJson(source, codec: ModelCanonicalFixtureNodeCodec(), options: JsonReadOptions(
         duplicateKeyPolicy: policy, maxDepth: 64, maxStringBytes: 1048576,
         maxInputBytes: 1048576, maxBufferedValueBytes: 1048576))
 }

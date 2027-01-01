@@ -3,8 +3,8 @@ package dap_plugin
 import std.collection.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A prepared call keeps only the policy needed at dispatch and response
 // observation. The complete request JSON belongs to preparation alone; its

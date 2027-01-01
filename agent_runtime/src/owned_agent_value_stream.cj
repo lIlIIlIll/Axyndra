@@ -2,8 +2,8 @@ package agent_runtime
 
 import agent_domain.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The caller prepays the fixed buffer, traversal and any redaction copies in
 // the actual row's alias before calling this. Complete escaped scalar output

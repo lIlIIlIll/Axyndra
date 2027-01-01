@@ -4,7 +4,7 @@ import agent_domain.*
 import agent_product.*
 import std.env.*
 import std.fs.*
-import yjson_support.*
+import json_support.*
 
 // Actual public import, immutable package pin and operator configuration. This
 // fixture has no execution authority and cannot manufacture a canonical Source.

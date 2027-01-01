@@ -8,8 +8,8 @@ import std.convert.*
 import std.deriving.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public enum ModelAttemptRecoveryMode {
     Disabled | RecoveryV1
@@ -139,6 +139,9 @@ public class AttemptDeadlineContext {
     private var accepting = true
     private var replayBarrier = ModelAttemptReplayBarrier.NoBarrier
     private var persistenceFailure: ?AgentError = None
+    private var observedInputTokens: Int64 = 0
+    private var observedOutputTokens: Int64 = 0
+    private var observedUsageSeen = false
 
     public init(
         policy: ModelAttemptRecoveryPolicy,
@@ -175,6 +178,10 @@ public class AttemptDeadlineContext {
                     progress(AttemptProgressKind.ToolArgumentProgress, now)
                 }
                 case ModelEvent.ToolCallCompleted(_) => callsCompleted += 1
+                case ModelEvent.UsageUpdated(input, output) =>
+                    observedInputTokens = input
+                    observedOutputTokens = output
+                    observedUsageSeen = true
                 case ModelEvent.ProviderProgress(value) => match (value) {
                     case ProviderStreamEvent.ContentBlockStarted(_, _) => openBlocks += 1
                     case ProviderStreamEvent.ContentBlockCompleted(_, _) =>
@@ -183,11 +190,27 @@ public class AttemptDeadlineContext {
                     case ProviderStreamEvent.MessageTerminalObserved(_) =>
                         terminalSeen = true
                         progress(AttemptProgressKind.ProviderTerminalProgress, now)
-                    case _ => () // heartbeat/usage/EOF are not meaningful progress
+                    case ProviderStreamEvent.UsageDelta(input, output) =>
+                        observedInputTokens = saturatedModelUsageAdd(observedInputTokens, input)
+                        observedOutputTokens = saturatedModelUsageAdd(observedOutputTokens, output)
+                        observedUsageSeen = true
+                    case ProviderStreamEvent.UsageCompleted(input, output) =>
+                        observedInputTokens = input
+                        observedOutputTokens = output
+                        observedUsageSeen = true
+                    case _ => () // heartbeat/EOF are not meaningful progress
                 }
                 case _ => ()
             }
             true
+        } finally { lock.unlock() }
+    }
+
+    public func observedUsage(): ?ModelUsage {
+        lock.lock()
+        try {
+            if (!observedUsageSeen) { return None }
+            Some(ModelUsage(inputTokens: observedInputTokens, outputTokens: observedOutputTokens))
         } finally { lock.unlock() }
     }
 
@@ -348,7 +371,9 @@ interface InternalModelBudgetController {
         events: ModelEventSink): Result<ModelReply>
 
     func reserveInternalModelRequest(parent: AgentRunRequest): Result<Unit>
-    func accountInternalModelUsage(parent: AgentRunRequest, usage: ModelUsage): Result<Unit>
+    func accountInternalModelUsage(parent: AgentRunRequest, usage: ModelUsage, requestKey: String): Result<Unit>
+    func activeRunBindingForInternal(parent: AgentRunRequest): ?RunBinding
+    func recordLateInternalModelUsage(parent: AgentRunRequest, origin: ?RunBinding, usage: ModelUsage, attemptId: String): Unit
 }
 
 public class InternalModelCallOptions {
@@ -781,7 +806,9 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
         usage: ?ModelUsage,
         started: MonoTime,
         standalone: ?StandaloneInternalLedger,
-        budgetController: ?InternalModelBudgetController
+        budgetController: ?InternalModelBudgetController,
+        attemptKeyOverride!: ?String = None,
+        skipLedgerCharge!: Bool = false
     ): Result<Unit> {
         match (usage) {
             case Some(value) => match (standalone) {
@@ -791,7 +818,9 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
                     modelRequest,
                     value,
                     started,
-                    budgetController.getOrThrow()
+                    budgetController.getOrThrow(),
+                    attemptKeyOverride: attemptKeyOverride,
+                    skipLedgerCharge: skipLedgerCharge
                 )
             }
             case None => Result.Ok(())
@@ -809,22 +838,72 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
         standalone: ?StandaloneInternalLedger,
         budgetController: ?InternalModelBudgetController
     ): Unit {
+        let originBinding: ?RunBinding = match ((accountingParent, budgetController)) {
+            case (Some(req), Some(controller)) => controller.activeRunBindingForInternal(req)
+            case _ => None
+        }
+        let lateAttemptKey = if (modelRequest.requestId != "") {
+            modelRequest.requestId + "#late-delta"
+        } else {
+            "internal-late-" + agentUtcMillis().toString()
+        }
         let _ = spawn {
-            let completedUsage = usageFromCompletedCall(Some(future.get()), parent)
+            let completed = future.get()
+            let alreadyPersistedByPort = match (provider as CoreInternalAttemptPort) {
+                case Some(port) => port.hasRecordedUsage(modelRequest.requestId)
+                case None => false
+            }
+            let completedUsage = usageFromCompletedCall(Some(completed), parent)
             let terminalUsage = match (completedUsage) {
                 case Some(value) => Some(value)
                 case None => activity.observedUsage()
             }
             match (internalModelUsageDelta(terminalUsage, chargedUsage)) {
                 case Some(delta) =>
-                    let _ = chargeObservedAttemptUsage(
-                        accountingParent,
-                        modelRequest,
-                        Some(delta),
-                        started,
-                        standalone,
-                        budgetController
-                    )
+                    // Always record physical late consumption durably against the
+                    // originating Run/epoch (even if Suspended, Terminal, or resumed
+                    // to epoch + 1), while strictly fencing snapshot/event/control
+                    // mutations to the original non-settled epoch. When
+                    // CoreInternalAttemptPort already persisted the full terminal
+                    // sample, AgentThreadRuntime.recordModelUsage has already
+                    // durably stored it and monotonically reconciled the live
+                    // ResourceLedger; only sync the active RunRepository snapshot
+                    // delta without double-recording into run_model_usage or ledger.
+                    if (!alreadyPersistedByPort) {
+                        match ((accountingParent, budgetController)) {
+                            case (Some(req), Some(controller)) =>
+                                controller.recordLateInternalModelUsage(req, originBinding, delta, lateAttemptKey)
+                            case _ => ()
+                        }
+                    }
+                    let sameActiveEpoch = match ((accountingParent, budgetController, originBinding)) {
+                        case (Some(req), Some(controller), Some(orig)) =>
+                            match (controller.activeRunBindingForInternal(req)) {
+                                case Some(current) => current.runId.value == orig.runId.value && current.epoch == orig.epoch
+                                case None => false
+                            }
+                        case (Some(_), Some(_), None) => true
+                        case _ => true
+                    }
+                    let canMutate = sameActiveEpoch && match ((accountingParent, runs)) {
+                        case (Some(req), Some(repo)) => match (repo.find(req.runId)) {
+                            case Result.Ok(snap) => !isSettledOrSuspendedRunState(snap.status)
+                            case Result.Err(_) => false
+                        }
+                        case _ => true
+                    }
+                    if (canMutate) {
+                        let _ = chargeObservedAttemptUsage(
+                            accountingParent,
+                            modelRequest,
+                            Some(delta),
+                            started,
+                            standalone,
+                            budgetController,
+                            attemptKeyOverride: Some(lateAttemptKey),
+                            skipLedgerCharge: alreadyPersistedByPort
+                        )
+                    }
                 case None => ()
             }
         }
@@ -840,13 +919,17 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
                     case Result.Ok(value) => value
                     case Result.Err(error) => return Result<Unit>.Err(error)
                 }
-                if (!canonicalBudget &&
-                    snapshot.modelRequests >= request.budget.maxModelRequests) {
-                    return internalBudgetError<Unit>("model_requests")
+                if (!canonicalBudget) {
+                    if (let Some(limit) <- request.budget.maxModelRequests) {
+                        if (snapshot.modelRequests >= limit) {
+                            return internalBudgetError<Unit>("model_requests")
+                        }
+                    }
                 }
                 repository.save(copyInternalSnapshot(
                     snapshot,
-                    modelRequests: snapshot.modelRequests + 1
+                    modelRequests: snapshot.modelRequests + 1,
+                    internalModelCalls: snapshot.internalModelCalls + 1
                 ))
             })
             case _ => Result.Ok(())
@@ -875,15 +958,21 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
         modelRequest: ModelRequest,
         usage: ModelUsage,
         started: MonoTime,
-        budgetController: InternalModelBudgetController
+        budgetController: InternalModelBudgetController,
+        attemptKeyOverride!: ?String = None,
+        skipLedgerCharge!: Bool = false
     ): Result<Unit> {
-        let inputExceeded = usage.inputTokens > request.budget.maxInputTokens
-        let outputExceeded = usage.outputTokens > request.budget.maxOutputTokens
+        let inputExceeded = usage.inputTokens > request.budget.maxRequestInputTokens
+        let outputExceeded = usage.outputTokens > request.budget.maxRequestOutputTokens
+        let attemptKey = [match (attemptKeyOverride) { case Some(v) => v; case None => "" }]
         let durable = match (runs) {
             case Some(repository) => withBudgetLock({=>
                 let snapshot = match (repository.find(request.runId)) {
                     case Result.Ok(value) => value
                     case Result.Err(error) => return Result<Unit>.Err(error)
+                }
+                if (attemptKey[0] == "" && snapshot.modelRequests >= 1) {
+                    attemptKey[0] = "internal-" + request.runId.value + "-" + snapshot.modelRequests.toString()
                 }
                 let totalInput = saturatedModelUsageAdd(
                     snapshot.inputTokens, usage.inputTokens
@@ -891,12 +980,16 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
                 let totalOutput = saturatedModelUsageAdd(
                     snapshot.outputTokens, usage.outputTokens
                 )
-                let totalCost: ?Int64 = match ((snapshot.costMicros, usage.costMicros)) {
-                    case (Some(total), Some(value)) =>
-                        Some(saturatedModelUsageAdd(total, value))
-                    case (Some(total), None) => Some(total)
-                    case (None, Some(value)) => Some(value)
-                    case (None, None) => None
+                let hasUnknownCost = snapshot.hasUnknownCost || usage.costMicros.isNone()
+                let totalCost: ?Int64 = if (hasUnknownCost) {
+                    None
+                } else {
+                    match ((snapshot.costMicros, usage.costMicros)) {
+                        case (Some(total), Some(value)) =>
+                            Some(saturatedModelUsageAdd(total, value))
+                        case (None, Some(value)) => Some(value)
+                        case _ => None
+                    }
                 }
                 let eventSequence = match (nextInternalEventSequence(
                     repository, request.runId, snapshot.sequence
@@ -920,6 +1013,7 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
                     ),
                     costMicros: totalCost,
                     replaceCost: true,
+                    hasUnknownCost: Some(hasUnknownCost),
                     lastInputTokens: usage.inputTokens,
                     lastOutputTokens: usage.outputTokens,
                     lastRequestDurationMillis: max(
@@ -948,9 +1042,13 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
             case Result.Err(error) => return Result.Err(error)
             case Result.Ok(_) => ()
         }
-        let budgetResult = budgetController.accountInternalModelUsage(
-            request, usage
-        )
+        let budgetResult = if (skipLedgerCharge) {
+            Result<Unit>.Ok(())
+        } else {
+            budgetController.accountInternalModelUsage(
+                request, usage, attemptKey[0]
+            )
+        }
         if (inputExceeded) { return internalBudgetError<Unit>("input_tokens") }
         if (outputExceeded) { return internalBudgetError<Unit>("output_tokens") }
         budgetResult
@@ -1083,30 +1181,32 @@ public class ControlledModelPort <: ModelPort & ReturningModelInputPort159 & Ret
         match (parent) {
             case None => Result.Ok(())
             case Some(request) =>
-                if (request.budget.deadlineMillis > 0 &&
-                    agentUtcMillis() >= request.budget.deadlineMillis) {
-                    return Result.Err(AgentError(
-                        AgentErrorKind.BudgetExceeded,
-                        "budget.deadline_exceeded",
-                        "internal model call exceeded the parent run deadline",
-                        fields: [ErrorField(
-                            "deadline_millis",
-                            request.budget.deadlineMillis.toString()
-                        )]
-                    ))
+                if (let Some(deadline) <- request.budget.deadlineMillis) {
+                    if (deadline > 0 && agentUtcMillis() >= deadline) {
+                        return Result.Err(AgentError(
+                            AgentErrorKind.BudgetExceeded,
+                            "budget.deadline_exceeded",
+                            "internal model call exceeded the parent run deadline",
+                            fields: [ErrorField(
+                                "deadline_millis",
+                                deadline.toString()
+                            )]
+                        ))
+                    }
                 }
-                if (request.budget.maxWallMillis > 0 &&
-                    (MonoTime.now() - started).toMilliseconds() >=
-                    request.budget.maxWallMillis) {
-                    return Result.Err(AgentError(
-                        AgentErrorKind.Timeout,
-                        "model.internal_wall_timeout",
-                        "internal model call exceeded the parent wall-clock budget",
-                        fields: [ErrorField(
-                            "timeout_ms",
-                            request.budget.maxWallMillis.toString()
-                        )]
-                    ))
+                if (let Some(maxWall) <- request.budget.maxWallMillis) {
+                    if (maxWall > 0 &&
+                        (MonoTime.now() - started).toMilliseconds() >= maxWall) {
+                        return Result.Err(AgentError(
+                            AgentErrorKind.Timeout,
+                            "model.internal_wall_timeout",
+                            "internal model call exceeded the parent wall-clock budget",
+                            fields: [ErrorField(
+                                "timeout_ms",
+                                maxWall.toString()
+                            )]
+                        ))
+                    }
                 }
                 if (!checkRunState) { return Result.Ok(()) }
                 match (runs) {
@@ -1237,6 +1337,7 @@ func copyInternalSnapshot(
     status!: ?RunState = None,
     sequence!: Int64 = -1,
     modelRequests!: Int64 = -1,
+    internalModelCalls!: Int64 = -1,
     inputTokens!: Int64 = -1,
     outputTokens!: Int64 = -1,
     reasoningTokens!: Int64 = -1,
@@ -1244,10 +1345,15 @@ func copyInternalSnapshot(
     cacheWriteTokens!: Int64 = -1,
     costMicros!: ?Int64 = None,
     replaceCost!: Bool = false,
+    hasUnknownCost!: ?Bool = None,
     lastInputTokens!: Int64 = -1,
     lastOutputTokens!: Int64 = -1,
     lastRequestDurationMillis!: Int64 = -1
 ): RunSnapshot {
+    let effectiveUnknownCost = match (hasUnknownCost) {
+        case Some(flag) => flag
+        case None => value.hasUnknownCost
+    }
     RunSnapshot(
         value.runId,
         value.sessionId,
@@ -1256,12 +1362,14 @@ func copyInternalSnapshot(
         summary: value.summary,
         error: value.error,
         modelRequests: if (modelRequests >= 0) { modelRequests } else { value.modelRequests },
+        internalModelCalls: if (internalModelCalls >= 0) { internalModelCalls } else { value.internalModelCalls },
         inputTokens: if (inputTokens >= 0) { inputTokens } else { value.inputTokens },
         outputTokens: if (outputTokens >= 0) { outputTokens } else { value.outputTokens },
         reasoningTokens: if (reasoningTokens >= 0) { reasoningTokens } else { value.reasoningTokens },
         cacheReadTokens: if (cacheReadTokens >= 0) { cacheReadTokens } else { value.cacheReadTokens },
         cacheWriteTokens: if (cacheWriteTokens >= 0) { cacheWriteTokens } else { value.cacheWriteTokens },
         costMicros: if (replaceCost) { costMicros } else { value.costMicros },
+        hasUnknownCost: effectiveUnknownCost,
         lastInputTokens: if (lastInputTokens >= 0) { lastInputTokens } else { value.lastInputTokens },
         lastOutputTokens: if (lastOutputTokens >= 0) { lastOutputTokens } else { value.lastOutputTokens },
         lastRequestDurationMillis: if (lastRequestDurationMillis >= 0) {
@@ -1270,7 +1378,8 @@ func copyInternalSnapshot(
         toolCalls: value.toolCalls,
         turns: value.turns,
         structuredOutput: value.structuredOutput,
-        kind: value.kind
+        kind: value.kind,
+        suspensionReason: value.suspensionReason
     )
 }
 
@@ -1376,15 +1485,13 @@ func attemptUsageFromError(
         }
         case None => ()
     }
-    Some(ModelUsage(
-        source: usageSource,
-        evidence: usageEvidence,
-        inputTokens: input,
-        outputTokens: output,
-        reasoningTokens: reasoning,
-        cacheReadTokens: cacheRead,
-        cacheWriteTokens: cacheWrite,
-        costMicros: match (pricing) {
+    let directCost: ?Int64 = match (error.field("usage_cost_micros")) {
+        case Some(text) => parseObservedUsageField(Some(text))
+        case None => None
+    }
+    let resolvedCost: ?Int64 = match (directCost) {
+        case Some(c) => Some(c)
+        case None => match (pricing) {
             case Some(value) => priceModelUsage(ModelUsage(
                 inputTokens: input,
                 outputTokens: output,
@@ -1394,6 +1501,16 @@ func attemptUsageFromError(
             ), value)
             case None => None
         }
+    }
+    Some(ModelUsage(
+        source: usageSource,
+        evidence: usageEvidence,
+        inputTokens: input,
+        outputTokens: output,
+        reasoningTokens: reasoning,
+        cacheReadTokens: cacheRead,
+        cacheWriteTokens: cacheWrite,
+        costMicros: resolvedCost
     ))
 }
 
@@ -1407,21 +1524,22 @@ func parseObservedUsageField(value: ?String): ?Int64 {
     }
 }
 
+// Thin adapter over ResourceLedger for standalone internal calls that run
+// without a live Run control. Never duplicates manual token/cost counters.
 class StandaloneInternalLedger {
     private let parent: AgentRunRequest
-    private var requests: Int64 = 0
-    private var input: Int64 = 0
-    private var output: Int64 = 0
-    private var cost: Int64 = 0
+    private let ledger: ResourceLedger
 
-    init(parent: AgentRunRequest) { this.parent = parent }
+    init(parent: AgentRunRequest) {
+        this.parent = parent
+        this.ledger = ResourceLedger(budget: parent.budget)
+    }
 
     func chargeAttempt(): Result<Unit> {
-        if (requests >= parent.budget.maxModelRequests) {
-            return internalBudgetError<Unit>("model_requests")
+        match (ledger.reserve(BudgetCharge(modelRequests: 1, internalModelCalls: 1))) {
+            case Result.Ok(_) => Result.Ok(())
+            case Result.Err(_) => internalBudgetError<Unit>("model_requests")
         }
-        requests += 1
-        Result.Ok(())
     }
 
     func chargeReply(reply: ModelReply): Result<Unit> {
@@ -1429,26 +1547,23 @@ class StandaloneInternalLedger {
     }
 
     func chargeUsage(usage: ModelUsage): Result<Unit> {
-        input = saturatedModelUsageAdd(input, usage.inputTokens)
-        output = saturatedModelUsageAdd(output, usage.outputTokens)
-        let valueCost = match (usage.costMicros) {
-            case Some(value) => value
-            case None => 0
-        }
-        cost = saturatedModelUsageAdd(cost, valueCost)
         let budget = parent.budget
-        if (usage.inputTokens > budget.maxInputTokens) { return internalBudgetError<Unit>("input_tokens") }
-        if (usage.outputTokens > budget.maxOutputTokens) { return internalBudgetError<Unit>("output_tokens") }
-        if (budget.maxTotalInputTokens > 0 && input > budget.maxTotalInputTokens) {
-            return internalBudgetError<Unit>("total_input_tokens")
+        if (usage.inputTokens > budget.maxRequestInputTokens) { return internalBudgetError<Unit>("input_tokens") }
+        if (usage.outputTokens > budget.maxRequestOutputTokens) { return internalBudgetError<Unit>("output_tokens") }
+        match (ledger.recordObservedUsage(usage, isInternal: true)) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(_) => ()
         }
-        if (budget.maxTotalOutputTokens > 0 && output > budget.maxTotalOutputTokens) {
-            return internalBudgetError<Unit>("total_output_tokens")
+        match (ledger.checkCumulativeLimits()) {
+            case Result.Ok(_) => Result.Ok(())
+            case Result.Err(error) => match (error.code) {
+                case "budget.total_input_tokens_exceeded" => internalBudgetError<Unit>("total_input_tokens")
+                case "budget.total_output_tokens_exceeded" => internalBudgetError<Unit>("total_output_tokens")
+                case "budget.total_tokens_exceeded" => internalBudgetError<Unit>("total_tokens")
+                case "budget.cost_exceeded" => internalBudgetError<Unit>("cost")
+                case _ => Result.Err(error)
+            }
         }
-        if (budget.maxCostMicros > 0 && cost > budget.maxCostMicros) {
-            return internalBudgetError<Unit>("cost")
-        }
-        Result.Ok(())
     }
 }
 class ModelAttemptRequestPlan {

@@ -2,7 +2,7 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 func deadlineProfile(timeout: Int64): AgentValue {
     objectValue([ValueField("max_frame_bytes", integerValue(524288)), ValueField("max_input_bytes", integerValue(16384)),

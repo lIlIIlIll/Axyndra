@@ -5,8 +5,8 @@ import agent_runtime.*
 import tool_runtime.*
 import std.convert.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func hostDocumentContextPreparationCurrent(host:HostJavaScriptPluginHost,
     configuration:HostPluginDocumentContextConfiguration,generation:UInt64,

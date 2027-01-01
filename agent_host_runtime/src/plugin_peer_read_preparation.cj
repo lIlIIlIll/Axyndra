@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Created only by the actual ContextRead executor below. A reference to this
 // object is a restriction on reading one same-root member, never a start lease.
@@ -34,9 +34,14 @@ public class HostPluginPeerReadCustody111 {
             case DirectCallOrigin.ContextRead(value)=>value
             case _=>return hostPluginResourceError("peer.read_source_invalid","a normal Direct call cannot become a member read") }
         let read=prepared.source.contextReadPreparation.getOrThrow()
+        let validParent = if (origin.parentKind == "direct") {
+            origin.parentCallItemId != "" && origin.parentOperationId != ""
+        } else if (origin.parentKind == "committed") {
+            origin.parentCallItemId != "" && origin.parentDecisionId != "" && origin.parentScopedCallId != ""
+        } else { false }
         if (source.runId.value!=context.runId.value || source.threadId.value!=context.sessionId.value ||
             source.epoch!=context.epoch || source.operationId.value!=prepared.operationId.value ||
-            origin.parentCallItemId=="" || origin.parentOperationId=="" ||
+            !validParent ||
             origin.ownerNamespace!=configuration.namespace || origin.packageDigest!=configuration.packageDigest ||
             origin.configurationDigest!=configuration.digest || read.ownerNamespace!=origin.ownerNamespace ||
             read.packageDigest!=origin.packageDigest || read.configurationDigest!=origin.configurationDigest) {

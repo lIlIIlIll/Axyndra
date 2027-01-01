@@ -3,8 +3,8 @@ package agent_app
 import agent_domain.*
 import agent_product.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func printToolsHelp(io!: CliIo180 = consoleCliIo180): Unit {
     io.println("axyndra tools list")

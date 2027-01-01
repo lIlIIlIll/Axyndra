@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_MANAGED_CHANNEL_OWNED_VERSION = "managed-channel-owned-v1"
 public let HOST_MANAGED_CHANNEL_WRITE_TOOL = "host.process.channel.owned.write"

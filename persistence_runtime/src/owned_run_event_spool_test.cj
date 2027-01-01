@@ -8,8 +8,8 @@ import std.convert.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class OwnedEventRunEstimator <: ThreadTokenEstimator {
     public func estimateSystemInstructions(_: String): Int64 { 1 }

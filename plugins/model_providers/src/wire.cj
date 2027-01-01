@@ -8,8 +8,8 @@ import std.convert.*
 import std.io.*
 import std.env.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let MODEL_WIRE_SCHEMA = "axyndra.model-provider/v1"
 let MODEL_NATIVE_FRAME: Int64 = 262144

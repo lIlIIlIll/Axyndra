@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real same original Session/custody identity, private writer/output payment
 // and physical close. Empty SQLite explicitly supplies no Known/Root claim.

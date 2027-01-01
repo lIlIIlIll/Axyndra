@@ -44,7 +44,7 @@ class DirectPreparationContinuationTests {
         try {
             let record = documentFixtureInstall(product, root)
             let name = "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".update"
-            let budget = ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1))
             let started = product.vnext.executeDeferredCanonicalTool(SessionId("direct-review"),
                 CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke, resource: productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)))]),
                 ToolCall("direct-review", name, documentFixtureArguments()), owner, cancellation.token, budget: budget)
@@ -155,7 +155,7 @@ class DirectPreparationContinuationTests {
                 let result = product.vnext.executeCanonicalTool(SessionId("direct-fault"),
                     CapabilitySet(values: [Capability(CapabilityKind.ExtensionInvoke, resource: productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)))]),
                     ToolCall("direct-fault", "plugin." + productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)) + ".update", documentFixtureArguments()),
-                    budget: ExecutionBudget(maxToolCalls: 3, maxConcurrentTools: 1))
+                    budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(3), maxConcurrentTools: 1)))
                 @Expect(result.isError())
                 @Expect(database.scalarInt("SELECT COUNT(*) FROM runs WHERE state='recovery_required'"), 1)
                 @Expect(database.scalarInt("SELECT COUNT(*) FROM items WHERE kind='tool_call'"), 2)
@@ -178,7 +178,7 @@ class DirectPreparationContinuationTests {
             let probe = CanonicalRootSnapshotProbe("optional-none-v1")
             let thread = "optional-none-" + mode
             let name = "fixture_optional_read_none"
-            let budget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1))
             let reads = AtomicInt64(0)
             try {
                 let descriptor = ToolDescriptor(ModelToolDefinition(name, "Actual optional pure preparation",
@@ -239,7 +239,7 @@ class DirectPreparationContinuationTests {
         let reads = AtomicInt64(0)
         let name = "fixture_optional_none_default_prompt"
         let thread = "optional-none-default-prompt"
-        let budget = ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1)
+        let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1))
         try {
             let descriptor = ToolDescriptor(ModelToolDefinition(name, "Actual optional pure preparation",
                 objectValue([ValueField("type", textValue("object")), ValueField("properties", objectValue([]))])),

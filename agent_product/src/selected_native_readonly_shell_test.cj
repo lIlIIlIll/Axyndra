@@ -13,8 +13,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Actual installed independent Native package, original Host read-view worker,
 // real SQLite/Root/Derived/Receipt and same-owner frontend ACK. Configuration
@@ -70,7 +70,7 @@ class NativeReadonlyShellProductFixture {
     prop name:String {get(){"plugin."+productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace))+".exec"}}
     func input(command:String, millis!:Int64=30000):AgentValue {objectValue([
         ValueField("command",textValue(command)),ValueField("timeout_ms",integerValue(millis))])}
-    func invoke(thread:String,input:AgentValue,budget!:ExecutionBudget=ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1)):ProductNativeToolInvocation {
+    func invoke(thread:String,input:AgentValue,budget!:ResourceLedger=ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(2),maxConcurrentTools:1))):ProductNativeToolInvocation {
         lifecycleTestRequire(product.invokeShellTool(SessionId(thread),input,readOnly:true,budget:budget))}
     func count(thread:String,sql:String):Int64 {
         database.readTransaction<Int64>({transaction=>
@@ -126,7 +126,7 @@ class SelectedNativeReadonlyShellTests {
     func actualReadonlyRootConsumesExactTwoCallsAndRetainsOutputUntilAck():Unit {
         let f=NativeReadonlyShellProductFixture()
         try{File.writeTo(f.files.workspace+"/input.txt","readonly-sentinel".toArray())
-            let budget=ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1)
+            let budget=ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(2),maxConcurrentTools:1))
             let actual=f.invoke("readonly-direct",f.input("cat input.txt"),budget:budget)
             try{let output=lifecycleTestRequire(actual.output());@Expect(output.field("stdout").getOrThrow().text,"readonly-sentinel")
                 @Expect(output.field("exit_code").getOrThrow().asNumberText(),"0")
@@ -197,14 +197,14 @@ class SelectedNativeReadonlyShellTests {
             let before=f.database.scalarInt("SELECT COUNT(*) FROM operations")
             let path=f.files.settings+"/plugins/services.json";let original=String.fromUtf8(File.readFrom(path))
             File.writeTo(path,(original+"\n").toArray())
-            try{let failed=configOwner.start(f.input("printf forbidden"),ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1))
+            try{let failed=configOwner.start(f.input("printf forbidden"),ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(2),maxConcurrentTools:1)))
                 @Expect(failed.isError());configOwner.recordFailure(failed.error().getOrThrow())
                 @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operations"),before)
             }finally{lifecycleTestRequire(configOwner.close());File.writeTo(path,original.toArray())}
             let generationOwner=lifecycleTestRequire(f.product.acquireShellToolInvocation(SessionId("readonly-generation"),readOnly:true))
             try{match(f.product.setPluginEnabled(productRegistryCopyText83(f.record.descriptor.copyText(PluginDescriptorText.Namespace)),false,PluginInstallScope.Workspace)){
                 case PluginRegistryResult.Err(error)=>throw IllegalStateException(error.code);case PluginRegistryResult.Ok(_)=>()}
-                let failed=generationOwner.start(f.input("printf forbidden"),ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1))
+                let failed=generationOwner.start(f.input("printf forbidden"),ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(2),maxConcurrentTools:1)))
                 @Expect(failed.isError());generationOwner.recordFailure(failed.error().getOrThrow())
                 @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operations"),before)
             }finally{lifecycleTestRequire(generationOwner.close())}
@@ -252,7 +252,7 @@ class SelectedNativeReadonlyShellTests {
     func cancellationBeforeStartDoesNotMintRootOrConsumeToolBudget():Unit {
         let f=NativeReadonlyShellProductFixture()
         try{let actual=lifecycleTestRequire(f.product.acquireShellToolInvocation(SessionId("readonly-pre-cancel"),readOnly:true))
-            let before=f.database.scalarInt("SELECT COUNT(*) FROM operations");let budget=ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1)
+            let before=f.database.scalarInt("SELECT COUNT(*) FROM operations");let budget=ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(2),maxConcurrentTools:1))
             try{lifecycleTestRequire(actual.cancel());let failed=actual.start(f.input("printf forbidden"),budget)
                 @Expect(failed.isError());actual.recordFailure(failed.error().getOrThrow())
                 @Expect(actual.failure().getOrThrow().kind,AgentErrorKind.Cancelled)
@@ -313,7 +313,7 @@ class SelectedNativeReadonlyShellTests {
         let owner=ProductDirectPreparationOwner({=>cancellation.token.check()})
         try{let thread=SessionId("readonly-earlier-deadline")
             let capabilities=f.product.request("Read only.",sessionId:Some(thread),readOnly:true).capabilities
-            let budget=ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1)
+            let budget=ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(2),maxConcurrentTools:1))
             let started=MonoTime.now()
             let result=f.product.vnext.executeDeferredCanonicalTool(thread,capabilities,
                 ToolCall("earlier-deadline",f.name,f.input("printf begun; sleep 30",millis:600000)),owner,cancellation.token,budget:budget)
@@ -332,7 +332,7 @@ class SelectedNativeReadonlyShellTests {
     func actualParentCancellationStopsLongWorkerWithoutCompletingRunOrLeakingOwner():Unit {
         let f=NativeReadonlyShellProductFixture()
         try{let actual=lifecycleTestRequire(f.product.acquireShellToolInvocation(SessionId("readonly-live-cancel"),readOnly:true))
-            let budget=ExecutionBudget(maxToolCalls:2,maxConcurrentTools:1)
+            let budget=ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(2),maxConcurrentTools:1))
             let pending=spawn{actual.start(f.input("printf begun; sleep 30",millis:600000),budget)}
             try{let deadline=MonoTime.now()+Duration.second*5
                 while(f.workerHandoffs("readonly-live-cancel")==0 && MonoTime.now()<deadline){sleep(Duration.millisecond*5)}

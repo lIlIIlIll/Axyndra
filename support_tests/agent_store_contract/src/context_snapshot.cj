@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import agent_store.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func persistedContextFixture(): InvocationContextProjection {
     InvocationContextProjection(contributions: [

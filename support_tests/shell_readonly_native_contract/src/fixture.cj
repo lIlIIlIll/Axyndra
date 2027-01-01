@@ -10,33 +10,41 @@ import std.collection.*
 import std.convert.*
 import std.env.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Actual public import/enable and operator recipe. This fixture is descriptive
 // composition only; it cannot admit, hand off, approve or resolve operations.
 public class NativeReadonlyShellContractBinding {
     public let product: ProductRuntime
-    public let record: ProductPluginRecord
+    public let namespace: String
+    public let name: String
     public init(product: ProductRuntime) {
         this.product=product
-        let installed=match(product.importLocalPlugin(getVariable("AXYNDRA_SHELL_READONLY_PLUGIN_PACKAGE").getOrThrow(),PluginInstallScope.Workspace)){
-            case PluginRegistryResult.Ok(value)=>supportRegistryRecord96(value)
+        let installed=match(product.importLocalPlugin(getVariable("AXYNDRA_SHELL_READONLY_PLUGIN_PACKAGE").getOrThrow(),PluginInstallScope.User)){
+            case PluginRegistryResult.Ok(value)=>value
             case PluginRegistryResult.Err(error)=>throw IllegalStateException(supportRegistryExclusiveErrorCode96(error))}
-        if(supportRegistryDescriptor96(installed,"namespace")!="axyndra:shell-readonly" || installed.descriptor.entryKind!=PluginEntryKind.NativeExecutable){
-            throw IllegalStateException("actual independent Native readonly Shell package required")}
-        this.record=installed
-        configure()
-        match(product.setPluginEnabled(supportRegistryDescriptor96(installed,"namespace"),true,PluginInstallScope.Workspace)){
+        let ns: String
+        let digest: String
+        try{
+            if(installed.descriptor.entryKind!=PluginEntryKind.NativeExecutable){
+                throw IllegalStateException("actual independent Native readonly Shell package required")}
+            let (copiedNs, copiedDigest) = nativeReadonlyShellIdentityScoped(installed)
+            if(copiedNs!="axyndra:shell-readonly"){
+                throw IllegalStateException("actual independent Native readonly Shell package required")}
+            ns=copiedNs; digest=copiedDigest
+        }finally{installed.close()}
+        this.namespace=ns
+        this.name="plugin."+ns+".exec"
+        configureWithIdentity(ns, digest)
+        match(product.setPluginEnabled(ns,true,PluginInstallScope.User)){
             case PluginRegistryResult.Ok(discard96)=>supportRegistryDiscard96(discard96)
             case PluginRegistryResult.Err(error)=>throw IllegalStateException(supportRegistryExclusiveErrorCode96(error))}
-        if(product.vnext.javascriptPlugins.instanceGeneration(supportRegistryDescriptor96(record,"namespace"))==0u64 ||
-            !product.vnext.javascriptPlugins.toolNames(supportRegistryDescriptor96(record,"namespace")).contains("exec")){
+        if(product.vnext.javascriptPlugins.instanceGeneration(ns)==0u64 ||
+            !product.vnext.javascriptPlugins.toolNames(ns).contains("exec")){
             throw IllegalStateException("actual installed ready readonly contribution required")}
     }
-    public prop namespace: String {get(){supportRegistryDescriptor96(record,"namespace")}}
-    public prop name: String {get(){"plugin."+supportRegistryDescriptor96(record,"namespace")+".exec"}}
-    public func configure(): Unit {
+    public func configureWithIdentity(ns: String, digest: String): Unit {
         let directory=product.settingsRoot+"/plugins"
         if(!exists(Path(directory))){Directory.create(directory,recursive:true)}
         let path=directory+"/services.json";let entries=ArrayList<AgentValue>()
@@ -44,12 +52,12 @@ public class NativeReadonlyShellContractBinding {
             let previous=parseUnifiedJson(String.fromUtf8(File.readFrom(path)),maxBytes:1048576)
             if(previous.field("version").getOrThrow().asNumberText()!="1" || previous.field("plugins").getOrThrow().unifiedKind!=ValueKind.List){
                 throw IllegalStateException("actual operator fixture configuration required")}
-            for(entry in previous.field("plugins").getOrThrow().items where httpIntentText(entry,"namespace")!=supportRegistryDescriptor96(record,"namespace")){entries.add(entry)}
+            for(entry in previous.field("plugins").getOrThrow().items where httpIntentText(entry,"namespace")!=ns){entries.add(entry)}
         }
         let grant=objectValue([ValueField("kind",textValue("tool")),ValueField("name",textValue("exec")),
             ValueField("effect",textValue("read_only")),ValueField("services",listValue([textValue("process.readview")]))])
-        entries.add(objectValue([ValueField("namespace",textValue(supportRegistryDescriptor96(record,"namespace"))),
-            ValueField("package_digest",textValue(supportRegistryDescriptor96(record,"content_digest"))),ValueField("configuration",objectValue([])),
+        entries.add(objectValue([ValueField("namespace",textValue(ns)),
+            ValueField("package_digest",textValue(digest)),ValueField("configuration",objectValue([])),
             ValueField("requests",listValue([])),ValueField("credentials",listValue([])),ValueField("tool_read_grants",listValue([grant])),
             ValueField("read_view_parameter_references",listValue([textValue("exec")])),ValueField("read_view_parameter_contexts",listValue([textValue("exec")])),
             ValueField("tool_payload_limits",listValue([OrdinaryToolPayloadLimits("exec",maxInputBytes:229376,
@@ -60,8 +68,8 @@ public class NativeReadonlyShellContractBinding {
                 ValueField("max_directory_bytes",integerValue(65536)),ValueField("max_tools",integerValue(64)),ValueField("call_timeout_ms",integerValue(600000))]))]))
         File.writeTo(path,stringifyUnifiedJson(objectValue([ValueField("version",integerValue(1)),ValueField("plugins",listValue(entries.toArray()))])).toArray())
         File.writeTo(directory+"/shell-readonly-tools.json",stringifyUnifiedJson(objectValue([
-            ValueField("schema",textValue("axyndra.shell-readonly-tools/v1")),ValueField("namespace",textValue(supportRegistryDescriptor96(record,"namespace"))),
-            ValueField("package_digest",textValue(supportRegistryDescriptor96(record,"content_digest")))])).toArray())
+            ValueField("schema",textValue("axyndra.shell-readonly-tools/v1")),ValueField("namespace",textValue(ns)),
+            ValueField("package_digest",textValue(digest))])).toArray())
     }
 
     // Observe every actual edge and reserved Receipt after real execution.
@@ -149,6 +157,27 @@ public class NativeReadonlyShellContractBinding {
 // The source Registry byte carrier pays its complete copied graph before
 // allocating an Array/String/DOM. Original configuration/public fixture text
 // has no retirement protocol, so those independent loans remain paid.
+func nativeReadonlyShellIdentityScoped(record: ProductPluginRecord): (String, String) {
+    let nsSrc = match (record.descriptor.copyText(PluginDescriptorText.Namespace)) {
+        case PluginRegistryResult.Ok(v) => v
+        case PluginRegistryResult.Err(e) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(e))
+    }
+    try {
+        let digestSrc = match (record.descriptor.copyText(PluginDescriptorText.ContentDigest)) {
+            case PluginRegistryResult.Ok(v) => v
+            case PluginRegistryResult.Err(e) => throw IllegalStateException(supportRegistryExclusiveErrorCode96(e))
+        }
+        try {
+            let payment = nsSrc.deriveCopiedDataPayment((nsSrc.byteCount + digestSrc.byteCount) * 64 + 16384)
+            try {
+                let ns = String.fromUtf8(Array<UInt8>(nsSrc.byteCount, { i => nsSrc.byteAt(i) }))
+                let digest = String.fromUtf8(Array<UInt8>(digestSrc.byteCount, { i => digestSrc.byteAt(i) }))
+                (ns, digest)
+            } finally { payment.close() }
+        } finally { digestSrc.close() }
+    } finally { nsSrc.close() }
+}
+
 class SupportRegistryCopyDebt96 {
     let payment:LogicalJsonOwnerReservation
     let previous:?SupportRegistryCopyDebt96

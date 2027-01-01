@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Read, hash and discard within one paid scope. No raw document escapes the
 // callback and the following key cannot reuse this reservation while bytes are

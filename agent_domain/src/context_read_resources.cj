@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let CONTEXT_READ_INPUT_FIELD = "_axyndra_context_read"
 public let CONTEXT_READ_RESOURCE_SCHEMA = "axyndra.context-read-resources/v1"

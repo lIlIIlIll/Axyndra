@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Local original 128 MiB / 32-slot bank; no Native global fixture bank, Source,
 // completed fact, SQL transaction or execution permission is manufactured.
@@ -113,7 +113,7 @@ private func receiverConsumeFrame204(source: PreparedNumericFixture204,
         !source.matchesDurableDigest204(modelPolicySha256Text(encodeOperationPlan(decoded)))) { return false }
     if (!complete) {
         return decoded.approvalMetadata.writeSummary.isNone() && decoded.approvalMetadata.sessionApprovalAllowed &&
-            decoded.implementation.toolVersion == "legacy-v1" && decoded.implementation.replayContractVersion == 1u32 &&
+            decoded.implementation.toolVersion == "builtin-v1" && decoded.implementation.replayContractVersion == 1u32 &&
             decoded.policyVersion == "tool-policy-v1" && decoded.approvedWriteRoots.isEmpty()
     }
     if (decoded.policyVersion != "tool-policy-plan-review-v1" || decoded.approvedWriteRoots.size != 1 ||

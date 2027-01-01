@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A canonical ToolResult's ignored body still receives the entire original
 // StoredValue/UTF8/frame/duplicate/depth/EOF scan. This flag is used only by

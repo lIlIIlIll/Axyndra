@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.JsonNode
-import yjson_support.*
+import oros.json.JsonNode
+import json_support.*
 import std.unittest.*
 import std.unittest.testmacro.*
 

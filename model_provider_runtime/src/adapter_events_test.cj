@@ -3,8 +3,8 @@ package model_provider_runtime
 import agent_domain.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.sync.*
 
 @Test

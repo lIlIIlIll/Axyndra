@@ -3,8 +3,8 @@ package agent_host_runtime
 import agent_domain.*
 import agent_plugin_registry.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hostCanonicalPolicyChanged193(): Result<Unit> {
     Result<Unit>.Err(AgentError(AgentErrorKind.InvalidInput, "policy.provider_changed",

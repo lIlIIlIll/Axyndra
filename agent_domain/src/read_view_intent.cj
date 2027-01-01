@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_READ_VIEW_TOOL = "host.process.readview"
 public let HOST_READ_VIEW_VERSION = "read-view-intents/v2"

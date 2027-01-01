@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A separate ordinary-policy managed resource family. The reused paid codec
 // and immutable-effect helpers are domain-neutral; no memory read, Native
@@ -242,11 +242,10 @@ func prepareManagedChannelOwnedParentInTransaction(tx:SqliteTransaction,root:Ope
     requireManagedChannelOwnedCanonicalSource(tx,root,parent,run,thread,epoch,plan,allocate,guard,false)
     livePolicyRequireOne(tx,"SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM operations WHERE tool_call_item_id=?) "+
         "AND NOT EXISTS(SELECT 1 FROM operation_effect_records WHERE operation_id=?) "+
-        "AND NOT EXISTS(SELECT 1 FROM operation_state_registers WHERE operation_id=?) "+
         "AND NOT EXISTS(SELECT 1 FROM approvals WHERE operation_id=?) "+
         "AND NOT EXISTS(SELECT 1 FROM audit_events WHERE operation_id=?) "+
         "AND NOT EXISTS(SELECT 1 FROM operation_receipts WHERE operation_id=?)",
-        [SqlParameter.Text(root.itemId().value),SqlParameter.Text(parent.value),SqlParameter.Text(parent.value),
+        [SqlParameter.Text(root.itemId().value),SqlParameter.Text(parent.value),
          SqlParameter.Text(parent.value),SqlParameter.Text(parent.value),SqlParameter.Text(parent.value)],
         "live first parent preparation cannot adopt another existing identity or effect evidence")
     withLivePolicyPlanEncoding(plan,allocate,guard,{encoded=>
@@ -272,8 +271,7 @@ func prepareManagedChannelOwnedParentInTransaction(tx:SqliteTransaction,root:Ope
                 "VALUES (?,?,?,'managed_channel_parent_approval_expected_v1',?,?)",
                 [SqlParameter.Text(thread.value),SqlParameter.Text(run.value),SqlParameter.Text(parent.value),SqlParameter.Text(payload),
                  SqlParameter.Int64Value(agentUtcMillis())])})
-        tx.execute("UPDATE operations SET state='waiting_approval',revision=revision+1 WHERE id=? AND state='prepared'",[SqlParameter.Text(parent.value)])
-        requireStoreChanged(tx,"live initial parent approval lost its owner");mirrorOperationState(tx,parent,"waiting_approval")}
+        let _ = updateOperationState(tx, parent, OperationState.Prepared, OperationState.WaitingApproval)}
     let phase=match(approval){case None=>ManagedChannelParentPhase.Prepared;case Some(_)=>ManagedChannelParentPhase.WaitingApproval}
     requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,plan,allocate,guard,phase:phase)
     requireManagedChannelPreparedParentMarker(tx,parent,root,run,thread,epoch,plan,allocate,guard)
@@ -297,7 +295,7 @@ func markManagedChannelOwnedParentExecutingInTransaction(tx:SqliteTransaction,ro
     }
     tx.execute("UPDATE operations SET state='executing',revision=revision+1 WHERE id=? AND run_id=? AND state='prepared'",
         [SqlParameter.Text(parent.value),SqlParameter.Text(run.value)])
-    requireStoreChanged(tx,"live parent execution lost its original owner");mirrorOperationState(tx,parent,"executing")
+    requireStoreChanged(tx,"live parent execution lost its original owner")
     requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,plan,allocate,guard,phase:ManagedChannelParentPhase.ExecutingWithoutHandoff)
     journalStreamCheck(guard)
 }
@@ -436,7 +434,6 @@ func requireManagedChannelChildPreparedTuple(tx:SqliteTransaction,root:Operation
     withLivePolicyPlanEncoding(childPlan,allocate,guard,{encoded=>
         requireLivePolicyImmutableEffect(tx,child,run,root.itemId(),childPlan,encoded)
         livePolicyRequireOne(tx,"SELECT 1 FROM derived_operation_admissions a JOIN operations o ON o.id=a.operation_id "+
-            "JOIN operation_state_registers s ON s.operation_id=o.id AND s.state=o.state "+
             "WHERE o.id=? AND o.run_id=? AND o.tool_call_item_id=? AND o.state=? "+
             "AND a.parent_operation_id=? AND a.root_operation_id=? AND a.depth=1 "+
             "AND typeof(a.call_sequence)='integer' AND a.call_sequence=? "+
@@ -774,8 +771,7 @@ func prepareManagedChannelOwnedInvocationInTransaction(tx:SqliteTransaction,root
                 [SqlParameter.Text(thread.value),SqlParameter.Text(run.value),SqlParameter.Text(child.value),SqlParameter.Text(payload),SqlParameter.Int64Value(agentUtcMillis())])
         }finally{owner.close()}
         match(approval){case Some(_)=>
-            tx.execute("UPDATE operations SET state='waiting_approval',revision=revision+1 WHERE id=? AND state='prepared'",[SqlParameter.Text(child.value)])
-            requireStoreChanged(tx,"managed waiting child lost its owner");mirrorOperationState(tx,child,"waiting_approval")
+            let _ = updateOperationState(tx, child, OperationState.Prepared, OperationState.WaitingApproval)
             case None=>()}
     })
     requireManagedChannelChildPreparedTuple(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,requestKey,call.callId,approval,
@@ -835,7 +831,6 @@ func markManagedChannelOwnedChildExecutingInTransaction(tx:SqliteTransaction,roo
     tx.execute("UPDATE operations SET state='executing',revision=revision+1 WHERE id=? AND run_id=? AND state='prepared'",
         [SqlParameter.Text(child.value),SqlParameter.Text(run.value)])
     requireStoreChanged(tx,"live child execution lost its original prepared owner")
-    mirrorOperationState(tx,child,"executing")
     requireManagedChannelChildPreparedTuple(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,
         requestKey,callId,expected,ManagedChannelChildPhase.ExecutingWithoutHandoff,allocate,guard)
     requireManagedChannelOwnedParentSource(tx,root,parent,run,thread,epoch,parentPlan,allocate,guard)
@@ -886,7 +881,7 @@ func recordManagedChannelOwnedChildApprovalInTransaction(tx:SqliteTransaction,ro
                 case None=>objectValue([ValueField("code",textValue("managed_channel.user_rejected"))])
                 case Some(error)=>livePolicyRejectedErrorDetailOwned(error,owner,65536,guard)
             }
-            let receipt=VNextOperationReceipt("receipt-"+child.value,child,OperationOutcome.Rejected,
+            let receipt=OperationReceipt("receipt-"+child.value,child,OperationOutcome.Rejected,
                 detail,nullValue(),agentUtcMillis())
             // This paid typed Error owner remains live while the separate
             // original-pool receipt encoder/writer allocates its own extent.
@@ -897,7 +892,7 @@ func recordManagedChannelOwnedChildApprovalInTransaction(tx:SqliteTransaction,ro
     journalStreamCheck(guard)
 }
 
-func writeManagedChannelReceipt(tx:SqliteTransaction,child:OperationId,run:RunId,thread:ThreadId,receipt:VNextOperationReceipt,
+func writeManagedChannelReceipt(tx:SqliteTransaction,child:OperationId,run:RunId,thread:ThreadId,receipt:OperationReceipt,
     allocate:(Int64)->LogicalJsonOwnerReservation,guard:()->Result<Unit>):Unit{
     if(receipt.operationId.value!=child.value || receipt.receiptId!="receipt-"+child.value){throw IllegalStateException("managed receipt changed its real reserved identity")}
     let owner=allocate(65536)
@@ -920,14 +915,14 @@ func writeManagedChannelReceipt(tx:SqliteTransaction,child:OperationId,run:RunId
             case OperationOutcome.Unknown=>"recovery_required"}
         tx.execute("UPDATE operations SET state=?,revision=revision+1 WHERE id=? AND run_id=? AND state IN ('executing','rejected')",
             [SqlParameter.Text(state),SqlParameter.Text(child.value),SqlParameter.Text(run.value)])
-        requireStoreChanged(tx,"managed receipt lost its actual executing/rejected child");mirrorOperationState(tx,child,state)
+        requireStoreChanged(tx,"managed receipt lost its actual executing/rejected child")
         journalStreamCheck(guard)
     }finally{owner.close()}
 }
 
 func settleManagedChannelOwnedChildInTransaction(tx:SqliteTransaction,root:OperationRootSource,parent:OperationId,
     child:OperationId,run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
-    requestKey:String,callId:String,expected:?ApprovalRequest,receipt:VNextOperationReceipt,
+    requestKey:String,callId:String,expected:?ApprovalRequest,receipt:OperationReceipt,
     allocate:(Int64)->LogicalJsonOwnerReservation,scanActive:()->Result<Unit>,guard:()->Result<Unit>):Unit{
     // Only the source and prepared tuple reads share this validation window.
     // Receipt publication, parent restoration and commit retain the full guard.

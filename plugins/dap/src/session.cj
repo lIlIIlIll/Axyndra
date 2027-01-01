@@ -6,8 +6,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func dapRequire<T>(value: DapResult<T>): T { match (value) { case DapResult.Ok(result) => result; case DapResult.Err(error) => throw error } }
 class SessionReply {

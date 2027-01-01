@@ -2,8 +2,8 @@ package workflow_plugin
 
 import agent_domain.*
 import pure_provider_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure continuation planning consumes a completed ContextRead fact. It does
 // not choose a Root, start a Run, or manufacture a completed delivery Receipt.
@@ -72,7 +72,8 @@ func workflowPeerPreparationRead111(input:AgentValue):AgentValue {
     workflowFields(input,["schema","tool","input"])
     if(workflowText(input,"schema")!="axyndra.primitive-read-query/v1") {
         throw PureProviderError("workflow.peer_read_query_invalid","unknown member preparation query") }
-    if(workflowText(input,"tool")!="hub"){return objectValue([ValueField("peer_read",nullValue())])}
+    let tool=workflowText(input,"tool")
+    if(tool!="hub" && tool!="hub_messages"){return objectValue([ValueField("peer_read",nullValue())])}
     let route=match(workflowHubRoute111(ToolCall("read-data","hub",input.field("input").getOrThrow()))) {
         case Result.Err(error)=>throw PureProviderError(error.code,error.message);case Result.Ok(value)=>value }
     if(httpIntentText(route,"service")!="peer.send"){return objectValue([ValueField("peer_read",nullValue())])}

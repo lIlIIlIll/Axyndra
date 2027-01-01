@@ -10,8 +10,8 @@ import std.env.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func latestJournalApplicationFixture(approval!:ApprovalMode=ApprovalMode.Yolo,maxInputTokens!:Int64=100000):MemoryPolicyFixture{
     // This separate required environment names a genuine newly built v3

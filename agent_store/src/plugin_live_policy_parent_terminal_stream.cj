@@ -1,22 +1,23 @@
 package agent_store
 
 import agent_domain.*
-import std.io.*
+import oros.bytes.ByteView
+import oros.io.Writer
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The pinned node's original writeJson uses the same complete codec visitor
 // and default options as encodeAgentValue. This sink retains no JSON bytes.
 // The pinned stream writer may pass a whole scalar slice/native escaped
 // array; that real temporary is prepaid before writeJson is called.
-private class LivePolicyTerminalHashStream <: OutputStream{
+private class LivePolicyTerminalHashStream <: Writer{
     private let hash=SHA256()
     private let guard:()->Result<Unit>
     private var bytes:Int64=0
     private var finished=false
     init(guard:()->Result<Unit>){this.guard=guard}
-    public func write(value:Array<Byte>):Unit{
+    public func write(value: ByteView): Int64 {
         if(finished || value.size>PLUGIN_DOCUMENT_MAX_BYTES-bytes){
             throw IllegalStateException("terminal output exceeds its original complete JSON bound")}
         journalStreamCheck(guard)
@@ -25,12 +26,12 @@ private class LivePolicyTerminalHashStream <: OutputStream{
             let end=min(value.size,at+65536)
             // Only this fixed sliced overlap is added by the sink. Every
             // original writer byte enters SHA256, including final EOF.
-            let part=value[at..end];hash.write(part);at=end
+            let part=value.slice(at,end-at).toArray();hash.write(part);at=end
             journalStreamCheck(guard)
         }
         bytes=journalStreamAdd(bytes,value.size);journalStreamCheck(guard)
+        value.size
     }
-    public func flush():Unit{journalStreamCheck(guard)}
     func finish(): (Int64,String){
         if(finished){throw IllegalStateException("terminal hash stream already finished")}
         journalStreamCheck(guard);finished=true

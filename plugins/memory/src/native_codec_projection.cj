@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Native business validation over a generic actual structural projection.
 // The producer must have mechanically parsed EVERY original JSON byte with

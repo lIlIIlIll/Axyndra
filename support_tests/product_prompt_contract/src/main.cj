@@ -1,8 +1,8 @@
 package product_prompt_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_core.*
 import agent_domain.*
@@ -197,6 +197,8 @@ private func verifyPromptSessions(product: ProductRuntime, temporary: String, wo
             case Result.Err(error) => ": " + error.code + ": " + error.message
             case _ => "" }
     )
+    let firstEmptyContributions = firstRun.contextSnapshot.contributions().isEmpty()
+    retirePromptRequest(firstRun)
     let stableKey = buildProductPrompt(workspace, "a different dynamic goal", "a different guide", "a different mode").stablePrefixHash
     expect(stableKey != "" && !stableKey.startsWith("axyndra-session-"), "independent stable cache key is not session scoped")
     expect(probe.withLastRequest159({ view =>
@@ -239,7 +241,7 @@ private func verifyPromptSessions(product: ProductRuntime, temporary: String, wo
             !view.systemContains159("checklist.md") &&
             !view.systemContains159("REVIEWER-INSTRUCTIONS") &&
             !view.systemContains159("REFERENCE-MUST-STAY-LAZY") &&
-            firstRun.contextSnapshot.contributions().isEmpty(),
+            firstEmptyContributions,
             "Product advertises bounded Skill metadata without eagerly loading instructions or references"
         )
         view.cacheMatches159(ModelCachePolicy.StablePrefix, stableKey)
@@ -254,6 +256,7 @@ private func verifyPromptSessions(product: ProductRuntime, temporary: String, wo
         modeSystem: "DYNAMIC-MODE-B"
     )
     let secondOutcome = product.client.start(secondRun, { _ => () })
+    retirePromptRequest(secondRun)
     expect(
         secondOutcome.isOk(),
         "second fixture request completes" + match (secondOutcome) {
@@ -271,7 +274,11 @@ private func verifyPromptSessions(product: ProductRuntime, temporary: String, wo
     let skillRun = product.request("$reviewer inspect this change", sessionId: Some(firstSession))
     expect(skillRun.initializeContext && skillRun.contextSnapshot.contributions().isEmpty(),
         "request construction does not perform hidden host resource reads")
-    expect(product.client.start(skillRun, { _ => () }).isOk(), "activated Skill request completes")
+    try {
+        expect(product.client.start(skillRun, { _ => () }).isOk(), "activated Skill request completes")
+    } finally {
+        retirePromptRequest(skillRun)
+    }
     let selected = promptStoredContext(product, skillRun.runId)
     let contribution = promptContribution(selected, "reviewer").getOrThrow()
     expect(contribution.content.contains("REVIEWER-INSTRUCTIONS") && contribution.content.contains("checklist.md:checklist.md") &&

@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let COMPACTION_REFERENCE_LISTS: Array<String> = ["excerpts", "prior", "tools", "read_files", "modified_files", "created_files", "commands", "results", "diagnostics", "unresolved"]
 let COMPACTION_REFERENCE_LIMITS: Array<Int64> = [6, 2, 24, 24, 24, 24, 8, 10, 10, 16]

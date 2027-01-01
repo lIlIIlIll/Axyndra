@@ -13,8 +13,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func hostNetworkPeerSource(): String {
     Path(getVariable("AXYNDRA_MCP_TEST_SERVER").getOrThrow()).parent.join("host_network.py").toString()

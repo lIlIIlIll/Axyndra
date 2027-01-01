@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func nativeContextValidityRecord(id:String,expiresAt:Int64):MemoryV3Record{
     MemoryV3Record(id,MemoryKind.Preference,MemoryScope(MemoryScopeKind.Workspace,key:"/workspace"),"concise", "", "",750,

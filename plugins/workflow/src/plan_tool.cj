@@ -2,8 +2,8 @@ package workflow_plugin
 
 import agent_domain.*
 import pure_provider_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This contribution consumes input data and produces text. It owns no broker
 // service, document intent, capability, source, approval or Receipt.

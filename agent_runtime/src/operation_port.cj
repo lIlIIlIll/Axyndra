@@ -18,7 +18,7 @@ public interface OperationRuntimePort {
     // handed-off wait intent. It neither restores a child owner nor starts it.
     func pluginChildStartReceipt111(source: OperationRootSource, parent: OperationId,
         child: OperationId, run: RunId, thread: ThreadId, epoch: Int64,
-        plan: PluginChildPlanMatch): Result<VNextOperationReceipt> {
+        plan: PluginChildPlanMatch): Result<OperationReceipt> {
         Result.Err(AgentError(AgentErrorKind.PermissionDenied, "child.wait_port_unavailable",
             "this operation port cannot prove the exact completed launch"))
     }
@@ -351,7 +351,7 @@ public interface OperationRuntimePort {
             "Store has no exclusive actual known-ledger parent finalization witness"))}
     func settleManagedChannelOwnedChild(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
-        requestKey:String,callId:String,expected:?ApprovalRequest,receipt:VNextOperationReceipt,
+        requestKey:String,callId:String,expected:?ApprovalRequest,receipt:OperationReceipt,
         scanActive:()->Result<Unit>,guard:()->Result<Unit>):Result<Unit>{
         Result.Err(AgentError(AgentErrorKind.PermissionDenied,"managed_channel.settlement_unavailable","Store cannot settle an actual managed child"))}
     func recordManagedChannelOwnedStop(root:OperationRootSource,parent:OperationId,run:RunId,thread:ThreadId,epoch:Int64,
@@ -424,15 +424,15 @@ public interface OperationRuntimePort {
     // The trusted host supplies a current invocation guard. A serialized
     // plan is insufficient to commit a plugin document. Implementations must
     // run it before the CAS and after Receipt/state writes in the same Tx.
-    func settlePluginRowJournalOperation(runId:RunId,parentOperationId:OperationId,receipt:VNextOperationReceipt,
+    func settlePluginRowJournalOperation(runId:RunId,parentOperationId:OperationId,receipt:OperationReceipt,
         guard:()->Result<Unit>):Result<Unit>{
         Result.Err(AgentError(AgentErrorKind.PermissionDenied,"plugin.row_journal_settle_unavailable","actual row journal settlement unavailable"))}
-    func settlePluginRowJournalOperation(runId:RunId,parentOperationId:OperationId,receipt:VNextOperationReceipt,
+    func settlePluginRowJournalOperation(runId:RunId,parentOperationId:OperationId,receipt:OperationReceipt,
         guard:()->Result<Unit>,participant:?PluginDocumentCommitParticipant,committer:PluginDocumentPayloadCommitter):Result<Unit>{
         Result.Err(AgentError(AgentErrorKind.PermissionDenied,"plugin.row_journal_settle_unavailable","actual row journal append settlement unavailable"))}
 
     func settlePluginDocumentOperation(runId: RunId, parentOperationId: OperationId,
-        receipt: VNextOperationReceipt, guard: () -> Result<Unit>): Result<Unit> {
+        receipt: OperationReceipt, guard: () -> Result<Unit>): Result<Unit> {
         let _ = runId; let _ = parentOperationId; let _ = receipt; let _ = guard
         Result.Err(AgentError(AgentErrorKind.PermissionDenied,
             "plugin.document_commit_unsupported", "document settlement requires the supplied transaction guard"))
@@ -440,7 +440,7 @@ public interface OperationRuntimePort {
     func settleDerivedOperation(
         runId: RunId,
         parentOperationId: OperationId,
-        receipt: VNextOperationReceipt,
+        receipt: OperationReceipt,
         binding: DerivedReceiptBinding
     ): Result<Unit> {
         let _ = runId
@@ -454,7 +454,7 @@ public interface OperationRuntimePort {
         ))
     }
     func settlePluginDocumentOperation(runId: RunId, parentOperationId: OperationId,
-        receipt: VNextOperationReceipt, guard: () -> Result<Unit>, participant: PluginDocumentCommitParticipant): Result<Unit> {
+        receipt: OperationReceipt, guard: () -> Result<Unit>, participant: PluginDocumentCommitParticipant): Result<Unit> {
         Result.Err(AgentError(AgentErrorKind.PermissionDenied, "plugin.document_participant_unsupported",
             "this Operation port cannot consume a host control participant in the canonical document transaction"))
     }
@@ -462,7 +462,7 @@ public interface OperationRuntimePort {
     // addition to the live guard and optional user-control participant. The
     // default port cannot consume it or treat a descriptor as content proof.
     func settlePluginDocumentOperation(runId: RunId, parentOperationId: OperationId,
-        receipt: VNextOperationReceipt, guard: () -> Result<Unit>,
+        receipt: OperationReceipt, guard: () -> Result<Unit>,
         participant: ?PluginDocumentCommitParticipant, committer: PluginDocumentPayloadCommitter): Result<Unit> {
         Result.Err(AgentError(AgentErrorKind.PermissionDenied, "plugin.document_payload_commit_unsupported",
             "this Operation port cannot consume the retained document payload in its canonical transaction"))
@@ -470,7 +470,7 @@ public interface OperationRuntimePort {
     func loadDerivedOperationReceipt(
         operationId: OperationId,
         runId: RunId
-    ): Result<?VNextOperationReceipt> {
+    ): Result<?OperationReceipt> {
         let _ = operationId
         let _ = runId
         Result.Err(AgentError(
@@ -547,13 +547,13 @@ class MemoryDerivedOperationReceiptEntry {
     let operationId: OperationId
     let runId: RunId
     let parentOperationId: OperationId
-    let receipt: VNextOperationReceipt
+    let receipt: OperationReceipt
 
     init(
         operationId: OperationId,
         runId: RunId,
         parentOperationId: OperationId,
-        receipt: VNextOperationReceipt
+        receipt: OperationReceipt
     ) {
         this.operationId = operationId
         this.runId = runId
@@ -941,7 +941,7 @@ public class InMemoryOperationRuntimePort <: OperationRuntimePort {
     public func settleDerivedOperation(
         runId: RunId,
         parentOperationId: OperationId,
-        submitted: VNextOperationReceipt,
+        submitted: OperationReceipt,
         binding: DerivedReceiptBinding
     ): Result<Unit> {
         lock.lock()
@@ -1020,7 +1020,7 @@ public class InMemoryOperationRuntimePort <: OperationRuntimePort {
     public func loadDerivedOperationReceipt(
         operationId: OperationId,
         runId: RunId
-    ): Result<?VNextOperationReceipt> {
+    ): Result<?OperationReceipt> {
         lock.lock()
         try {
             for (entry in derivedReceipts where

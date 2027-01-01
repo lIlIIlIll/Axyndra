@@ -4,8 +4,8 @@ import std.fs.*
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Explicit trusted test authorizer, not a network authentication substitute.
 class ExternalContractAuthorizer <: ExternalIngressAuthorizer {
@@ -164,7 +164,7 @@ func externalOriginApprovalReceiptContract(): Unit {
             fixture.plan, OperationAttemptStage.Executing, Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(
                 ToolResult(fixture.call.callId, objectValue([])))), "external-receipt", agentUtcMillis(),
             expectedRunId: Some(fixture.run), expectedEpoch: Some(fixture.admission.run.epoch)).value().getOrThrow()
-        expect(result.semanticCommit.isSome() && isStoreCommitted(result.semanticCommit.getOrThrow()), "same canonical transaction commits External ToolResult and Receipt")
+        expect(isStoreResolutionCommitted(result), "same canonical transaction commits External ToolResult and Receipt")
         expect(fixture.runtime.finish(RunState.Completed, 1000).isOk() && source.validateLiveSource().isError(),
             "completion invalidates live source even while ingress connection remains open")
         expect(fixture.database.scalarInt("SELECT COUNT(*) FROM operation_receipts") == 1 &&

@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func requireChannelArtifactObservation(transaction: SqliteTransaction, operationId: OperationId, evidence: AgentValue): Unit {
     channelStoreRequire(httpIntentExactFields(evidence, ["schema", "stream", "artifact", "operation_id"]) &&

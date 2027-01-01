@@ -1,12 +1,13 @@
 package agent_host_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 import std.sync.*
-import std.io.*
+import oros.bytes.ByteView
+import oros.io.Writer
 
 // DATA projection only. References are private members of this allocation,
 // never an Operation/Source/permission. The caller passes the actual old bank.
@@ -353,15 +354,15 @@ public class HostProjectionMeasure151 {
 // Exactly the pinned default writer receives each numeric node. The sink
 // keeps only one counter and no scalar bytes; its caller prepays the original
 // writer's buffer/raw-slice and Float64 fallback temporary before construction.
-class HostProjectionScalarCount151 <: OutputStream {
+class HostProjectionScalarCount151 <: Writer {
     var bytes: Int64 = 0
     init() {}
-    public func write(value: Array<Byte>): Unit {
+    public func write(value: ByteView): Int64 {
         if (value.size > LOGICAL_JSON_HARD_BYTES - bytes) {
             throw LogicalJsonPayloadError("projection scalar exceeds original write extent") }
         bytes += value.size
+        value.size
     }
-    public func flush(): Unit { () }
 }
 // No new flat node/recipe/depth ceiling. The accepted original DATA shape is
 // measured completely; its ACTUAL cumulative invoice may exhaust the unchanged

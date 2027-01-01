@@ -22,8 +22,8 @@ import std.sync.*
 import std.time.*
 import workspace_search_extension.*
 import workspace_write_extension.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 type ProductProcessOperations = HostProcessOperations
 
@@ -1035,7 +1035,7 @@ class GrepTool <: ToolExecutor {
                 timeoutMillis: 15000,
                 sandboxMode: ProcessSandboxMode.WorkspaceReadOnly,
                 networkPolicy: Some(prepared.operationPlan.networkPolicy),
-                processLimits: context.budget.processLimits
+                processLimits: context.budget.budget().processLimits
             )
         ) })) {
             case Result.Ok(value) => value
@@ -1201,7 +1201,7 @@ class GlobTool <: ToolExecutor {
                 timeoutMillis: 15000,
                 sandboxMode: ProcessSandboxMode.WorkspaceReadOnly,
                 networkPolicy: Some(prepared.operationPlan.networkPolicy),
-                processLimits: context.budget.processLimits
+                processLimits: context.budget.budget().processLimits
             )
         )) {
             case Result.Ok(value) => value

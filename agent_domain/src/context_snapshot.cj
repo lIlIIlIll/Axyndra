@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The existing Run launch/continuation snapshot, expressed in provider-neutral
 // terms. This codec does not own a catalog, revision, capability or mutable state.

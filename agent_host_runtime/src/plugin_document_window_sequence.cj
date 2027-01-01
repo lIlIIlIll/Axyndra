@@ -9,8 +9,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func hostPrepareWindowDocumentRead(host:HostJavaScriptPluginHost,context:ToolInvocationContext,args:AgentValue):Result<AgentValue>{
     if(!pluginDocumentRowJournalReadRequestValid(args) || httpIntentText(args,"projection_digest")!=contextReadProjectionDigest(context.contextProjection)){

@@ -49,8 +49,8 @@ class ManagedJobLateCleanupAckTests {
                 fixture.product.vnext.javascriptPlugins.instanceGeneration(productRegistryCopyText83(fixture.record.descriptor.copyText(PluginDescriptorText.Namespace))),
                 ApprovalDecision.Approve))
             @Expect(!managedCompleted(Result.Ok(started.outcome)).isError)
-            let budget = ExecutionBudget(maxToolCalls: 16, maxConcurrentTools: 1, maxChildren: 4,
-                maxTotalInputTokens: 2, maxTotalOutputTokens: 2, maxCostMicros: 2)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(16), maxConcurrentTools: 1, maxChildren: 4,
+                maxInputTokens: Some(2), maxOutputTokens: Some(2), maxCostMicros: Some(2)))
             let launch = shellManagedLaunch(fixture, thread.value, "late-ack",
                 "printf ready > late-ack-ready; while :; do sleep 0.01; done; printf forbidden > late-ack-after", budget: budget)
             @Expect(!launch.isError)

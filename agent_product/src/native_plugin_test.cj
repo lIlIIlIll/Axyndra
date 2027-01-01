@@ -9,8 +9,8 @@ import std.env.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The fixture is a separately compiled C executable speaking the public
 // process protocol. No Node runtime or product API is linked into it.

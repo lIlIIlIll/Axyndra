@@ -1,7 +1,7 @@
 package agent_store
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 import agent_domain.*
 import std.convert.*
@@ -48,8 +48,6 @@ public func verifyCompletedPluginDocumentPayloadHistory(transaction: SqliteTrans
             "AND pe.normalized_plan=parent.normalized_plan "+
             "JOIN operation_effect_records ce ON ce.operation_id=child.id AND ce.run_id=r.id AND ce.tool_call_item_id=i.id "+
             "AND ce.normalized_plan=child.normalized_plan "+
-            "JOIN operation_state_registers ps ON ps.operation_id=parent.id AND ps.state=parent.state "+
-            "JOIN operation_state_registers cs ON cs.operation_id=child.id AND cs.state=child.state "+
             "JOIN operation_receipts receipt ON receipt.operation_id=child.id AND receipt.id=ce.reserved_receipt_id "+
             "JOIN operation_receipts pr ON pr.operation_id=parent.id AND pr.id=pe.reserved_receipt_id AND pr.outcome='completed' "+
             "JOIN items result ON result.id=pe.reserved_result_item_id AND result.thread_id=r.thread_id "+

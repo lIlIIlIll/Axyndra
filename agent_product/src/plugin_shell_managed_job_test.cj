@@ -11,8 +11,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Test-only metadata diagnostics; command text and output streams are not printed.
 func shellDiagnosticFacts(f: ShellServiceProductFixture, label: String): Unit {
@@ -64,7 +64,7 @@ func shellManagedInput(command: String): AgentValue {
 
 func shellManagedLaunch(fixture: ShellServiceProductFixture, thread: String, call: String, command: String,
     capabilities!: CapabilitySet = productCapabilities(),
-    budget!: ExecutionBudget = ExecutionBudget(maxToolCalls: 16, maxConcurrentTools: 1, maxChildren: 4)): ToolResult {
+    budget!: ResourceLedger = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(16), maxConcurrentTools: 1, maxChildren: 4))): ToolResult {
     managedCompleted(shellDiagnosticTool(fixture, "managed-launch",
         fixture.product.vnext.executeCanonicalTool(SessionId(thread), capabilities,
             ToolCall(call, fixture.name, shellManagedInput(command)), budget: budget)))
@@ -136,8 +136,8 @@ class PluginShellManagedJobTests {
         let fixture = ShellServiceProductFixture(asyncEnabled: true)
         try {
             @Expect(!managedCompleted(fixture.start("managed-parent")).isError)
-            let budget = ExecutionBudget(maxToolCalls: 16, maxConcurrentTools: 1, maxChildren: 4,
-                maxTotalInputTokens: 2, maxTotalOutputTokens: 2, maxCostMicros: 2)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(16), maxConcurrentTools: 1, maxChildren: 4,
+                maxInputTokens: Some(2), maxOutputTokens: Some(2), maxCostMicros: Some(2)))
             let launch = shellManagedLaunch(fixture, "managed-parent", "same-call",
                 "printf ready > task-ready; while [ ! -f task-release ]; do sleep 0.01; done; printf done > task-effect; printf child-result", budget: budget)
             @Expect(!launch.isError)
@@ -238,7 +238,7 @@ class PluginShellManagedJobTests {
             for (value in productCapabilities().values where value.kind != CapabilityKind.Delegate) { limited.add(value) }
             let refused = enabled.product.vnext.executeCanonicalTool(SessionId("managed-capability"), CapabilitySet(values: limited.toArray()),
                 ToolCall("no-delegate", enabled.name, shellManagedInput("printf forbidden > forbidden")),
-                budget: ExecutionBudget(maxToolCalls: 16, maxConcurrentTools: 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(16), maxConcurrentTools: 1)))
             let _ = shellDiagnosticTool(enabled, "no-delegate", refused)
             // The service was bound to a larger capability domain at startup.
             // Changing it at invocation is a stale identity, not a Delegate grant.
@@ -288,7 +288,7 @@ class PluginShellManagedJobTests {
             @Expect(limitedFixture.childReceipts(), 0)
             let refused = limitedFixture.product.vnext.executeCanonicalTool(SessionId("never-delegated"), ceiling,
                 ToolCall("missing-delegate", limitedFixture.name, shellManagedInput("printf forbidden > forbidden")),
-                budget: ExecutionBudget(maxToolCalls: 16, maxConcurrentTools: 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(16), maxConcurrentTools: 1)))
             let _ = shellDiagnosticTool(limitedFixture, "startup-without-delegate", refused)
             @Expect(match (refused) {
                 case Result.Ok(ToolInvocationResult.Denied(value)) => value.reason.code == "tool.capability_denied"
@@ -321,7 +321,7 @@ class PluginShellManagedJobTests {
             @Expect(!managedCompleted(disabled.start("managed-disabled")).isError)
             let refused = disabled.product.vnext.executeCanonicalTool(SessionId("managed-disabled"), productCapabilities(),
                 ToolCall("disabled", disabled.name, shellManagedInput("printf forbidden > forbidden")),
-                budget: ExecutionBudget(maxToolCalls: 16, maxConcurrentTools: 1))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(16), maxConcurrentTools: 1)))
             let _ = shellDiagnosticTool(disabled, "disabled", refused)
             @Expect(match (refused) {
                 case Result.Ok(ToolInvocationResult.Completed(value)) =>
@@ -348,8 +348,8 @@ class PluginShellManagedJobTests {
         let fixture = ShellServiceProductFixture(asyncEnabled: true)
         try {
             @Expect(!managedCompleted(fixture.start("managed-cancel")).isError)
-            let budget = ExecutionBudget(maxToolCalls: 16, maxConcurrentTools: 1, maxChildren: 4,
-                maxTotalInputTokens: 2, maxTotalOutputTokens: 2, maxCostMicros: 2)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(16), maxConcurrentTools: 1, maxChildren: 4,
+                maxInputTokens: Some(2), maxOutputTokens: Some(2), maxCostMicros: Some(2)))
             let launch = shellManagedLaunch(fixture, "managed-cancel", "cancel",
                 "(while :; do printf x >> heartbeat; sleep 0.02; done) & printf ready > cancel-ready; wait; printf forbidden > after-cancel", budget: budget)
             @Expect(!launch.isError)

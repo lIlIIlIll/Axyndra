@@ -44,10 +44,10 @@
     "StructuredReferenceParityTests.overviewRuneTrimAndLateUnsupportedBlocksMatchWholeReply"
   ],
   "files": {
-    "plugins/compaction/src/checkpoint_policy_test.cj": "9666f01bf2b83a534c74d099de8de971c7b1f6768807d4133854adda966ea2f6",
-    "plugins/compaction/src/checkpoint_protocol_test.cj": "67c5ae2e6670f166613da3c11cf0f8bb26f399e5f97852b4980f53126ba43b09",
-    "plugins/compaction/src/reference_event_test.cj": "0076e068d3d40e90dfdef4f9c8ba3979ca53db3a271a5c10482a087a1fe9244d",
-    "plugins/compaction/src/structured_pages_test.cj": "4df666d64e5a06f751f26e0127831097eef61b02c85d8395316e66075eb4db3a",
-    "plugins/compaction/src/structured_references_test.cj": "f648016e194c9d40df592e5f35420e518ad3a5e1257f9d58ac583e15cdb785a5"
+    "plugins/compaction/src/checkpoint_policy_test.cj": "037421ea0d6dea656ec662d428673dff2da840864c26db39f0b7b09a041f61ef",
+    "plugins/compaction/src/checkpoint_protocol_test.cj": "716ef0ea2d7a103dd14a64f8cb37782648ad6a1a309ef676f913ef6e02d36124",
+    "plugins/compaction/src/reference_event_test.cj": "8a4fe4792f4c8cbffd50e44ae59a6944ab1858938b08166b915a1f7e68611fcc",
+    "plugins/compaction/src/structured_pages_test.cj": "e2b924f56db9dff176a8be1528010e48c0435f36ea40979030212eb76ad66733",
+    "plugins/compaction/src/structured_references_test.cj": "480c9b52dad1ca8206621bb1a87eee33a70eb8b35f3608f563aa24960b5c9eb8"
   }
 }

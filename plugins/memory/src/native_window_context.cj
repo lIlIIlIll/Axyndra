@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Context queries use a separately published typed ContextProvider and
 // actual parentless ContextRead. No ToolCall or prepared Tool parent is

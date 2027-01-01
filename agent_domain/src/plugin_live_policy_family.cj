@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let PLUGIN_LIVE_POLICY_PARENT_SCHEMA="axyndra.plugin-live-policy-parent/v1"
 public let PLUGIN_LIVE_POLICY_CEILING_SCHEMA="axyndra.plugin-live-policy-ceiling/v1"

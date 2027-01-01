@@ -13,8 +13,8 @@ import std.deriving.*
 import std.fs.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let PLUGIN_LIFECYCLE_TOOL = agent_host_runtime.HOST_PLUGIN_LIFECYCLE_TOOL
 

@@ -8,8 +8,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Metadata only: openat2 O_PATH witnesses and verified directory enumeration.
 // No regular-file content is opened here, including at execution revalidation.

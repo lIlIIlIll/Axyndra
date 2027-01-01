@@ -3,8 +3,8 @@ package agent_runtime
 import agent_domain.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Encoded immutable values prevent a caller from changing a lane after its CAS
 // was validated. These are ordinary data, not an executor or capability grant.

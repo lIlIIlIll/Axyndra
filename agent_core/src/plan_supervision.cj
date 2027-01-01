@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A Run may change after compact/fresh. The approved execution identity and
 // its spent attempts are durable and are never inferred from conversation text.

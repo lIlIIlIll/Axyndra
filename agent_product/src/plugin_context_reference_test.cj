@@ -10,8 +10,8 @@ import std.fs.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func lazyContextTestConfig(f: SkillsProviderProductFixture, root: String): Unit {
     sequenceTestConfig(f, [root], ["selected"])
@@ -32,29 +32,28 @@ func lazyContextReceiptCount(f: SkillsProviderProductFixture, tool: String, outc
 // Temporary test-only metadata: never print request/history/file contents.
 func referenceContinuationDiagnostic(f: SkillsProviderProductFixture): Unit {
     try {
-        let rows = f.database.query("SELECT c.revision,c.phase,c.payload,r.skill_snapshot FROM run_continuation_facts c " +
+        let rows = f.database.query("SELECT c.revision,c.phase,c.payload,r.skill_snapshot,c.request_snapshot_digest,s.payload FROM run_continuation_facts c " +
+            "LEFT JOIN run_request_snapshots s ON s.run_id=c.run_id AND s.snapshot_digest=c.request_snapshot_digest " +
             "JOIN runs r ON r.id=c.run_id WHERE r.thread_id=? ORDER BY c.revision",
             [SqlParameter.Text(f.thread.value)])
         for (row in rows) {
-            let durable = decodeDurableRunContinuation(row.required(2))
+            if (row.required(1) == "tombstone") { continue }
+            let durable = decodeRunContinuationFact(
+                row.required(2),
+                requestPayload: row[5],
+                expectedRequestDigest: row[4]
+            )
             let actualContext = decodeStoredValue(row.required(3))
-            let snapshot = optionalRunRequestSnapshotFromDurableContinuation(durable)
             println("REFERENCE_PROJECTION_DIAGNOSTIC revision=" + row.required(0) + " phase=" + row.required(1) +
                 " continuation_sha=" + durable.digest + " current_context_sha=" + modelPolicySha256Text(canonicalAgentValue(actualContext)))
-            for (field in ["attempt_id", "pending_operation_id", "pending_approval_id", "composition_snapshot_id"]) {
-                let value = decodeStoredValue(row.required(2)).field(field)
-                match (value) { case Some(item) => println("REFERENCE_PROJECTION_ID revision=" + row.required(0) +
-                    " field=" + field + " sha=" + modelPolicySha256Text(canonicalAgentValue(item)))
-                    case None => () }
-            }
-            match (snapshot) {
-                case Some(request) =>
-                    // Same fixed request-binding fields as persistence; hashes only.
-                    for (field in ["kind", "run_id", "session_id", "model", "prompt", "system", "thinking", "capabilities",
-                        "budget", "approval_mode", "auto_retry", "service_tier", "pricing", "image_inputs", "structured_output",
+            match (durable.request) {
+                case Some(req) =>
+                    let encoded = encodeRunRequestSnapshot(req)
+                    for (field in ["model", "prompt", "system", "thinking", "capabilities",
+                        "initial_budget", "approval_mode", "auto_retry", "service_tier", "pricing", "image_inputs", "structured_output",
                         "cache_policy", "cache_key", "parallel_tool_calls", "requested_policy", "model_capabilities_snapshot",
-                        "resolver_version", "skill_stack", "context_window", "provider_safety_margin", "tool_context", "execution_lane_id", "approval"]) {
-                        match (request.field(field)) {
+                        "resolver_version", "context_snapshot_payload", "context_window", "provider_safety_margin", "tool_context_payload"]) {
+                        match (encoded.field(field)) {
                             case Some(value) => println("REFERENCE_PROJECTION_FIELD revision=" + row.required(0) +
                                 " field=" + field + " sha=" + modelPolicySha256Text(canonicalAgentValue(value)))
                             case None => ()
@@ -69,15 +68,17 @@ func referenceContinuationDiagnostic(f: SkillsProviderProductFixture): Unit {
 // Both the UI handoff and repository must retain the same post-cut data.
 func referenceApprovalContext(f: SkillsProviderProductFixture, approval: ApprovalRequest): String {
     let stored = lifecycleTestRequire(f.product.pendingContinuation(SessionId(f.thread.value))).getOrThrow()
-    @Expect(stored.approval.operationId.value, approval.operationId.value)
-    @Expect(stored.approval.callId, approval.callId)
-    @Expect(stored.approval.argumentHash, approval.argumentHash)
+    let storedApproval = stored.approvalCheckpoint().getOrThrow().request
+    @Expect(storedApproval.operationId.value, approval.operationId.value)
+    @Expect(storedApproval.callId, approval.callId)
+    @Expect(storedApproval.argumentHash, approval.argumentHash)
     let rows = f.database.query("SELECT skill_snapshot FROM runs WHERE id=? AND state='waiting_approval'",
         [SqlParameter.Text(stored.runId.value)])
     @Expect(rows.size, 1)
+    let sessionId = SessionId(f.thread.value)
     let actual = canonicalAgentValue(decodeStoredValue(rows[0].required(0)))
-    @Expect(canonicalAgentValue(stored.contextSnapshotPayload), actual)
-    let prior = lifecycleTestRequire(f.product.continuationRequest(stored, None))
+    @Expect(canonicalAgentValue(stored.request.getOrThrow().contextSnapshotPayload), actual)
+    let prior = lifecycleTestRequire(f.product.continuationRequest(stored, sessionId, None))
     let snapshot = lifecycleTestRequire(f.product.client.find(stored.runId))
     let retained = lifecycleTestRequire(f.product.currentApprovalRequest(prior, snapshot, approval))
     @Expect(canonicalAgentValue(contextSnapshotValue(retained.contextSnapshot)), actual)
@@ -86,9 +87,9 @@ func referenceApprovalContext(f: SkillsProviderProductFixture, approval: Approva
         approval.capability, sessionId: approval.sessionId, argumentHash: approval.argumentHash)
     @Expect(f.product.currentApprovalRequest(prior, snapshot, wrongCall).isError())
     @Expect(f.product.currentApprovalRequest(prior,
-        RunSnapshot(RunId("not-the-current-run"), stored.sessionId, RunState.WaitingApproval), approval).isError())
+        RunSnapshot(RunId("not-the-current-run"), sessionId, RunState.WaitingApproval), approval).isError())
     @Expect(f.product.currentApprovalRequest(prior,
-        RunSnapshot(stored.runId, stored.sessionId, RunState.Cancelled), approval).isError())
+        RunSnapshot(stored.runId, sessionId, RunState.Cancelled), approval).isError())
     let epoch = f.database.query("SELECT epoch FROM runs WHERE id=?", [SqlParameter.Text(stored.runId.value)])[0].required(0)
     f.database.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", [SqlParameter.Text(stored.runId.value)])
     try { @Expect(f.product.currentApprovalRequest(prior, snapshot, approval).isError()) }

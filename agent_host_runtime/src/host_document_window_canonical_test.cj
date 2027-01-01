@@ -10,8 +10,8 @@ import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // These contracts exercise the actual canonical Runtime/SQLite/Host file
 // owners. The fixture does not simulate a Source, instantiate a read proof,
@@ -152,8 +152,10 @@ class WindowCanonicalFixture{
             CanonicalToolCallId(attempt.call.callId),attempt.plan,OperationAttemptStage.Executing,
             Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(attempt.call.callId,value))),
             reserved[0].required(0),13,expectedRunId:Some(active.runId),expectedEpoch:Some(active.epoch)))
-        if(resolved.semanticCommit.isNone() || !windowCanonicalCommitted(resolved.semanticCommit.getOrThrow())){
-            throw IllegalStateException("actual window Receipt and semantic result did not commit")}
+        match (resolved) {
+            case OperationResolutionOutcome.Committed(_, _, _) => ()
+            case _ => throw IllegalStateException("actual window Receipt and semantic result did not commit")
+        }
         windowCanonicalRequire(store.loadContextReadFact(attempt.operation,active.runId))
     }
     func manifest():ContextReadFact{

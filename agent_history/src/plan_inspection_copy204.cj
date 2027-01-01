@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Independent DATA copy. A page may take this payment; a closed callback
 // consumer returns it only after its entire borrowed helper has returned.

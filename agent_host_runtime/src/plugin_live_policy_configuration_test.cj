@@ -4,8 +4,8 @@ import agent_domain.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func liveProfileTestPackage():String{"sha256:"+modelPolicySha256Text("live-profile-package")}
 private func liveProfileTestCeiling():AgentValue{

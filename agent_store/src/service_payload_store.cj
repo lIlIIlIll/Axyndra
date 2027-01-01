@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This check runs inside the SAME transaction as canonical operation changes.
 // An artifacts row only proves registered content metadata. The exact staged

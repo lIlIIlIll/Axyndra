@@ -3,8 +3,8 @@ package ast_plugin
 import std.env.*
 import std.fs.*
 import process4cj.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let AST_PLUGIN_FRAME_BYTES: Int64 = 262144
 let AST_PLUGIN_INPUT_BYTES: Int64 = 16384

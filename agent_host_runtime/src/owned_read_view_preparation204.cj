@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_plugin_registry.*
 import tool_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is DATA custody only. The actual ready Registry descriptor pays the
 // header before the transport/response can exist. An unknown producer keeps

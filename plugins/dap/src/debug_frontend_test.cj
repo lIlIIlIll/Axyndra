@@ -2,8 +2,8 @@ package dap_plugin
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func debugTestSnapshot(): JsonNode {
     parseUnifiedJson("{\"status\":\"stopped\",\"threadId\":7,\"frameId\":41,\"instructionPointerReference\":\"0x1000\"}")

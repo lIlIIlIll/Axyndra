@@ -4,8 +4,8 @@ import std.fs.*
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func directDerivedOperationAdmissionContract(): Unit {
     directDerivedOperationAdmissionFor("host.process.readonly")
@@ -54,14 +54,14 @@ func preparedFailureCommitContract(scenario: String): Unit {
             let stage = if (scenario == "budget") {
                 OperationAttemptStage.Prepared
             } else { OperationAttemptStage.Executing }
-            let budget = ExecutionBudget(maxToolCalls: 1)
+            let budget = ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1)))
             budget.reserve(BudgetCharge(toolCalls: 1)).value().getOrThrow()
             let budgetError = budget.reserve(BudgetCharge(toolCalls: 1)).error().getOrThrow()
             let resolved = runtime.resolveOperation(ItemId("prepared-result"), operation, callId, plan, stage,
                 Result<ToolInvocationResult>.Err(budgetError),
                 "prepared-receipt", 13, expectedRunId: Some(run), expectedEpoch: Some(active.epoch))
                 .value().getOrThrow()
-            expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()),
+            expect(isStoreResolutionCommitted(resolved),
                 scenario + " commits a canonical paired ToolResult with its Receipt")
             let rows = database.query("SELECT o.state,r.outcome,r.verification FROM operations o " +
                 "JOIN operation_receipts r ON r.operation_id=o.id WHERE o.id='prepared-operation'")
@@ -97,8 +97,7 @@ func preparedFailureCommitContract(scenario: String): Unit {
                 ThreadItemDraft(ItemId("prepared-result"), ThreadItemContent.ToolResult(callId, operation,
                     "prepared-receipt", objectValue([]), outcome != OperationOutcome.Completed),
                     ItemProvenance("operation", runId: Some(run), operationId: Some(operation)))),
-                VNextOperationReceipt("prepared-receipt", operation, outcome, objectValue([]), verification, 13),
-                "running")
+                OperationReceipt("prepared-receipt", operation, outcome, objectValue([]), verification, 13))
             expect(match (rejected) {
                 case SemanticCommitDecision.Rejected(_) => true
                 case _ => false
@@ -196,7 +195,7 @@ func directDerivedOperationAdmissionFor(serviceName: String): Unit {
             "Direct request replay retains its original admitted Operation identity")
         store.markExecuting(child, run, childPlan, 13, false).value().getOrThrow()
         store.markExecutionHandoff(child, run, thread, 14).value().getOrThrow()
-        match (settleFixtureDerived(store, child, childPlan, run, parent, VNextOperationReceipt("receipt-" + child.value, child,
+        match (settleFixtureDerived(store, child, childPlan, run, parent, OperationReceipt("receipt-" + child.value, child,
             OperationOutcome.Completed, objectValue([]), objectValue([]), 15))) {
             case Result.Ok(_) => ()
             case Result.Err(error) => throw IllegalStateException(error.describe())

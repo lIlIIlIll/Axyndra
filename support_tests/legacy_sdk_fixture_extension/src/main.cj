@@ -2,8 +2,8 @@ package legacy_sdk_fixture_extension
 
 import agent_sdk.*
 import legacy_extension_sdk.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func fixtureExtensionManifest(): String {
     """

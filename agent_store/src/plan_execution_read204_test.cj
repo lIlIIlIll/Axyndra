@@ -8,8 +8,8 @@ import std.convert.*
 import std.env.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func paidPlanReadContract204(): PlanContract {
     let args = objectValue([ValueField("path", textValue("/workspace/source"))])

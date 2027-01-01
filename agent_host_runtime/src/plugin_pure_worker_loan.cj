@@ -5,8 +5,8 @@ import agent_extension_runtime.*
 import tool_runtime.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only the actual captured host method constructs a loan. It has no registry,
 // Host generation, Runtime, Source, file, SQL, permission or callback API.

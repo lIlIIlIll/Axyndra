@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Caller has retained the actual original prepared child and its reviewed
 // approval, not a Native decision or a capability synthesized from a ceiling.
@@ -76,7 +76,6 @@ func markPluginLivePolicyChildExecutingInTransaction(tx:SqliteTransaction,root:O
     tx.execute("UPDATE operations SET state='executing',revision=revision+1 WHERE id=? AND run_id=? AND state='prepared'",
         [SqlParameter.Text(child.value),SqlParameter.Text(run.value)])
     requireStoreChanged(tx,"live child execution lost its original prepared owner")
-    mirrorOperationState(tx,child,"executing")
     requireLivePolicyChildPreparedTuple(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,
         requestKey,callId,expected,LivePolicyChildPhase.ExecutingWithoutHandoff,allocate,guard)
     requirePluginLivePolicyParentSource(tx,root,parent,run,thread,epoch,parentPlan,allocate,guard,

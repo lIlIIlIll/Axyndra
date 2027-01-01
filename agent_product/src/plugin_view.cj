@@ -2,8 +2,8 @@ package agent_product
 
 import agent_domain.*
 import agent_host_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func queryProductPluginView(runtime: ProductRuntime, route: String, context: AgentValue,
     input: AgentValue, thread: ThreadId, cancellation: CancellationToken, requestId: String): Result<HostPluginViewResult> {

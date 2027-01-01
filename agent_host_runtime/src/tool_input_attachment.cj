@@ -7,8 +7,8 @@ import agent_store.*
 import tool_runtime.*
 import std.collection.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A private allocation/file owner, never a Source or a replayable attachment
 // grant. The existing Host retains it BEFORE opening a file or copying input.
@@ -94,7 +94,7 @@ class HostToolInputAttachmentSession {
             return hostPluginResourceError("input_attachment.owner_closed", "actual input owner is closed")
         }
         match (context.cancellation.check()) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
-        if (context.budget.deadlineMillis > 0 && agentUtcMillis() >= context.budget.deadlineMillis) {
+        if (ledgerDeadlineMillis(context.budget) > 0 && agentUtcMillis() >= ledgerDeadlineMillis(context.budget)) {
             return Result.Err(AgentError(AgentErrorKind.Cancelled, "input_attachment.deadline", "actual input owner deadline elapsed"))
         }
         Result.Ok(())

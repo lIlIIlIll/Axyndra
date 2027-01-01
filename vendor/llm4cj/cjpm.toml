@@ -1,0 +1,10 @@
+[package]
+name = "llm4cj"
+version = "0.2.0"
+cjc-version = "1.3.0"
+description = "Provider-neutral wire codecs, Oros JSON build"
+output-type = "static"
+compile-option = "-O2"
+
+[dependencies]
+oros = { path = "../oros/src/core", output-type = "static" }

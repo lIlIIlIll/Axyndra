@@ -7,8 +7,8 @@ import agent_domain.*
 import agent_extension_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // No provider names, endpoint defaults or environment discovery belong here.
 // The native executable computes pure request data; the operator configuration
@@ -44,7 +44,7 @@ public func hostPreparePluginHttpInvocation(
     )
     let result = match (host.invoke(namespace, tool, stringifyUnifiedJson(arguments),
         identity: identity, cancellation: context.cancellation,
-        processLimits: context.budget.processLimits, timeoutMillis: 5000,
+        processLimits: context.budget.budget().processLimits, timeoutMillis: 5000,
         expectedInstanceGeneration: generation,
         authorityScope: "pure-prepare:" + configuration.digest)) {
         case Result.Ok(value) => value

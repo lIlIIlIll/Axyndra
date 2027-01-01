@@ -4,8 +4,8 @@ import agent_domain.*
 import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure proposals only. Current document, time and usage facts are supplied by
 // the Host; no repository, Run, model loop or permission is held by this worker.

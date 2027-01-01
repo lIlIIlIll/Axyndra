@@ -6,8 +6,8 @@ import std.convert.*
 import skill_runtime.*
 import std.collection.*
 import std.env.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let SKILLS_FRAME_BYTES: Int64 = 262144
 let SKILLS_QUERY_BYTES: Int64 = 65536

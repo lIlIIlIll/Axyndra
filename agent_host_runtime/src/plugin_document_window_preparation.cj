@@ -8,8 +8,8 @@ import std.collection.*
 import std.convert.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func hostCanonicalizeWindowDocument(host:HostJavaScriptPluginHost,operations:OperationRuntimePort,
     configuration:HostPluginDocumentConfiguration,namespace:String,tool:String,generation:UInt64,

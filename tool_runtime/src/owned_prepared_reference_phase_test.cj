@@ -5,8 +5,8 @@ import agent_runtime.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real original-bank data-only owner. No physical FD/Source/Receipt/User
 // decision/Known/installed Host executor is simulated by these controls.

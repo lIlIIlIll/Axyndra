@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.deriving.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 @Derive[Equatable]
 public enum HostServiceAction { Start | Refresh | Stop }

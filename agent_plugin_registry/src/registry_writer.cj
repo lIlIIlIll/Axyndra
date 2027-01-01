@@ -3,6 +3,7 @@ package agent_plugin_registry
 import std.collection.*
 import std.convert.*
 import std.fs.*
+import std.time.*
 
 foreign func axyndra_registry_writer_acquire(directory: CString): Int64
 foreign func axyndra_registry_reader_acquire(directory: CString): Int64
@@ -68,22 +69,40 @@ class PluginRegistryWriterFence {
         let directories = if (workspace == "" || workspace == user) { [user] }
             else if (workspace < user) { [workspace, user] } else { [user, workspace] }
         try {
-            for (directory in directories) {
-                let handle = unsafe {
-                    let raw = LibC.mallocCString(directory)
-                    try { if (shared) { axyndra_registry_reader_acquire(raw) }
-                        else { axyndra_registry_writer_acquire(raw) } } finally { LibC.free(raw) }
+            let maxAttempts: Int64 = if (shared) { 1 } else { 15 }
+            var attempt: Int64 = 0
+            while (true) {
+                var busy = false
+                for (directory in directories) {
+                    let handle = unsafe {
+                        let raw = LibC.mallocCString(directory)
+                        try { if (shared) { axyndra_registry_reader_acquire(raw) }
+                            else { axyndra_registry_writer_acquire(raw) } } finally { LibC.free(raw) }
+                    }
+                    // Unsafe storage ancestry is a failed write, even when the
+                    // Native fence rejects it before the first mutation. Readers
+                    // and execution snapshots retain their own fence errors.
+                    if (!shared && (handle == -20 || handle == -40)) {
+                        throw PluginRegistryWriteError("plugin.lock_write_failed",
+                            "registry storage path is not a real directory, errno=" + (-handle).toString())
+                    }
+                    // Bounded backoff against brief passive monitor reader polls
+                    // (~0.2ms LOCK_SH); real writers and active execution leases
+                    // remain held longer and still fail closed with plugin.registry_busy.
+                    if (!shared && handle == -11 && attempt + 1 < maxAttempts) {
+                        for (acquired in handles) { unsafe { axyndra_registry_writer_release(acquired) } }
+                        handles.clear()
+                        workspaceHandle = -1
+                        busy = true
+                        break
+                    }
+                    pluginRegistryNativeFailure(handle)
+                    handles.add(handle)
+                    if (directory == workspace) { workspaceHandle = handle }
                 }
-                // Unsafe storage ancestry is a failed write, even when the
-                // Native fence rejects it before the first mutation. Readers
-                // and execution snapshots retain their own fence errors.
-                if (!shared && (handle == -20 || handle == -40)) {
-                    throw PluginRegistryWriteError("plugin.lock_write_failed",
-                        "registry storage path is not a real directory, errno=" + (-handle).toString())
-                }
-                pluginRegistryNativeFailure(handle)
-                handles.add(handle)
-                if (directory == workspace) { workspaceHandle = handle }
+                if (!busy) { break }
+                attempt += 1
+                sleep(Duration.millisecond * 2)
             }
         } catch (error: Exception) { close(); throw error }
     }

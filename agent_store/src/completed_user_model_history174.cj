@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let COMPLETED_USER_HEADER174="completed_user_model_history174_v1"
 let COMPLETED_USER_CELL174="completed_user_model_cell174_v1:"
@@ -236,7 +236,7 @@ func completedUserVisitOriginal174(tx: SqliteTransaction,item: ThreadItem,anchor
     completedUserVisitTable174(tx,"runs"," FROM runs WHERE thread_id=? AND turn_id=?",args,state,target,payment)
     let runs="SELECT id FROM runs WHERE thread_id=? AND turn_id=?"
     for (table in ["model_attempts","operations","run_model_usage","run_journal","app_run_events",
-        "app_run_event_heads","run_continuations","run_continuation_facts","legacy_run_continuation_imports",
+        "app_run_event_heads","run_request_snapshots","run_continuations","run_continuation_facts",
         "run_lane_bindings","run_composition_bindings","step_records","lane_run_admissions"]) {
         completedUserVisitTable174(tx,table," FROM "+table+" WHERE run_id IN ("+runs+")",args,state,target,payment)
     }
@@ -252,7 +252,7 @@ func completedUserVisitOriginal174(tx: SqliteTransaction,item: ThreadItem,anchor
     for (table in ["model_decision_blocks","model_decision_usage","canonical_decision_items","decision_operations"]) {
         completedUserVisitTable174(tx,table," FROM "+table+" WHERE decision_id IN ("+decisions+")",args,state,target,payment)
     }
-    for (table in ["operation_receipts","operation_effect_records","operation_state_registers","derived_operation_admissions","approvals"]) {
+    for (table in ["operation_receipts","operation_effect_records","derived_operation_admissions","approvals"]) {
         completedUserVisitTable174(tx,table," FROM "+table+" WHERE operation_id IN (SELECT id FROM operations WHERE run_id IN ("+runs+"))",args,state,target,payment)
     }
     completedUserVisitTable174(tx,"context_manifests"," FROM context_manifests WHERE step_id IN (SELECT id FROM step_records WHERE run_id IN ("+runs+"))",args,state,target,payment)
@@ -271,10 +271,6 @@ func completedUserVisitOriginal174(tx: SqliteTransaction,item: ThreadItem,anchor
     let laneArgs=[args[0],args[0],args[1],args[0],args[1],args[0],args[1],args[0]]
     completedUserVisitTable174(tx,"lanes"," FROM lanes WHERE thread_id=? AND lane_id IN ("+laneClosure+")",
         laneArgs,state,target,payment)
-    // The outbox stores commit identity rather than a Run FK. Its actual
-    // continuation facts bind precisely the original Run commit sequences.
-    completedUserVisitTable174(tx,"app_event_outbox"," FROM app_event_outbox WHERE thread_id=? AND commit_sequence IN "+
-        "(SELECT commit_sequence FROM run_continuation_facts WHERE run_id IN ("+runs+"))",[args[0],args[0],args[1]],state,target,payment)
     completedUserVisitPromptArtifacts174(tx,args,runs,state,target,payment)
     if (state.originDigest=="" || completedUserCount174(tx,"SELECT COUNT(*) FROM runs WHERE thread_id=? AND turn_id=?",args)!=anchor.count ||
         completedUserCount174(tx,"SELECT COALESCE(MAX(epoch),0) FROM runs WHERE thread_id=? AND turn_id=?",args)!=anchor.epoch) {

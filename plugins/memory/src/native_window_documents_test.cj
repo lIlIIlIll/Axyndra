@@ -6,8 +6,8 @@ import std.collection.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func nativeWindowManifest(headers:Array<AgentValue>):AgentValue {
     objectValue([ValueField("schema",textValue("axyndra.opaque-row-journal-manifest/v1")),ValueField("layout",textValue("opaque-fact-events-v3")),

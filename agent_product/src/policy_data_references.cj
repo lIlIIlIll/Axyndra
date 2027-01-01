@@ -5,8 +5,8 @@ import agent_extension_runtime.reserveNativeObservationBuffer
 import std.collection.*
 import std.convert.*
 import std.io.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Query-local DATA, not an Artifact/operation registry. All strings are host
 // captured immutable values. A provider can select already supplied data and

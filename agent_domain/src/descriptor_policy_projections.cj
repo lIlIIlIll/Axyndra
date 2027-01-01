@@ -1,8 +1,9 @@
 package agent_domain
 
-import std.io.*
-import yjson.*
-import yjson_support.*
+import oros.bytes.ByteView
+import oros.io.Writer
+import oros.json.*
+import json_support.*
 
 // These are the ordinary Domain decoders, not a second policy evaluator. The
 // optional SDK resolver cannot supply a raw-data callback. Its typed results
@@ -114,16 +115,16 @@ private class ReadViewInputTooLarge <: Exception {
     init() { super("frozen read-view input exceeds its private bound") }
 }
 
-private class ReadViewInputBuffer <: OutputStream {
+private class ReadViewInputBuffer <: Writer {
     private let destination: Array<Byte>
     var size: Int64 = 0
     init(destination: Array<Byte>) { this.destination = destination }
-    public func write(part: Array<Byte>): Unit {
+    public func write(part: ByteView): Int64 {
         if (part.size > HOST_READ_VIEW_INPUT_BYTES - size) { throw ReadViewInputTooLarge() }
-        if (part.size <= destination.size - size) { part.copyTo(destination, 0, size, part.size) }
+        if (part.size <= destination.size - size) { part.copyTo(destination, destinationOffset: size) }
         size += part.size
+        part.size
     }
-    public func flush(): Unit {}
 }
 
 // Never publish the encoder's source-backed slices. A short destination only

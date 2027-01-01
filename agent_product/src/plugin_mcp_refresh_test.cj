@@ -7,13 +7,13 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func mcpRefresh(fixture: McpProductFixture, thread: String,
     decision!: ApprovalDecision = ApprovalDecision.Approve): Result<ToolInvocationResult> {
     fixture.product.refreshPluginService(SessionId(thread), productRegistryCopyText83(fixture.record.descriptor.copyText(PluginDescriptorText.Namespace)), "stdio",
-        approvalDecision: decision, budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+        approvalDecision: decision, budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
 }
 func mcpRefreshRevision(fixture: McpProductFixture, thread: String): Int64 {
     for (status in fixture.product.pluginServiceStatuses() where lifecycleText(status, "target_thread_id") == thread) {
@@ -114,7 +114,7 @@ class PluginMcpRefreshTests {
             @Expect(managedRejected(fixture.call("refresh-target", "retired-name")))
             let result = managedCompleted(fixture.product.vnext.executeCanonicalTool(SessionId("refresh-target"), productCapabilities(),
                 ToolCall("after-refresh", mcpRefreshName(fixture), objectValue([])),
-                budget: ExecutionBudget(maxToolCalls: 2, maxConcurrentTools: 1)))
+                budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(2), maxConcurrentTools: 1))))
             @Expect(!result.isError)
             fixture.awaitCalls(2)
             let latest = fixture.database.query("SELECT o.normalized_plan FROM operations o JOIN derived_operation_admissions a ON a.operation_id=o.id " +

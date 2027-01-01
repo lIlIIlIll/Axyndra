@@ -7,7 +7,7 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 func contextValidityProductSnapshot(deadline: Int64): InvocationContextProjection {
     InvocationContextProjection(contributions: [InvocationContextContribution("fixture", "expiring", "frozen:fixture",

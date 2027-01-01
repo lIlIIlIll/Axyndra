@@ -9,8 +9,8 @@ import agent_runtime.*
 import tool_runtime.*
 import agent_extension_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func registerPluginDocumentService(catalog: ToolCatalog): Result<Unit> {
     agent_host_runtime.hostRegisterPluginDocumentService(catalog)

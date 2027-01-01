@@ -2,8 +2,8 @@ package agent_product
 
 import agent_domain.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Advisory checks are intentionally separate from contract structural
 // validation and from executed verification evidence. Matching a known risky

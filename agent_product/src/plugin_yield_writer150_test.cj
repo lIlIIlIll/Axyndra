@@ -7,8 +7,8 @@ import tool_runtime.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func yieldWriterMount150(f: WorkflowChildFixture111): Unit {
     @Expect(f.product.setPluginEnabled(f.namespace,false).isOk())

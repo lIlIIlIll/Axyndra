@@ -1,8 +1,8 @@
 package artifact_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_runtime.*
 import agent_domain.*
@@ -409,7 +409,10 @@ private func runArtifactTools(root: String, workspaceRoot: String, database: Sql
     let approval = app.approval().getOrThrow()
     let marker = Path(workspaceRoot + "/eval-count.txt")
     expect(!exists(marker), "oversized Eval cannot execute before its own approval")
-    app.decide(approval.operationId.value, ApprovalDecision.Approve).value().getOrThrow()
+    match (app.decide(approval.operationId.value, ApprovalDecision.Approve)) {
+        case Result.Ok(_) => ()
+        case Result.Err(error) => throw IllegalStateException("approved Eval decide failed: " + error.describe())
+    }
     for (item in SqliteThreadCommitSink(database).loadThread(ThreadId(evalThread.value)).items) {
         match (item.content) {
             case ThreadItemContent.ToolResult(id, _, _, envelope, isError) => if (id.value == "eval-large") {

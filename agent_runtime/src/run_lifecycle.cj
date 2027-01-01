@@ -116,18 +116,26 @@ public func legalRunTransition(from: RunState, to: RunState): Bool {
              (RunState.Created, RunState.RecoveryRequired) |
              (RunState.Running, RunState.WaitingApproval) |
              (RunState.Running, RunState.WaitingExternal) |
+             (RunState.Running, RunState.Suspended) |
              (RunState.Running, RunState.Cancelling) |
              (RunState.Running, RunState.Completed) |
              (RunState.Running, RunState.Failed) |
              (RunState.Running, RunState.RecoveryRequired) |
              (RunState.WaitingApproval, RunState.Running) |
+             (RunState.WaitingApproval, RunState.Suspended) |
              (RunState.WaitingApproval, RunState.Cancelling) |
              (RunState.WaitingApproval, RunState.Failed) |
              (RunState.WaitingApproval, RunState.RecoveryRequired) |
              (RunState.WaitingExternal, RunState.Running) |
+             (RunState.WaitingExternal, RunState.Suspended) |
              (RunState.WaitingExternal, RunState.Cancelling) |
              (RunState.WaitingExternal, RunState.Failed) |
              (RunState.WaitingExternal, RunState.RecoveryRequired) |
+             (RunState.Suspended, RunState.Running) |
+             (RunState.Suspended, RunState.Cancelling) |
+             (RunState.Suspended, RunState.Cancelled) |
+             (RunState.Suspended, RunState.Failed) |
+             (RunState.Suspended, RunState.RecoveryRequired) |
              (RunState.Cancelling, RunState.Cancelled) |
              (RunState.Cancelling, RunState.Failed) |
              (RunState.Cancelling, RunState.RecoveryRequired) => true
@@ -310,7 +318,8 @@ public class RunScope <: OwnedTaskReturnWitness113 {
     // synchronously observe this exact Future after resource cleanup ACK.
     public func ownWithJoin(name: String, future: Future<Unit>,
         blocksModelBoundary!: Bool = false): Result<RunTaskJoin> {
-        if (name.trimAscii() == "") {
+        let trimmed = name.trimAscii()
+        if (trimmed == "") {
             return Result.Err(AgentError(
                 AgentErrorKind.InvalidInput,
                 "run.task_name_empty",
@@ -326,14 +335,14 @@ public class RunScope <: OwnedTaskReturnWitness113 {
                     "run scope no longer accepts owned work"
                 ))
             }
-            for (task in tasks where task.name == name) {
+            for (task in tasks where task.name == trimmed) {
                 return Result.Err(AgentError(
                     AgentErrorKind.Conflict,
                     "run.duplicate_owned_task",
                     "run scope already owns a task with this name"
                 ))
             }
-            let task = OwnedRunTask(name.trimAscii(), future, blocksModelBoundary)
+            let task = OwnedRunTask(trimmed, future, blocksModelBoundary)
             tasks.add(task)
             // Future.tryGet() is not a safe liveness probe for work blocked in
             // a foreign/native call: some runtime implementations wait on the
@@ -384,14 +393,32 @@ public class RunScope <: OwnedTaskReturnWitness113 {
     // Cancellation, finally/completed flags and a quarantined report are not
     // return witnesses. No tryGet/native completion lock is queried here.
     public func allOwnedProducersReturned113(): Bool {
+        let snapshot: Array<OwnedRunTask>
         lock.lock()
         try {
             if (!joined || joining) { return false }
-            for (task in tasks) {
-                if (!task.completeReturnWitness113()) { return false }
-            }
-            true
+            snapshot = tasks.toArray()
         } finally { lock.unlock() }
+        // Never hold RunScope.lock while waiting for observer return witnesses.
+        for (task in snapshot) {
+            if (!task.completeReturnWitness113()) { return false }
+        }
+        true
+    }
+
+    // Releases parent cancellation registration when a Run fails to start or
+    // resume before any owned task is spawned.
+    public func close(): Unit {
+        lock.lock()
+        try {
+            if (joining || joined) { return }
+            joined = true
+            for (child in childSources) { child.close() }
+            childSources.clear()
+            source.close()
+        } finally {
+            lock.unlock()
+        }
     }
 
     public func join(timeoutMillis: Int64): RunJoinReport {
@@ -448,80 +475,4 @@ func hasPending(tasks: Array<OwnedRunTask>): Bool {
         if (!settled) { return true }
     }
     false
-}
-
-public class RunLifecycle {
-    public let machine: RunStateMachine
-    public let scope: RunScope
-
-    public init(
-        deadlineMillis!: Int64 = 0,
-        parent!: ?CancellationToken = None,
-        initialState!: RunState = RunState.Created,
-        transitionSequence!: Int64 = 0
-    ) {
-        machine = RunStateMachine(initial: initialState, sequence: transitionSequence)
-        scope = RunScope(deadlineMillis: deadlineMillis, parent: parent)
-    }
-
-    public func start(): Result<RunTransition> {
-        machine.transition(RunState.Running)
-    }
-
-    public func requestCancel(reason!: ?CancellationReason = None): Result<RunTransition> {
-        let transition = machine.transition(RunState.Cancelling, reason: "cancel_requested")
-        match (transition) {
-            case Result.Ok(_) => let _ = scope.cancel(reason: reason)
-            case Result.Err(_) => ()
-        }
-        transition
-    }
-
-    public func settleCancelled(joinTimeoutMillis: Int64): (RunTransition, RunJoinReport) {
-        settle(RunState.Cancelled, joinTimeoutMillis)
-    }
-
-    public func joinOwned(joinTimeoutMillis: Int64): RunJoinReport {
-        scope.join(joinTimeoutMillis)
-    }
-
-    public func commitTerminal(
-        terminal: RunState,
-        report: RunJoinReport,
-        reason!: String = ""
-    ): Result<RunTransition> {
-        if (!isTerminalRunState(terminal)) {
-            return Result.Err(AgentError(
-                AgentErrorKind.InvalidInput,
-                "run.terminal_required",
-                "run settlement requires a terminal state"
-            ))
-        }
-        let quarantine = report.quarantinedCount()
-        let settlementReason = if (reason != "") {
-            reason
-        } else if (quarantine > 0) {
-            "quarantined=" + quarantine.toString()
-        } else if (report.failedCount() > 0) {
-            "owned_failures=" + report.failedCount().toString()
-        } else {
-            "joined"
-        }
-        machine.transition(terminal, reason: settlementReason)
-    }
-
-    public func settle(
-        terminal: RunState,
-        joinTimeoutMillis: Int64,
-        reason!: String = ""
-    ): (RunTransition, RunJoinReport) {
-        if (!isTerminalRunState(terminal)) {
-            throw IllegalArgumentException("run settlement requires a terminal state")
-        }
-        let report = joinOwned(joinTimeoutMillis)
-        let transition = commitTerminal(
-            effectiveRunTerminal(terminal, report), report, reason: reason
-        ).value().getOrThrow()
-        (transition, report)
-    }
 }

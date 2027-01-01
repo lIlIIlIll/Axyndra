@@ -13,8 +13,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func mcpTestConfiguration(): AgentValue {
     objectValue([ValueField("version", integerValue(1)), ValueField("transport", textValue("stdio")),
@@ -113,12 +113,12 @@ class McpProductFixture {
     }
     func start(thread: String, decision!: ApprovalDecision = ApprovalDecision.Approve): Result<ToolInvocationResult> {
         product.startPluginService(SessionId(thread), productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace)), "stdio", "session", approvalDecision: decision,
-            budget: ExecutionBudget(maxToolCalls: 1, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(1), maxConcurrentTools: 1)))
     }
     func call(thread: String, call: String, input!: AgentValue = objectValue([]), maxCalls!: Int64 = 2,
         capabilities!: CapabilitySet = productCapabilities()): Result<ToolInvocationResult> {
         product.vnext.executeCanonicalTool(SessionId(thread), capabilities, ToolCall(call, name, input),
-            budget: ExecutionBudget(maxToolCalls: maxCalls, maxConcurrentTools: 1))
+            budget: ResourceLedger(budget: ResourceBudget(maxToolCalls: Some(maxCalls), maxConcurrentTools: 1)))
     }
     func observed(): Array<String> {
         let lines = ArrayList<String>()

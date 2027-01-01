@@ -1,8 +1,8 @@
 package agent_rpc
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_cli.*
 import agent_core.*
@@ -394,7 +394,7 @@ public class ProductJsonlRpcServer {
                 case Result.Ok(_) => success(id, command, data: objectValue([ValueField("cancelled", boolValue(false))]))
                 case Result.Err(error) => failure(id, command, error.message)
             }
-            case "get_state" => success(id, command, data: stateValue())
+            case "get_state" => stateResponse(id, command)
             case "get_available_commands" => success(id, command, data: commandsValue(session.frontendSlashDefinitions()))
             case "get_plugin_commands" => success(id, command, data: pluginCommandsValue())
             case "plugin_command" => startPluginCommand(
@@ -2671,7 +2671,13 @@ public class ProductJsonlRpcServer {
         )
     }
 
-    private func stateValue(): AgentValue {
+    private func stateResponse(id: String, command: String): String {
+        session.withActiveTools({ tools =>
+            success(id, command, data: stateValue(tools))
+        })
+    }
+
+    private func stateValue(tools: Array<ModelToolDefinition>): AgentValue {
         let todoProjection=session.todoPhases()
         let messageCount = match (session.messages()) {
             case Result.Ok(messages) => messages.size
@@ -2709,7 +2715,7 @@ public class ProductJsonlRpcServer {
                 ValueField("systemPrompt", listValue([])),
                 ValueField(
                     "dumpTools",
-                    toolDefinitionsValue(session.activeTools())
+                    toolDefinitionsValue(tools)
                 ),
                 ValueField(
                     "contextUsage",

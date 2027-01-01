@@ -10,8 +10,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Delegate every real launch/cleanup to the production sandbox. The counter
 // observes whether rejected canonical calls ever cross the process boundary.

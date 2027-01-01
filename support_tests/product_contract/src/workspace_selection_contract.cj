@@ -7,8 +7,8 @@ import std.collection.*
 import std.convert.*
 import std.env.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This is a presentation-only fixture reply. It carries no ToolResult lease,
 // Receipt, grant, or source. Output is obtained from the actual installed Root.
@@ -29,32 +29,50 @@ class SelectedWorkspaceContract {
         selection=application.configRoot()+"/plugins/workspace-tools.json"
         oldServices=if(exists(Path(services))){Some(File.readFrom(services))}else{None}
         oldSelection=if(exists(Path(selection))){Some(File.readFrom(selection))}else{None}
-        let record=match(application.importLocalPlugin(getVariable("AXYNDRA_WORKSPACE_PLUGIN_PACKAGE").getOrThrow(),PluginInstallScope.Workspace)){
+        let record=match(application.importLocalPlugin(getVariable("AXYNDRA_WORKSPACE_PLUGIN_PACKAGE").getOrThrow(),PluginInstallScope.User)){
             case PluginRegistryResult.Err(error)=>throw IllegalStateException(error.code+": "+supportRegistryExclusiveErrorText96(error))
-            case PluginRegistryResult.Ok(value)=>supportRegistryRecord96(value)}
-        namespace=supportRegistryDescriptor96(record,"namespace")
-        let previous=match(oldServices){case None=>objectValue([ValueField("version",integerValue(1)),ValueField("plugins",listValue([]))])
-            case Some(bytes)=>parseUnifiedJson(String.fromUtf8(bytes),maxBytes:1048576,maxDepth:32)}
-        let plugins=ArrayList<AgentValue>()
-        for(entry in previous.field("plugins").getOrThrow().items){
-            if(entry.field("namespace").getOrThrow().text!=namespace){plugins.add(entry)}}
-        let grants=ArrayList<AgentValue>()
-        for(name in ["read","grep","glob"]){grants.add(objectValue([
-            ValueField("kind",textValue("tool")),ValueField("name",textValue(name)),ValueField("effect",textValue("read_only")),
-            ValueField("services",listValue([textValue("process.readview")]))]))}
-        plugins.add(objectValue([ValueField("namespace",textValue(namespace)),ValueField("package_digest",textValue(supportRegistryDescriptor96(record,"content_digest"))),
-            ValueField("configuration",objectValue([])),ValueField("requests",listValue([])),ValueField("credentials",listValue([])),
-            ValueField("tool_read_grants",listValue(grants.toArray()))]))
-        Directory.create(application.configRoot()+"/plugins",recursive:true)
-        File.writeTo(services,stringifyUnifiedJson(objectValue([ValueField("version",previous.field("version").getOrThrow()),
-            ValueField("plugins",listValue(plugins.toArray()))])).toArray())
-        File.writeTo(selection,stringifyUnifiedJson(objectValue([ValueField("schema",textValue("axyndra.workspace-tools/v1")),
-            ValueField("namespace",textValue(namespace)),ValueField("package_digest",textValue(supportRegistryDescriptor96(record,"content_digest")))])).toArray())
-        match(application.setPluginEnabled(namespace,true,PluginInstallScope.Workspace)){
-            case PluginRegistryResult.Err(error)=>throw IllegalStateException(error.code+": "+supportRegistryExclusiveErrorText96(error));case PluginRegistryResult.Ok(discard96)=>supportRegistryDiscard96(discard96)}
+            case PluginRegistryResult.Ok(value)=>value}
+        try{
+            let nsSrc=match(record.descriptor.copyText(PluginDescriptorText.Namespace)){
+                case PluginRegistryResult.Err(error)=>throw IllegalStateException(error.code+": "+supportRegistryExclusiveErrorText96(error))
+                case PluginRegistryResult.Ok(value)=>value}
+            try{
+                let digestSrc=match(record.descriptor.copyText(PluginDescriptorText.ContentDigest)){
+                    case PluginRegistryResult.Err(error)=>throw IllegalStateException(error.code+": "+supportRegistryExclusiveErrorText96(error))
+                    case PluginRegistryResult.Ok(value)=>value}
+                try{
+                    let payment=nsSrc.deriveCopiedDataPayment((nsSrc.byteCount+digestSrc.byteCount)*256+2097152)
+                    try{
+                        let ns=String.fromUtf8(Array<UInt8>(nsSrc.byteCount,{i=>nsSrc.byteAt(i)}))
+                        if(ns!="axyndra:workspace"){throw IllegalStateException("actual packaged Workspace required")}
+                        namespace="axyndra:workspace"
+                        let digest=String.fromUtf8(Array<UInt8>(digestSrc.byteCount,{i=>digestSrc.byteAt(i)}))
+                        let previous=match(oldServices){case None=>objectValue([ValueField("version",integerValue(1)),ValueField("plugins",listValue([]))])
+                            case Some(bytes)=>parseUnifiedJson(String.fromUtf8(bytes),maxBytes:1048576,maxDepth:32)}
+                        let plugins=ArrayList<AgentValue>()
+                        for(entry in previous.field("plugins").getOrThrow().items){
+                            if(entry.field("namespace").getOrThrow().text!=namespace){plugins.add(entry)}}
+                        let grants=ArrayList<AgentValue>()
+                        for(name in ["read","grep","glob"]){grants.add(objectValue([
+                            ValueField("kind",textValue("tool")),ValueField("name",textValue(name)),ValueField("effect",textValue("read_only")),
+                            ValueField("services",listValue([textValue("process.readview")]))]))}
+                        plugins.add(objectValue([ValueField("namespace",textValue(namespace)),ValueField("package_digest",textValue(digest)),
+                            ValueField("configuration",objectValue([])),ValueField("requests",listValue([])),ValueField("credentials",listValue([])),
+                            ValueField("tool_read_grants",listValue(grants.toArray()))]))
+                        if(!exists(Path(application.configRoot()+"/plugins"))){Directory.create(application.configRoot()+"/plugins",recursive:true)}
+                        File.writeTo(services,stringifyUnifiedJson(objectValue([ValueField("version",previous.field("version").getOrThrow()),
+                            ValueField("plugins",listValue(plugins.toArray()))])).toArray())
+                        File.writeTo(selection,stringifyUnifiedJson(objectValue([ValueField("schema",textValue("axyndra.workspace-tools/v1")),
+                            ValueField("namespace",textValue(namespace)),ValueField("package_digest",textValue(digest))])).toArray())
+                        match(application.setPluginEnabled(namespace,true,PluginInstallScope.User)){
+                            case PluginRegistryResult.Err(error)=>throw IllegalStateException(error.code+": "+supportRegistryExclusiveErrorText96(error));case PluginRegistryResult.Ok(discard96)=>supportRegistryDiscard96(discard96)}
+                    }finally{payment.close()}
+                }finally{digestSrc.close()}
+            }finally{nsSrc.close()}
+        }finally{record.close()}
     }
     func close(): Unit {
-        try{match(application.setPluginEnabled(namespace,false,PluginInstallScope.Workspace)){
+        try{match(application.setPluginEnabled(namespace,false,PluginInstallScope.User)){
             case PluginRegistryResult.Err(error)=>throw IllegalStateException(error.code+": "+supportRegistryExclusiveErrorText96(error));case PluginRegistryResult.Ok(discard96)=>supportRegistryDiscard96(discard96)}}
         finally{
             match(oldServices){case Some(bytes)=>File.writeTo(services,bytes);case None=>if(exists(Path(services))){remove(services)}}

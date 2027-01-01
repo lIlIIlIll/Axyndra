@@ -1,7 +1,7 @@
 package agent_product
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 import agent_domain.*
 import agent_host_runtime.*
@@ -358,7 +358,7 @@ class CommandProbeTool <: ToolExecutor {
             timeoutMillis: seconds * 1000,
             sandboxMode: if (sideEffecting) { ProcessSandboxMode.WorkspaceReadWrite }
                 else { ProcessSandboxMode.WorkspaceReadOnly },
-            networkPolicy: Some(policy), processLimits: context.budget.processLimits,
+            networkPolicy: Some(policy), processLimits: context.budget.budget().processLimits,
             approvedWriteRoots: plan.approvedWriteRoots
         ))})) {
             case Result.Ok(value) => value

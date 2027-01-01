@@ -5,8 +5,8 @@ import legacy_extension_host.*
 import agent_runtime.*
 import agent_testkit.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class BatchTrustedExecutor <: ToolExecutor {
     public func execute(_context: ToolInvocationContext, prepared: PreparedToolInvocation): Result<ToolResult> {

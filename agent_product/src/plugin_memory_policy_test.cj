@@ -18,8 +18,8 @@ import std.sync.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class MemoryPolicyFixture {
     let root = pluginContractTemp("installed-memory-policy")
@@ -103,7 +103,7 @@ class MemoryPolicyFixture {
         sequence += 1
         managedCompleted(product.vnext.executeCanonicalTool(SessionId(thread), productCapabilities(),
             ToolCall("memory-call-" + sequence.toString(), "plugin."+productRegistryCopyText83(record.getOrThrow().descriptor.copyText(PluginDescriptorText.Namespace))+"."+name, arguments),
-            budget:ExecutionBudget(maxToolCalls:if(windowed){10}else{3},maxConcurrentTools:1)))
+            budget:ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(if(windowed){10}else{3}),maxConcurrentTools:1))))
     }
     // A fixture is the terminal direct-call consumer. Return only its consumed
     // Boolean after the actual payload lease has acknowledged release.

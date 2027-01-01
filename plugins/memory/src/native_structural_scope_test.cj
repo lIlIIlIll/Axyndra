@@ -1,11 +1,11 @@
 package memory_plugin
 
-import yjson.*
+import oros.json.*
 import agent_domain.*
 import pure_provider_runtime.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 func memoryStructuralScopePolicy():RowJournalStructuralAccess{
     let fields=MEMORY_CODEC_PROJECTION_PATHS.map{path=>objectValue([

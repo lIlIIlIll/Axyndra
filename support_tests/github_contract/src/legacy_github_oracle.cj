@@ -6,9 +6,9 @@ package github_contract
 // and its operator-authorized service. Passing this oracle does not prove that
 // package, backend, canonical service source, approval, cancellation or cleanup.
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_ports.*
@@ -412,7 +412,7 @@ class LegacyGithubRuntime {
                 ProcessSandboxMode.WorkspaceReadOnly
             },
             networkPolicy: Some(prepared.operationPlan.networkPolicy),
-            processLimits: context.budget.processLimits,
+            processLimits: context.budget.budget().processLimits,
             environmentAllowlist: ["GH_HOST"],
             secretEnvironmentAllowlist: githubSecretEnvironment()
         ))

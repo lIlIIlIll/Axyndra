@@ -6,11 +6,11 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func settleFixtureDerived(store: OperationRuntimePort, child: OperationId, frozen: NormalizedOperationPlan,
-    run: RunId, parent: OperationId, receipt: VNextOperationReceipt): Result<Unit> {
+    run: RunId, parent: OperationId, receipt: OperationReceipt): Result<Unit> {
     withDerivedReceiptBinding(child, frozen.bindingDigest, false, { binding =>
         store.settleDerivedOperation(run, parent, receipt, binding) })
 }
@@ -127,14 +127,14 @@ private class ChildStoreFixture111 {
         childRequire111(store.markExecutionHandoffWithSource(Some(source),id,run,thread,17))
     }
     func launchReceipt(): Unit {
-        childRequire111(settleFixtureDerived(store, child, childPlan, run,parent,VNextOperationReceipt("receipt-"+child.value,child,
+        childRequire111(settleFixtureDerived(store, child, childPlan, run,parent,OperationReceipt("receipt-"+child.value,child,
             OperationOutcome.Completed,objectValue([ValueField("schema",textValue("axyndra.child-launch-result/v1")),
                 ValueField("child_id",textValue("observed-child")),ValueField("run_id",textValue("observed-run")),
                 ValueField("thread_id",textValue("observed-thread"))]),objectValue([
                 ValueField("parent_operation_id",textValue(parent.value)),ValueField("request_key",textValue(exactServiceRequestKey(source.callId(),childPlan))),
                 ValueField("request_id",textValue("start-0")),ValueField("service",textValue("child.start"))]),15)))
     }
-    func waitReceipt(): Result<VNextOperationReceipt> {
+    func waitReceipt(): Result<OperationReceipt> {
         withStoredPluginChildPlan(waitPlan(), { proof => store.pluginChildStartReceipt111(source,parent,OperationId("primitive-wait"),run,thread,epoch, proof) })
     }
     func commitParentFailure(): Bool {
@@ -142,7 +142,7 @@ private class ChildStoreFixture111 {
             [SqlParameter.Text(parent.value)])
         if (slots.size != 1) { throw IllegalStateException("parent lost its real reserved settlement slots") }
         let output = objectValue([ValueField("error", textValue("fixture child failed"))])
-        let receipt = VNextOperationReceipt(slots[0].required(0), parent, OperationOutcome.Failed,
+        let receipt = OperationReceipt(slots[0].required(0), parent, OperationOutcome.Failed,
             output, objectValue([]), 16)
         match (runtime.commitOperationResult(ResultEnvelope(thread, SemanticTurnId("primitive-turn"), run, epoch,
             runtime.threadSnapshot().nextResultSequence,
@@ -177,7 +177,7 @@ class PluginChildScopeTests111 {
                 try {
                     f.parentHandoff()
                     if (outcome == OperationOutcome.Rejected) { childRequire111(f.prepareChild()) } else { f.childHandoff() }
-                    childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent, VNextOperationReceipt(
+                    childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent, OperationReceipt(
                         "receipt-" + f.child.value, f.child, outcome, objectValue([]), objectValue([]), 15)))
                     @Assert(f.commitParentFailure())
                     let completed = f.runtime.finish(RunState.Completed, 1000)
@@ -210,7 +210,7 @@ class PluginChildScopeTests111 {
         var pressure: ?LogicalJsonOwnerReservation = None<LogicalJsonOwnerReservation>
         try {
             f.parentHandoff(); f.childHandoff()
-            childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent, VNextOperationReceipt(
+            childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent, OperationReceipt(
                 "receipt-" + f.child.value, f.child, OperationOutcome.Failed, objectValue([]), objectValue([]), 15)))
             @Assert(f.commitParentFailure())
             let held = original.deriveRetainedLease(); pressure = Some(held)
@@ -244,7 +244,7 @@ class PluginChildScopeTests111 {
             let f = ChildStoreFixture111(allocation: Some(allocate))
             try {
                 f.parentHandoff(); f.childHandoff()
-                childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent, VNextOperationReceipt(
+                childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent, OperationReceipt(
                     "receipt-" + f.child.value, f.child, OperationOutcome.Failed, objectValue([]), objectValue([]), 15)))
                 @Assert(f.commitParentFailure())
                 let marker = "projection-argument-canary"
@@ -286,11 +286,11 @@ class PluginChildScopeTests111 {
             let f = ChildStoreFixture111()
             try {
                 f.parentHandoff(); f.childHandoff()
-                childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent, VNextOperationReceipt(
+                childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent, OperationReceipt(
                     "receipt-" + f.child.value, f.child, OperationOutcome.Failed, objectValue([]), objectValue([]), 15)))
                 @Assert(f.commitParentFailure())
                 if (mode == "unknown") { f.database.execute("UPDATE operation_receipts SET outcome='unknown' WHERE operation_id='primitive-child'") }
-                else if (mode == "state") { f.database.execute("UPDATE operation_state_registers SET state='executing' WHERE operation_id='primitive-child'") }
+                else if (mode == "state") { f.database.execute("UPDATE operations SET state='executing' WHERE id='primitive-child'") }
                 else if (mode == "receipt") { f.database.execute("UPDATE operation_effect_records SET reserved_receipt_id='changed' WHERE operation_id='primitive-child'") }
                 else if (mode == "depth") { f.database.execute("UPDATE derived_operation_admissions SET depth=1 WHERE operation_id='primitive-child'") }
                 else if (mode == "digest") { f.database.execute("UPDATE derived_operation_admissions SET request_digest='changed' WHERE operation_id='primitive-child'") }
@@ -349,7 +349,7 @@ class PluginChildScopeTests111 {
             @Expect(f.verify().isOk(), true)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM plan_action_admissions"), 1)
             @Expect(f.database.scalarInt("SELECT attempt_no FROM plan_action_admissions"), 1)
-            childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent, VNextOperationReceipt("receipt-" + f.child.value,
+            childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent, OperationReceipt("receipt-" + f.child.value,
                 f.child, OperationOutcome.Unknown, objectValue([]), objectValue([]), 15)))
             let owner = plans.openInspection204(f.run, original).value().getOrThrow()
             let loan = owner.beginConsumer204()
@@ -433,7 +433,7 @@ class PluginChildScopeTests111 {
             @Expect(duplicate.value, f.child.value)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operations"), 2)
             childRequire111(settleFixtureDerived(f.store, f.child, f.childPlan, f.run, f.parent,
-                VNextOperationReceipt("receipt-" + f.child.value, f.child, OperationOutcome.Completed,
+                OperationReceipt("receipt-" + f.child.value, f.child, OperationOutcome.Completed,
                     objectValue([]), objectValue([]), 15)))
             @Expect(f.verify().isError(), true)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts"), 1)
@@ -467,7 +467,7 @@ class PluginChildWaitScopeTests111 {
             @Expect(withStoredPluginChildPlan(plan, { proof => f.store.pluginChildStartReceipt111(f.source,OperationId("foreign-parent"),wait,f.run,f.thread,f.epoch, proof) }).isError())
             @Expect(withStoredPluginChildPlan(plan, { proof => f.store.pluginChildStartReceipt111(f.source,f.parent,wait,RunId("foreign-run"),f.thread,f.epoch, proof) }).isError())
             @Expect(withStoredPluginChildPlan(plan, { proof => f.store.pluginChildStartReceipt111(f.source,f.parent,wait,f.run,f.thread,f.epoch+1, proof) }).isError())
-            childRequire111(settleFixtureDerived(f.store, wait, plan, f.run,f.parent,VNextOperationReceipt("receipt-"+wait.value,wait,
+            childRequire111(settleFixtureDerived(f.store, wait, plan, f.run,f.parent,OperationReceipt("receipt-"+wait.value,wait,
                 OperationOutcome.Completed,objectValue([]),objectValue([]),18)))
             @Expect(f.waitReceipt().isError());@Expect(f.database.scalarInt("SELECT COUNT(*) FROM runs"),1)
             @Expect(f.database.scalarInt("SELECT COUNT(*) FROM operation_receipts"),2)

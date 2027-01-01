@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func sequenceInputTestFact(id:String,body:String):ContextReadFact{
     ContextReadFact(OperationId(id),RunId("run"),ItemId(id+"-source"),ItemId(id+"-result"),id+"-receipt",

@@ -4,8 +4,8 @@ import agent_domain.*
 import agent_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Captured only by the writer in this transaction. Never infer a settlement
 // from the latest audit kind or exclude unrelated history from a comparison.
@@ -23,33 +23,40 @@ class ApprovalSettlementAppend {
 }
 
 // Runs only after the real Receipt and canonical ToolResult have been inserted
-// in the same Thread transaction. This does not grant execution or relax a cut.
-// Incomplete, unknown or mismatched evidence retains the old approval debt.
+// in the same Thread transaction. Incomplete, unknown or mismatched evidence
+// retains the old approval debt.
 func settleCanonicalApprovalContinuation(transaction: SqliteTransaction,
-    transition: ThreadTransition, item: ThreadItem, receipt: VNextOperationReceipt, priorOperationState: String,
+    transition: ThreadTransition, item: ThreadItem, receipt: OperationReceipt, priorOperationState: String,
     appended!: ?ApprovalSettlementAppend = None): Unit {
     if (receipt.outcome == OperationOutcome.Unknown) { return }
     let run = item.provenance.runId.getOrThrow()
-    let rows = transaction.query("SELECT c.revision,c.payload,c.digest,r.thread_id,r.turn_id,r.epoch " +
-        "FROM run_continuations c JOIN runs r ON r.id=c.run_id WHERE c.run_id=?",
-        [SqlParameter.Text(run.value)])
-    if (rows.size != 1 || rows[0].required(3) != item.threadId.value || rows[0].required(4) != item.turnId.value ||
-        rows[0].required(5) != transition.before.activeEpoch.toString()) { return }
-    let current = try { decodeDurableRunContinuation(rows[0].required(1)) } catch (_: Exception) { return }
-    if (current.digest != rows[0].required(2) || current.runId.value != run.value || current.turnId.value != item.turnId.value ||
-        current.pendingOperationId.isNone() || current.pendingApprovalId.isNone()) { return }
-    match (current.phase) { case RunExecutionPhase.WaitingApproval(_) => (); case _ => return }
-    let operation = current.pendingOperationId.getOrThrow()
-    let approval = current.pendingApprovalId.getOrThrow()
-    if (approval.value != "legacy-approval-" + operation.value) { return }
-    let frozen = match (optionalRunRequestSnapshotFromDurableContinuation(current)) {
-        case Some(value) => value; case None => return }
-    // Decode only data that can be bounded/validated without a new authority.
-    let requestApproval = match (frozen.field("approval")) { case Some(value) => value; case None => return }
-    if (requestApproval.unifiedKind != ValueKind.Object || httpIntentText(frozen, "kind") != "waiting_approval" ||
-        httpIntentText(frozen, "run_id") != run.value || httpIntentText(frozen, "session_id") != item.threadId.value ||
-        httpIntentText(requestApproval, "operation_id") != operation.value ||
-        httpIntentText(requestApproval, "session_id") != item.threadId.value) { return }
+    let runRows = transaction.query(
+        "SELECT thread_id,turn_id,epoch FROM runs WHERE id=?",
+        [SqlParameter.Text(run.value)]
+    )
+    if (runRows.size != 1 || runRows[0].required(0) != item.threadId.value ||
+        runRows[0].required(1) != item.turnId.value ||
+        runRows[0].required(2) != transition.before.activeEpoch.toString()) { return }
+    let liveRow = match (loadCurrentContinuationRow(transaction, run)) {
+        case None => return
+        case Some(value) => value
+    }
+    let (revision, payload, digest, _, _, reqDigest, reqPayload) = liveRow
+    let current = try {
+        decodeRunContinuationFact(payload, requestPayload: reqPayload, expectedRequestDigest: reqDigest)
+    } catch (_: Exception) { return }
+    if (current.digest != digest || current.runId.value != run.value ||
+        current.turnId.value != item.turnId.value) { return }
+    let cp = match (current.phase) {
+        case RunExecutionPhase.WaitingApproval(checkpoint) => checkpoint
+        case _ => return
+    }
+    let operation = cp.operationId
+    let approval = cp.approvalId
+    let requestApproval = cp.request
+    if (approval.value != "approval-" + operation.value ||
+        requestApproval.operationId.value != operation.value ||
+        requestApproval.sessionId != item.threadId.value) { return }
     let proof = transaction.query("SELECT o.normalized_plan,call.payload,COALESCE(a.id,''),COALESCE(a.operation_digest,''),COALESCE(a.decision,'')," +
         "d.payload,receipt.id,receipt.outcome,receipt.detail,receipt.verification " +
         "FROM operations o JOIN items call ON call.id=o.tool_call_item_id " +
@@ -64,7 +71,7 @@ func settleCanonicalApprovalContinuation(transaction: SqliteTransaction,
     let plan = try { decodeOperationPlan(row.required(0)) } catch (_: Exception) { return }
     let call = try { decodeStoredThreadContent(row.required(1)) } catch (_: Exception) { return }
     let callId = match (call) { case ThreadItemContent.ToolCall(id, name, _) =>
-        if (name != plan.toolName || name != httpIntentText(requestApproval, "tool_name")) { return }; id.value
+        if (name != plan.toolName || name != requestApproval.toolName) { return }; id.value
         case _ => return }
     let decision = try { parseUnifiedJson(row.required(5), maxBytes: 67108864) } catch (_: Exception) { return }
     if (!httpIntentExactFields(decision, ["version", "operation_id", "run_id", "session_id", "call_id", "argument_hash", "decision"]) ||
@@ -72,10 +79,9 @@ func settleCanonicalApprovalContinuation(transaction: SqliteTransaction,
         decision.field("version").getOrThrow().asNumberText() != "1" ||
         httpIntentText(decision, "operation_id") != operation.value || httpIntentText(decision, "run_id") != run.value ||
         httpIntentText(decision, "session_id") != item.threadId.value || httpIntentText(decision, "call_id") != callId ||
-        httpIntentText(requestApproval, "call_id") != callId || httpIntentText(requestApproval, "argument_hash") == "" ||
-        httpIntentText(decision, "argument_hash") != httpIntentText(requestApproval, "argument_hash")) { return }
-    let preview = requestApproval.field("preview")
-    if (preview.isNone() || canonicalAgentValue(preview.getOrThrow()) != canonicalAgentValue(plan.canonicalArguments)) { return }
+        requestApproval.callId != callId || requestApproval.argumentHash == "" ||
+        httpIntentText(decision, "argument_hash") != requestApproval.argumentHash) { return }
+    if (canonicalAgentValue(requestApproval.preview) != canonicalAgentValue(plan.canonicalArguments)) { return }
     let choice = decision.field("decision").getOrThrow()
     if (choice.unifiedKind != ValueKind.Object) { return }
     let kind = httpIntentText(choice, "kind")
@@ -86,9 +92,6 @@ func settleCanonicalApprovalContinuation(transaction: SqliteTransaction,
         if (!httpIntentExactFields(choice, ["kind", "reason"]) || httpIntentText(choice, "reason") == "") { return }
     } else { return }
     if (row.required(2) == "") {
-        // No capability approval was created: a formerly valid preparation
-        // became stale after the actual user decision. Prove the original
-        // waiting read and its zero-handoff Rejected result in this same TX.
         if ((kind == "approve_session" && (!plan.approvalMetadata.sessionApprovalAllowed ||
             !networkPolicyModeIsDenied(plan.networkPolicy.mode))) || !contextReadApprovalRefusalKnown(transaction, transition,
             item, receipt, operation, plan, priorOperationState)) { return }
@@ -98,8 +101,6 @@ func settleCanonicalApprovalContinuation(transaction: SqliteTransaction,
         !["completed", "failed", "rejected", "cancelled", "timed_out"].contains(row.required(7))) { return }
     if (!approvalHasCanonicalResult(transaction, run, item.threadId, item.turnId, operation, callId,
         row.required(6), row.required(7), row.required(8))) { return }
-    // A later result can finish a batch, but cannot infer/advance its cursor.
-    // Until the actual cursor and every listed result are terminal, keep debt.
     match (current.toolBatch) {
         case Some(batch) =>
             if (batch.nextOperationOrdinal != batch.operationIds.size) { return }
@@ -109,34 +110,53 @@ func settleCanonicalApprovalContinuation(transaction: SqliteTransaction,
         case None => ()
     }
     let debt = current.workDebt
-    let operations = ArrayList<OperationId>(); let approvals = ArrayList<ApprovalId>()
+    let operations = ArrayList<OperationId>()
+    let approvals = ArrayList<ApprovalId>()
     for (op in debt.unsettledOperations where op.value != operation.value) { operations.add(op) }
     for (entry in debt.pendingApprovals where entry.value != approval.value) { approvals.add(entry) }
-    let next = withRunRequestSnapshotProjection(sealDurableRunContinuation(DurableRunContinuationV1(
+    let next = sealRunContinuation(RunContinuation(
         current.runId, current.laneId, current.turnId, current.stepOrdinal,
-        RunExecutionPhase.Checkpoint(DurablePhaseState(objectValue([
-            ValueField("settled_approval_id", textValue(approval.value)),
-            ValueField("settled_operation_id", textValue(operation.value)),
-            ValueField("settled_receipt_id", textValue(row.required(6)))]))),
+        RunExecutionPhase.Checkpoint(CheckpointPhaseData(
+            settledApprovalId: Some(approval),
+            settledOperationId: Some(operation),
+            settledReceiptId: Some(row.required(6))
+        )),
         current.compositionSnapshotId, current.modelLaneSnapshotId,
-        contextManifestId: current.contextManifestId, semanticRequestId: current.semanticRequestId,
-        attemptId: current.attemptId, reservedDecisionId: current.reservedDecisionId,
-        reservedUsageId: current.reservedUsageId, reservedItemIds: current.reservedItemIds,
-        toolBatch: current.toolBatch, waitingExternal: current.waitingExternal,
-        workDebt: WorkDebtSnapshot(unclaimedInputs: debt.unclaimedInputs, activeAttempts: debt.activeAttempts,
-            uncommittedDecisions: debt.uncommittedDecisions, unsettledOperations: operations.toArray(),
-            pendingApprovals: approvals.toArray(), waitingExternal: debt.waitingExternal,
-            activeChildRuns: debt.activeChildRuns, ownedTasks: debt.ownedTasks, deferredContexts: debt.deferredContexts),
-        recoveryPolicyVersion: current.recoveryPolicyVersion)), frozen)
-    putClaimContinuation(transaction, item.threadId, next, Int64.parse(rows[0].required(0)), receipt.observedAtMillis)
-    let parameters = [SqlParameter.Text(item.threadId.value), SqlParameter.Text(run.value), SqlParameter.Text(operation.value),
-            SqlParameter.Text(encodeStoredValue(objectValue([
-                ValueField("approval_id", textValue(approval.value)), ValueField("receipt_id", textValue(row.required(6))),
-                ValueField("previous_continuation_digest", textValue(current.digest))]))),
-            SqlParameter.Int64Value(receipt.observedAtMillis), SqlParameter.Int64Value(Int64.parse(transaction.query(
-                "SELECT last_sequence FROM thread_commit_heads WHERE thread_id=" + sqliteText(item.threadId.value))[0].required(0)))]
-    transaction.execute("INSERT INTO audit_events(thread_id,run_id,operation_id,kind,payload,created_at_millis,commit_sequence) " +
-        "VALUES (?,?,?,'approval_continuation_settled',?,?,?)", parameters)
+        request: current.request,
+        contextManifestId: current.contextManifestId,
+        toolBatch: current.toolBatch,
+        toolLoopState: current.toolLoopState,
+        workDebt: WorkDebtSnapshot(
+            unclaimedInputs: debt.unclaimedInputs,
+            activeAttempts: debt.activeAttempts,
+            uncommittedDecisions: debt.uncommittedDecisions,
+            unsettledOperations: operations.toArray(),
+            pendingApprovals: approvals.toArray(),
+            waitingExternal: debt.waitingExternal,
+            activeChildRuns: debt.activeChildRuns,
+            ownedTasks: debt.ownedTasks,
+            deferredContexts: debt.deferredContexts
+        ),
+        recoveryPolicyVersion: current.recoveryPolicyVersion
+    ))
+    let pos = persistContinuation(transaction, item.threadId, Some(revision), next, receipt.observedAtMillis)
+    let auditPayload = encodeStoredValue(objectValue([
+        ValueField("approval_id", textValue(approval.value)),
+        ValueField("receipt_id", textValue(row.required(6))),
+        ValueField("previous_continuation_digest", textValue(current.digest))
+    ]))
+    let parameters = [
+        SqlParameter.Text(item.threadId.value),
+        SqlParameter.Text(run.value),
+        SqlParameter.Text(operation.value),
+        SqlParameter.Text(auditPayload),
+        SqlParameter.Int64Value(receipt.observedAtMillis),
+        SqlParameter.Int64Value(pos.commitSequence)
+    ]
+    insertAuditEvent(
+        transaction, Some(item.threadId), Some(run), Some(operation),
+        "approval_continuation_settled", auditPayload, receipt.observedAtMillis, pos.commitSequence
+    )
     if (let Some(actual) <- appended) {
         requireStoreChanged(transaction, "approval settlement did not append exactly one audit")
         actual.rowId = SqlParameter.Int64Value(Int64.parse(transaction.query("SELECT last_insert_rowid()")[0].required(0)))

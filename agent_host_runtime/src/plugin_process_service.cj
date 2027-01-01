@@ -13,8 +13,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let PLUGIN_READONLY_PROCESS_TOOL = "host.process.readonly"
 public let PLUGIN_READONLY_PROCESS_OUTPUT_BYTES: Int64 = 131072
@@ -297,7 +297,7 @@ public class HostPluginReadOnlyProcessExecutor <: ToolExecutor {
                     sandboxMode: ProcessSandboxMode.WorkspaceReadOnly,
                     readOnlyMounts: [descriptor.root],
                     networkPolicy: Some(prepared.operationPlan.networkPolicy),
-                    processLimits: hostPluginProcessLimits(context.budget.processLimits)
+                    processLimits: hostPluginProcessLimits(context.budget.budget().processLimits)
                 ), root, { => host.enterRegistryEffect(namespace, generation) })
             })) {
                 case Result.Ok(value) => value

@@ -2,8 +2,8 @@ package lsp_plugin
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func editTestPosition(line: Int64, character: Int64): JsonNode {
     jsonObject([JsonObjectEntry("line", jsonNumber(line.toString())), JsonObjectEntry("character", jsonNumber(character.toString()))])

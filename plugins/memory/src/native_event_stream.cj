@@ -5,8 +5,8 @@ import pure_provider_runtime.*
 import std.collection.*
 import std.convert.*
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Native-only incremental original-event decoder. This accepts data, never a
 // Source/ReadGrant/path/SQL selector. The actual Host/Store must independently

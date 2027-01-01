@@ -1,8 +1,8 @@
 package operation_domain_vnext_contract
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func contextContractProjection(): InvocationContextProjection {
     InvocationContextProjection(contributions: [InvocationContextContribution(

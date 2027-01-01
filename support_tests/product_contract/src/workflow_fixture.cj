@@ -6,45 +6,29 @@ import agent_product.*
 import workspace_legacy_oracle.*
 import std.env.*
 import std.fs.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Ordinary installed package and operator configuration. No Host role factory,
 // fixture-only Runtime implementation or fabricated delegation authority.
-func installWorkflowContractPolicy(product: ProductRuntime): ProductPluginRecord {
+func installWorkflowContractPolicy(product: ProductRuntime): InstalledContractPluginIdentity {
     let packagePath = getVariable("AXYNDRA_WORKFLOW_PLUGIN_PACKAGE").getOrThrow()
     let record = match (product.importLocalPlugin(packagePath)) {
-        case PluginRegistryResult.Ok(value) => supportRegistryRecord96(value)
+        case PluginRegistryResult.Ok(value) => value
         case PluginRegistryResult.Err(error) => throw IllegalStateException("workflow fixture import: " + supportRegistryExclusiveErrorCode96(error))
     }
-    configureTodoContractDocument(product,record)
-    configureWorkflowYieldContract150(product,record)
-    match (product.setPluginEnabled(supportRegistryDescriptor96(record,"namespace"), true)) {
+    let identity: InstalledContractPluginIdentity
+    try {
+        identity = readInstalledContractPluginIdentityScoped(record)
+    } finally { record.close() }
+    configureTodoContractDocumentValues204(product, identity.namespace, identity.contentDigest)
+    configureWorkflowYieldContractValues204(product, identity.namespace, identity.contentDigest)
+    match (product.setPluginEnabled(identity.namespace, true)) {
         case PluginRegistryResult.Ok(discard96) => supportRegistryDiscard96(discard96)
         case PluginRegistryResult.Err(error) => throw IllegalStateException("workflow fixture enable: " + supportRegistryExclusiveErrorCode96(error))
     }
-    let directory = product.settingsRoot + "/plugins"
-    let path = directory + "/policies.json"
-    let settings = if (exists(Path(path))) {
-        parseUnifiedJson(String.fromUtf8(File.readFrom(path)), maxBytes: 65536)
-    } else { objectValue([ValueField("version", integerValue(1)), ValueField("bindings", objectValue([]))]) }
-    if (settings.field("version").isNone() || settings.field("version").getOrThrow().asNumberText() != "1" ||
-        settings.field("bindings").isNone() || settings.field("bindings").getOrThrow().unifiedKind != ValueKind.Object) {
-        throw IllegalStateException("workflow fixture refuses unexpected operator policy settings") }
-    let expected = objectValue([ValueField("namespace", textValue(supportRegistryDescriptor96(record,"namespace"))),
-        ValueField("provider", textValue("propose")), ValueField("package_digest", textValue(supportRegistryDescriptor96(record,"content_digest"))),
-        ValueField("plan_tool", textValue("plan_write"))])
-    let bindings = settings.field("bindings").getOrThrow()
-    match (bindings.field("workflow")) {
-        case Some(current) =>
-            if (canonicalAgentValue(current) != canonicalAgentValue(expected)) {
-                throw IllegalStateException("workflow fixture refuses to overwrite another selected provider") }
-        case None =>
-            bindings.put("workflow", expected)
-            if (!exists(Path(directory))) { Directory.create(directory, recursive: true) }
-            File.writeTo(path, stringifyUnifiedJson(settings).toArray())
-    }
-    record
+    configureWorkflowPolicySelectionValues204(product, identity.namespace, identity.contentDigest)
+    identity
 }
 
 // New plan contracts consume setup metadata in a complete closed frame.
@@ -125,33 +109,35 @@ private func configureWorkflowPolicySelectionValues204(product: ProductRuntime, 
 // A second Product over this same settings root reuses only the original
 // enabled local package and exact operator selection. A duplicate import is
 // still an error; this check neither installs nor changes configuration.
-func requireWorkflowContractPolicy(product: ProductRuntime, expected: ProductPluginRecord): Unit {
+func requireWorkflowContractPolicy(product: ProductRuntime, expected: InstalledContractPluginIdentity): Unit {
     var matches: Int64 = 0
     // The public snapshot list is index-addressed, not an iterator; walk it
     // explicitly and keep the same namespace filter.
     let snapshots = product.pluginSnapshots()
-    for (index in 0..snapshots.size) {
-        let current = snapshots.at(index)
-        if (supportRegistryDescriptor96(current,"namespace") != supportRegistryDescriptor96(expected,"namespace")) { continue }
-        expect(supportRegistryDescriptor96(current,"namespace") == "axyndra:workflow" &&
-            supportRegistryDescriptor96(current,"root") == supportRegistryDescriptor96(expected,"root") &&
-            supportRegistryDescriptor96(current,"id") == supportRegistryDescriptor96(expected,"id") && supportRegistryDescriptor96(current,"version") == supportRegistryDescriptor96(expected,"version") &&
-            supportRegistryDescriptor96(current,"content_digest") == supportRegistryDescriptor96(expected,"content_digest") && supportRegistryField96(current,"content_digest") == supportRegistryField96(expected,"content_digest") &&
-            supportRegistryField96(current,"locator") == supportRegistryField96(expected,"locator") && supportRegistryField96(current,"locator") == getVariable("AXYNDRA_WORKFLOW_PLUGIN_PACKAGE").getOrThrow() &&
-            supportRegistryData96(current).enabled && !supportRegistryData96(current).explicitlyDisabled &&
-            (match (supportRegistryData96(current).sourceKind) { case PluginSourceKind.Local => true; case _ => false }) &&
-            (match (supportRegistryData96(current).scope) { case PluginInstallScope.User => true; case _ => false }),
-            "workflow fixture reuses its original enabled local package")
-        matches += 1
-    }
+    try {
+        for (index in 0..snapshots.size) {
+            let current = readInstalledContractPluginIdentityScoped(snapshots.at(index))
+            if (current.namespace != expected.namespace) { continue }
+            expect(current.namespace == "axyndra:workflow" &&
+                current.root == expected.root &&
+                current.id == expected.id && current.version == expected.version &&
+                current.contentDigest == expected.contentDigest && current.contentLock == expected.contentLock &&
+                current.locator == expected.locator && current.locator == getVariable("AXYNDRA_WORKFLOW_PLUGIN_PACKAGE").getOrThrow() &&
+                current.enabled && !current.explicitlyDisabled &&
+                (match (current.sourceKind) { case PluginSourceKind.Local => true; case _ => false }) &&
+                (match (current.scope) { case PluginInstallScope.User => true; case _ => false }),
+                "workflow fixture reuses its original enabled local package")
+            matches += 1
+        }
+    } finally { snapshots.close() }
     expect(matches == 1, "workflow fixture retains exactly one original package record")
     let settings = parseUnifiedJson(String.fromUtf8(File.readFrom(product.settingsRoot + "/plugins/policies.json")), maxBytes: 65536)
     expect(settings.field("version").getOrThrow().asNumberText() == "1",
         "workflow fixture preserves its versioned operator settings")
     let selected = settings.field("bindings").getOrThrow().field("workflow").getOrThrow()
     expect(canonicalAgentValue(selected) == canonicalAgentValue(objectValue([
-        ValueField("namespace", textValue(supportRegistryDescriptor96(expected,"namespace"))), ValueField("provider", textValue("propose")),
-        ValueField("package_digest", textValue(supportRegistryDescriptor96(expected,"content_digest"))),
+        ValueField("namespace", textValue(expected.namespace)), ValueField("provider", textValue("propose")),
+        ValueField("package_digest", textValue(expected.contentDigest)),
         ValueField("plan_tool", textValue("plan_write"))])),
         "workflow fixture preserves the exact original provider selection")
 }
@@ -285,8 +271,8 @@ private func configureWorkflowYieldContractValues204(product: ProductRuntime, na
 // writer, fixture-only executor, alias or continuation authority is created.
 func createWorkflowContractGoal(product: ProductRuntime, session: SessionId, objective: String): Unit {
     let record = installWorkflowContractPolicy(product)
-    let namespace = supportRegistryDescriptor96(record,"namespace")
-    let digest = supportRegistryDescriptor96(record,"content_digest")
+    let namespace = record.namespace
+    let digest = record.contentDigest
     let directory = product.settingsRoot + "/plugins"
     if (!exists(Path(directory))) { Directory.create(directory, recursive: true) }
     let todoRight = objectValue([ValueField("key", textValue("todo")), ValueField("read", boolValue(true)), ValueField("write", boolValue(true))])

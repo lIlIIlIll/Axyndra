@@ -87,13 +87,19 @@ def main():
             )
         elif command in ("launch", "attach"):
             if command == "launch":
+                cwd = arguments.get("cwd", os.getcwd())
+                marker = os.path.join(cwd, "dap-reverse-received")
                 send(
                     {
                         "type": "request",
                         "command": "runInTerminal",
                         "arguments": {
-                            "args": ["/bin/echo", "dap-child"],
-                            "cwd": arguments.get("cwd", os.getcwd()),
+                            "args": [
+                                "/bin/sh",
+                                "-c",
+                                "printf 'dap-child\\n'; while [ ! -e dap-reverse-received ]; do sleep 0.02; done",
+                            ],
+                            "cwd": cwd,
                             "env": {"DAP_CONTRACT": "1"},
                         },
                     }
@@ -101,6 +107,12 @@ def main():
                 reverse_response = receive()
                 if not reverse_response or not reverse_response.get("success"):
                     raise RuntimeError("runInTerminal reverse request failed")
+                try:
+                    pid = reverse_response["body"]["processId"]
+                    os.kill(pid, 0)
+                finally:
+                    with open(marker, "w"):
+                        pass
             event("initialized")
             response(message)
             event(

@@ -8,8 +8,8 @@ import std.fs.*
 import std.io.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func srReadWorkerInput(): JsonNode {
     let input = File(Path(getWorkingDirectory().toString()).join(".axyndra-worker-input.json"), OpenMode.Read)

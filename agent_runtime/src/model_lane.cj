@@ -1,8 +1,8 @@
 package agent_runtime
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.deriving.*
 import std.collection.*
@@ -583,6 +583,7 @@ public class RunModelUsageSample {
     public let estimatedInputTokens: Int64
     public let actual: ModelUsage
     public let observedAtMillis: Int64
+    public let attemptId: String
 
     public init(
         threadId: ThreadId,
@@ -593,7 +594,8 @@ public class RunModelUsageSample {
         role: ModelLaneRole,
         estimatedInputTokens: Int64,
         actual: ModelUsage,
-        observedAtMillis: Int64
+        observedAtMillis: Int64,
+        attemptId!: String = ""
     ) {
         if (epoch < 1 || requestSequence < 1 || estimatedInputTokens < 0 ||
             observedAtMillis < 0) {
@@ -608,6 +610,7 @@ public class RunModelUsageSample {
         this.estimatedInputTokens = estimatedInputTokens
         this.actual = actual
         this.observedAtMillis = observedAtMillis
+        this.attemptId = attemptId.trimAscii()
     }
 }
 

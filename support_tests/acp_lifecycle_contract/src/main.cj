@@ -1,8 +1,8 @@
 package acp_lifecycle_contract
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_product.*

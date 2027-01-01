@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func boundedFileProposal(content: String,digest: String,bytes: AgentValue): AgentValue {
     objectValue([ValueField("schema",textValue(HOST_FILE_APPLICATION_PROPOSAL_SCHEMA)),ValueField("operations",listValue([

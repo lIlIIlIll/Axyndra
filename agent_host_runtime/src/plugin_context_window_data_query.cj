@@ -5,8 +5,8 @@ import tool_runtime.*
 import std.collection.*
 import std.convert.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The value is inert provider data. Its decoded allocation remains in the
 // existing retained session until the trusted consumer acknowledges it.
@@ -95,7 +95,7 @@ class HostContextWindowDataQuery {
     }
     func run(session:HostDocumentDataSession,complete:Bool):Result<AgentValue>{
         let selected=HostContextWindowDataScope(host,configuration,provider,UInt64.parse(httpIntentText(binding,"generation")),
-            ThreadId(context.sessionId.value),context.cancellation,context.budget.processLimits,requestId,
+            ThreadId(context.sessionId.value),context.cancellation,context.budget.budget().processLimits,requestId,
             started+Duration.second*5,{=>localCurrent()},{=>fullCurrent()})
         scope=Some(selected)
         try{selected.run(session,{_=>body(session,complete)})}finally{scope=None}

@@ -7,8 +7,8 @@ import std.collection.*
 import std.sync.Semaphore
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // DATA-only Pipeline fixture. It cannot execute a Tool, admit a Root, commit a
 // Receipt or certify a Core task return. The test owns its synchronous frame.

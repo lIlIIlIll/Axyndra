@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let PLUGIN_LIVE_POLICY_TERMINAL_DATA_SCHEMA="axyndra.plugin-live-policy-terminal-data/v1"
 

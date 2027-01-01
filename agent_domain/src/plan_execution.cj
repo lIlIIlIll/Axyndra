@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 import std.collection.*
 import std.convert.*
 
@@ -355,7 +355,7 @@ public func planArgumentsMatch(constraints: AgentValue, actual: AgentValue, exac
     canonicalAgentValue(constraints) == canonicalAgentValue(actual)
 }
 
-public func planReceiptEvidence(action: PlanAction, receipt: VNextOperationReceipt): Bool {
+public func planReceiptEvidence(action: PlanAction, receipt: OperationReceipt): Bool {
     if (receipt.outcome != OperationOutcome.Completed) { return false }
     if (action.evidence == "receipt_completed") { return true }
     if (action.evidence == "artifact_digest") {

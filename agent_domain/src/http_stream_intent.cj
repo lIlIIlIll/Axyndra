@@ -2,8 +2,8 @@ package agent_domain
 
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let HOST_HTTP_STREAM_TOOL = "host.network.http.stream"
 public let HOST_HTTP_STREAM_INTENT_VERSION = "http-stream-intents/v1"

@@ -6,8 +6,8 @@ import std.time.*
 import agent_domain.*
 import agent_runtime.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Real SQLite/Thread runtime contract. Network effects and plugin IPC are
 // tested separately through the actual Product entry.
@@ -156,8 +156,8 @@ class HttpStreamIntentStoreFixture {
     func admit(): Result<OperationId> { store.prepareDerivedOperation(child, parent, run, source, key, childPlan) }
     func execute(): Unit { httpContractRequire(store.markExecuting(child, run, childPlan, 34, false), "ParentIntent child executing") }
     func handoff(): Unit { httpContractRequire(store.markExecutionHandoff(child, run, thread, 35), "ParentIntent child handoff") }
-    func receipt(outcome: OperationOutcome): VNextOperationReceipt {
-        VNextOperationReceipt("receipt-stream-child", child, outcome,
+    func receipt(outcome: OperationOutcome): OperationReceipt {
+        OperationReceipt("receipt-stream-child", child, outcome,
             objectValue([ValueField("observed", textValue("bounded channel result"))]), objectValue([]), 36)
     }
     func close(): Unit { database.close(); remove(root, recursive: true) }
@@ -216,7 +216,7 @@ func completeStreamContractStartup(database: SqliteDatabase, sink: SqliteThreadC
         CanonicalToolCallId(call.callId), plan, OperationAttemptStage.Executing,
         Result<ToolInvocationResult>.Ok(ToolInvocationResult.Completed(ToolResult(call.callId, result))),
         "receipt-stream-startup", 13, expectedRunId: Some(run), expectedEpoch: Some(admission.run.epoch)), "HTTP canonical settlement")
-    expect(resolved.semanticCommit.isSome() && isStoreCommitted(resolved.semanticCommit.getOrThrow()), "HTTP startup commits actual facts")
+    expect(isStoreResolutionCommitted(resolved), "HTTP startup commits actual facts")
     expect(store.verifyHttpStreamMaintenanceCommitted(operation, run, thread, admission.run.epoch, source, plan, result).isError(),
         "Receipt before completed Run/Turn does not activate HTTP service")
     httpContractRequire(runtime.finish(RunState.Completed, 1000), "HTTP startup Run completes")
@@ -435,7 +435,7 @@ func httpStreamServiceCancellationScenario(committed: Bool, stage: String): Unit
                 Result<ToolInvocationResult>.Err(AgentError(AgentErrorKind.Cancelled, "channel.cancelled", "owned channel cancelled")),
                 "receipt-stream-parent", 42, expectedRunId: Some(fixture.run), expectedEpoch: Some(fixture.epoch)),
                 "parent cancellation canonical receipt")
-            expect(parentResult.semanticCommit.isSome() && isStoreCommitted(parentResult.semanticCommit.getOrThrow()),
+            expect(isStoreResolutionCommitted(parentResult),
                 "cancelled parent has actual ToolResult and Receipt")
         }
         httpContractRequire(fixture.runtime.ownTask("stream-settlement", task), "runtime owns channel cleanup worker")

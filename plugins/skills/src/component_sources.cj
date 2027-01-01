@@ -3,8 +3,8 @@ package skills_plugin
 import skill_runtime.*
 import std.collection.*
 import std.math.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure copy of the established Pi selector algebra. Brackets/braces only
 // bound the old scan base; they do not silently gain new glob semantics.

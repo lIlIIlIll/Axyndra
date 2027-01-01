@@ -88,14 +88,27 @@ class StdXMcpHttpResponse <: McpHttpExchangeResponse {
     }
 }
 
+class StdXMcpTlsFailure <: Exception {
+    let code: String
+    init(code: String, message: String) {
+        super(message)
+        this.code = code
+    }
+}
+
 class StdXMcpHttpExchange <: McpHttpExchange {
     private let client: Client
     private let request: HttpRequest
+    private let isHttps: Bool
     private let lock = Mutex()
     private var started = false
     private var closed = false
     private var response: ?McpHttpExchangeResponse = None
-    init(client: Client, request: HttpRequest) { this.client = client; this.request = request }
+    init(client: Client, request: HttpRequest, isHttps: Bool) {
+        this.client = client
+        this.request = request
+        this.isHttps = isHttps
+    }
 
     public func send(): McpHttpExchangeResponse {
         lock.lock()
@@ -104,7 +117,25 @@ class StdXMcpHttpExchange <: McpHttpExchange {
             started = true
         } finally { lock.unlock() }
         // Never hold lock across network I/O; close must be able to interrupt it.
-        let received = StdXMcpHttpResponse(client.send(request))
+        let rawResponse = try {
+            client.send(request)
+        } catch (error: Exception) {
+            if (isHttps) {
+                let detail = (error.toString() + " " + error.message).toAsciiLower()
+                if (detail.contains("tls must be configured")) {
+                    throw StdXMcpTlsFailure("mcp.http_tls_unconfigured", "MCP HTTPS TLS configuration is missing")
+                }
+                if (detail.contains("certificate") || detail.contains("x509") ||
+                    detail.contains("tls") || detail.contains("handshake") || detail.contains("ssl")) {
+                    throw StdXMcpTlsFailure(
+                        "mcp.http_tls_verification_failed",
+                        "MCP HTTPS TLS certificate verification failed"
+                    )
+                }
+            }
+            throw error
+        }
+        let received = StdXMcpHttpResponse(rawResponse)
         var wasClosed = false
         lock.lock()
         try {
@@ -149,13 +180,14 @@ class StdXMcpHttpExchangePort <: McpHttpExchangePort {
         } else {
             clientBuilder.httpProxy(proxyUrl).httpsProxy(proxyUrl)
         }
-        if (request.url.startsWith("https://")) { clientBuilder.tlsConfig(TlsClientConfig()) }
+        let isHttps = request.url.startsWith("https://")
+        if (isHttps) { clientBuilder.tlsConfig(TlsClientConfig()) }
         let client = clientBuilder.build()
         try {
             let builder = HttpRequestBuilder().url(request.url).post()
                 .readTimeout(readTimeout).writeTimeout(writeTimeout).body(request.body)
             for (header in request.headers) { builder.header(header.name, header.value) }
-            StdXMcpHttpExchange(client, builder.build())
+            StdXMcpHttpExchange(client, builder.build(), isHttps)
         } catch (error: Exception) {
             try { client.close() } catch (_: Exception) {}
             throw error

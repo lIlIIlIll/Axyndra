@@ -4,8 +4,8 @@ import agent_domain.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func rowPageTestHeader(key:String,raw:String,first:Int64):AgentValue{
     objectValue([ValueField("key",textValue(key)),ValueField("kind",textValue("opaque")),ValueField("revision",integerValue(1)),

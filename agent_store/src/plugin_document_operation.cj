@@ -3,8 +3,8 @@ package agent_store
 import agent_domain.*
 import agent_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Store-internal data primitives. They neither open a second transaction nor
 // accept worker callbacks. The existing derived settlement proves canonical
@@ -108,7 +108,7 @@ func requirePluginDocumentScope(transaction: SqliteTransaction, parentId: Operat
 }
 
 func settlePluginDocumentInTransaction(transaction: SqliteTransaction, runId: RunId, parent: OperationId,
-    receipt: VNextOperationReceipt, plan: NormalizedOperationPlan,
+    receipt: OperationReceipt, plan: NormalizedOperationPlan,
     allocate: ?(Int64) -> LogicalJsonOwnerReservation, committer: ?PluginDocumentPayloadCommitter): Unit {
     if (plan.toolName != HOST_PLUGIN_DOCUMENT_TOOL) { return }
     if (!isPluginDocumentChildPlan(plan)) { throw IllegalStateException("invalid document settlement plan") }

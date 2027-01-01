@@ -4,8 +4,9 @@ import agent_domain.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import oros_json_algorithms.JsonSchema
+import json_support.*
 
 func projectionQuery151(state: WorkflowYieldState111, parsed: ?Bool): AgentValue {
     objectValue([ValueField("schema", textValue("axyndra.workflow-policy/v1")),

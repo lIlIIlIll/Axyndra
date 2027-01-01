@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 public let PLUGIN_DOCUMENT_JOURNAL_STREAM_REFERENCE_SCHEMA="axyndra.plugin-document-journal-stream/v2"
 public let PLUGIN_DOCUMENT_JOURNAL_STREAM_ENCODING="axyndra-journal-frames/v2"
 public let PLUGIN_DOCUMENT_JOURNAL_STREAM_CONTENT_TYPE="application/x-axyndra-journal; version=2"

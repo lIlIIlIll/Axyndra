@@ -13,8 +13,8 @@ import std.env.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func workflowPlanTestSelect(f: WorkflowRolesFixture): String {
     let name="plugin."+productRegistryCopyText83(f.record.descriptor.copyText(PluginDescriptorText.Namespace))+".plan_write"
@@ -101,7 +101,7 @@ class InstalledPlanToolTests {
     @TestCase
     func actualInstalledDataToolUsesOneReservedCanonicalRootAndNoDocumentAuthority(): Unit {
         let f=WorkflowRolesFixture();let name=workflowPlanTestSelect(f)
-        let budget=ExecutionBudget(maxToolCalls:1,maxConcurrentTools:1)
+        let budget=ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(1),maxConcurrentTools:1))
         try {
             var published=false
             for(tool in f.product.tools() where tool.name==name){
@@ -204,7 +204,7 @@ class InstalledPlanToolTests {
     func dataOnlyActualProcessCannotUsePackageDocumentCapabilityOrRawServiceFallback(): Unit {
         let root=pluginContractTemp("data-only-service-denied");Directory.create(root+"/workspace",recursive:true)
         let product=workspacePluginOpen(root,ApprovalMode.Yolo);let database=SqliteDatabase(root+"/state/state.db")
-        let budget=ExecutionBudget(maxToolCalls:1,maxConcurrentTools:1)
+        let budget=ResourceLedger(budget: ResourceBudget(maxToolCalls:Some(1),maxConcurrentTools:1))
         try {
             let record=planDataOnlyFixtureInstall(product,root)
             let name="plugin."+productRegistryCopyText83(record.descriptor.copyText(PluginDescriptorText.Namespace))+".probe"

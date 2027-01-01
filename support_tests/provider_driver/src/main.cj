@@ -145,6 +145,9 @@ func completed(
         case Result.Ok(AgentRunOutcome.AwaitingApproval(_, _)) =>
             println(label + " unexpectedly requested approval")
             false
+        case Result.Ok(AgentRunOutcome.Suspended(_, reason)) =>
+            println(label + " unexpectedly suspended: " + suspensionReasonCode(reason))
+            false
         case Result.Err(error) =>
             println(label + " failed: " + error.code + ": " + error.message)
             false

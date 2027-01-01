@@ -6,8 +6,8 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Storage primitive fixtures only. These whole original canonical codecs do
 // not create a Source/approval/Receipt from the fixture's IDs or row data.

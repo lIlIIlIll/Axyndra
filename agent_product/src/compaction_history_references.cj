@@ -9,8 +9,8 @@ import std.collection.*
 import std.convert.*
 import std.env.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // TEMP_DIAGNOSTIC: fixed phase labels and durations only; no history or paths.
 // Nested timings overlap and must not be added as CPU time. Remove after diagnosis.

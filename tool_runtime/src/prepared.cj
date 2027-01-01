@@ -1,8 +1,8 @@
 package tool_runtime
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import agent_domain.*
 import agent_runtime.*
@@ -232,6 +232,12 @@ public class PreparedToolInvocation {
     public func ordinaryPayloadShape(contribution: String): FrozenToolPayloadShape {
         withClosedPlanComparison({ plan => FrozenToolPayloadShape.inspect(plan, contribution) })
     }
+    public func withScopedPlanAndCallId<T>(action: (String, NormalizedOperationPlan) -> T): T {
+        withClosedPlanComparison({ plan =>
+            let callId = String.fromUtf8(callData204.getOrThrow().callId.toArray())
+            action(callId, plan)
+        })
+    }
     // Resolve the actual display call. None means the registration is absent.
     public func resolvedHostServiceMatches(catalog: ToolCatalog, fingerprint: String, threadId: ThreadId): ?Bool {
         compareResolvedDescriptor(catalog, threadId, PreparedDescriptorCheck.DisplayService(fingerprint))
@@ -371,7 +377,8 @@ public class PreparedToolInvocation {
         payment.ensureRetainedPeak(1024 + counted.size * 16)
         let exact = CanonicalArgumentsSink204(counted.size)
         arguments.writeJson(exact)
-        body(copyTextData204(String.fromUtf8(exact.bytes.toArray())))
+        if (exact.size != counted.size) { throw IllegalStateException("canonical arguments changed during encoding") }
+        body(String.fromUtf8(exact.bytes))
     }
     private func copyApprovalArgumentHashFrame(): String {
         match (approvalData204) {

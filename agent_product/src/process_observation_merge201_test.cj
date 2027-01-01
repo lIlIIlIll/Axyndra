@@ -5,8 +5,8 @@ import agent_store.*
 import agent_extension_runtime.reserveNativeControlMetadata
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private func observationEnvelope201(facts: AgentValue, op!: String = "ps",
     schema!: String = "axyndra.hub-process-observation/v1"): AgentValue {

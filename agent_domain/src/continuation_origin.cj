@@ -1,8 +1,8 @@
 package agent_domain
 
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Fork/import history is data, never a continuation origin or live authority.
 // The Store must verify the actual source and freeze its input in the same

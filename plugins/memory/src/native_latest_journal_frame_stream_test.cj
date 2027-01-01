@@ -6,8 +6,8 @@ import std.collection.*
 import stdx.crypto.digest.SHA256
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func latestJournalFrameTestAnnotations():AgentValue{
     objectValue([ValueField("workspace_root",textValue("/workspace")),ValueField("settings_root",textValue("/settings")),

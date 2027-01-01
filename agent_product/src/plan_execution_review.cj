@@ -5,8 +5,8 @@ import agent_runtime.*
 import std.collection.*
 import stdx.crypto.digest.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let PLAN_CONTRACT_OPEN = "\n\n<plan-contract>\n"
 let PLAN_CONTRACT_CLOSE = "\n</plan-contract>"

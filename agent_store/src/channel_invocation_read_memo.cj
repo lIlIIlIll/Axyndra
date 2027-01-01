@@ -2,8 +2,8 @@ package agent_store
 
 import agent_domain.*
 import agent_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Only the ordinary UserDirect v1 row proof is memoized. External, managed,
 // ContextRead, Committed and payload-reference sources keep their original

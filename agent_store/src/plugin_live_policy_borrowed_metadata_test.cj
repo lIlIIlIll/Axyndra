@@ -5,7 +5,7 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 // Descriptive missing references exercise genuine SQLite fail-closed paths.
 // They do not create a completed fact, Source, Root or successful terminal.

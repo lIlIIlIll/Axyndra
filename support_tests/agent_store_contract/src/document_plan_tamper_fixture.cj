@@ -2,8 +2,8 @@ package agent_store_contract
 
 import agent_domain.*
 import agent_store.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Corrupt an already-persisted real fixture plan, never synthesize authority.
 // The public loader proves the original operations/effect record agreement

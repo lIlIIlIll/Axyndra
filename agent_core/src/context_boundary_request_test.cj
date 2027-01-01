@@ -6,8 +6,8 @@ import tool_runtime.*
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure codec probes only; these do not assert provider, Store, or restart
 // acceptance and do not construct a fake continuation/approval/Attempt.
@@ -37,11 +37,12 @@ func contextBoundaryRequestTestRequest(): AgentRunRequest {
             snapshotSchemaVersion: 7)), resolverVersion: 9,
         capabilities: CapabilitySet(values: [Capability(CapabilityKind.WorkspaceRead, resource: "source"),
             Capability(CapabilityKind.NetworkAccess, resource: "https://example.invalid")]),
-        budget: ResourceBudget(maxInputTokens: 101, requestOutputBudget: Some(RequestOutputBudget(103, minVisibleResponseTokens: 107)),
-            maxTotalInputTokens: 109, maxTotalOutputTokens: 113, maxModelRequests: 127, maxTurns: 131,
-            maxDrainModelRequests: 137, maxDrainTurns: 139, maxToolCalls: 149, maxWallMillis: 151,
-            maxIdleMillis: 157, maxChildren: 163, maxDepth: 167, maxConcurrentChildren: 173,
-            maxContextMessages: 179, maxConcurrentTools: 181, maxCostMicros: 191, deadlineMillis: 193,
+        budget: ResourceBudget(maxRequestInputTokens: 101, requestOutputBudget: Some(RequestOutputBudget(103, minVisibleResponseTokens: 107)),
+            maxInputTokens: Some(109), maxOutputTokens: Some(113), maxTotalTokens: Some(222),
+            maxModelRequests: Some(127), maxWorkTurns: Some(131), maxToolCalls: Some(149),
+            maxWallMillis: Some(151), maxIdleMillis: 157, maxChildren: 163, maxDepth: 167,
+            maxConcurrentChildren: 173, maxContextMessages: 179, maxConcurrentTools: 181,
+            maxCostMicros: Some(191), deadlineMillis: Some(193),
             processLimits: ExecutionResourceLimits(maxOutputBytes: 197, addressSpaceBytes: 199, fileSizeBytes: 211,
                 openFiles: 223, processes: 227, cpuSeconds: 229)),
         interactions: Some(ContextBoundaryRequestTestInteractions()), approvalModeOverride: Some(ApprovalMode.Write),
@@ -94,8 +95,8 @@ class ContextBoundaryFullRequestCodecTests {
         let restored = coreContextBoundaryRequestFromValue(value)
         @Expect(canonicalAgentValue(coreContextBoundaryRequestValue(restored)), canonicalAgentValue(value))
         @Expect(restored.interactions.isNone())
-        @Expect(restored.budget.deadlineMillis, 193)
-        @Expect(restored.budget.maxWallMillis, 151)
+        @Expect(restored.budget.deadlineMillis.getOrThrow(), 193)
+        @Expect(restored.budget.maxWallMillis.getOrThrow(), 151)
         @Expect(restored.budget.requestOutputBudget.minVisibleResponseTokens, 107)
         @Expect(restored.budget.processLimits.cpuSeconds, 229)
         @Expect(restored.pricing.getOrThrow().inputMicrosPerMillion.getOrThrow(), 0)
@@ -131,13 +132,13 @@ class ContextBoundaryFullRequestCodecTests {
             ThinkingCapabilities(ThinkingControlMode.Adaptive)]) {
             let request = AgentRunRequest(RunId("codec-minimal"), SessionId("codec-minimal"), "codec-model", "prompt",
                 thinking: ThinkingLevel.Off, modelCapabilitiesSnapshot: Some(ModelExecutionCapabilitiesSnapshot("codec-model", thinking, 281)),
-                budget: ResourceBudget(maxOutputTokens: 283, minVisibleResponseTokens: 0, maxWallMillis: 0))
+                budget: ResourceBudget(maxRequestOutputTokens: 283, minVisibleResponseTokens: 0, maxWallMillis: None))
             let value = coreContextBoundaryRequestValue(request)
             let restored = coreContextBoundaryRequestFromValue(value)
             @Expect(canonicalAgentValue(coreContextBoundaryRequestValue(restored)), canonicalAgentValue(value))
             @Expect(restored.modelCapabilitiesSnapshot.thinking.supportedLevels.size, thinking.supportedLevels.size)
             @Expect(restored.pricing.isNone() && restored.structuredOutput.isNone() && restored.imageInputs.isEmpty())
-            @Expect(restored.budget.maxWallMillis, 0)
+            @Expect(restored.budget.maxWallMillis.isNone())
         }
     }
 

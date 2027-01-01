@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Protocol-neutral JSON boundary used by host persistence and frontends.
 // Keep the existing byte ceiling, error code, and JSON error evidence stable.

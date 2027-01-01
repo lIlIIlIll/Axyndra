@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_store.*
 import std.collection.*
 import tool_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure preparation plus host-held observer construction. No constructor or
 // begin method starts an HTTP exchange; the shared manager retains the returned

@@ -2,8 +2,8 @@ package agent_domain
 
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Pure protocol fixtures, never actual Sources, grants, read facts or Root
 // receipts. They show that the new shape supplies no inherited approval.

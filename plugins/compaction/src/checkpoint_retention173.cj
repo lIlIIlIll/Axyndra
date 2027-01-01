@@ -2,8 +2,8 @@ package compaction_plugin
 
 import agent_domain.*
 import pure_provider_runtime.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This result is a history-retention proposal only. It cannot authorize a
 // canonical cut, change a Run, mint Source or acknowledge any history owner.

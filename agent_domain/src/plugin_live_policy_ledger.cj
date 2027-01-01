@@ -1,7 +1,7 @@
 package agent_domain
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public let PLUGIN_LIVE_POLICY_STREAMING_CHILD_SCHEMA="axyndra.plugin-live-policy-child/v2"
 public let PLUGIN_LIVE_POLICY_LEDGER_REFERENCE_SCHEMA="axyndra.plugin-live-policy-ledger-reference/v1"

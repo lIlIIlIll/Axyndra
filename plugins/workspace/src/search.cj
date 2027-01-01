@@ -7,8 +7,8 @@ import std.convert.*
 import std.fs.*
 import std.math.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func wsGlob(value: String): Bool {
     for (part in ["*", "?", "[", "]", "{", "}"]) { if (value.contains(part)) { return true } }

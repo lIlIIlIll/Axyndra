@@ -13,8 +13,8 @@ import std.fs.*
 import std.math.*
 import std.sync.*
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public func hostValidatePluginReadViewParent(host: HostJavaScriptPluginHost, settingsRoot: String,
     parent: NormalizedOperationPlan, namespace: String, tool: String, generation: UInt64): Result<AgentValue> {
@@ -312,7 +312,7 @@ public class HostPluginReadViewExecutor <: ToolExecutor {
         if (serviceMaximum < 128) { return hostPluginResourceError("read_view.output_limit", "selected profile cannot contain the worker service envelope") }
         let maximumOutput = match (payload) { case Some(_) => serviceMaximum
             case None => if (hasInput) { HOST_READ_VIEW_INPUT_OUTPUT_BYTES } else { PLUGIN_READONLY_PROCESS_OUTPUT_BYTES } }
-        let originalLimits = context.budget.processLimits
+        let originalLimits = context.budget.budget().processLimits
         let limits = ExecutionResourceLimits(
             maxOutputBytes: if (originalLimits.maxOutputBytes > 0) { min(originalLimits.maxOutputBytes, maximumOutput) } else { maximumOutput },
             addressSpaceBytes: originalLimits.addressSpaceBytes, fileSizeBytes: originalLimits.fileSizeBytes,

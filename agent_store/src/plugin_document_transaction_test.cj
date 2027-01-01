@@ -5,7 +5,7 @@ import std.env.getVariable
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson_support.*
+import json_support.*
 
 // These tests prove the data transaction primitive, NOT canonical source
 // admission. Source/Operation/Receipt and installed-plugin tests are required

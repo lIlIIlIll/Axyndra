@@ -2,9 +2,9 @@ package agent_domain
 
 import logical_json_payload as payload
 
-import yjson.*
+import oros.json.*
 
-import yjson_support.*
+import json_support.*
 
 import std.collection.*
 import std.deriving.*

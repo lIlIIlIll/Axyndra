@@ -399,7 +399,8 @@ func expectMcpTlsVerification(baseUrl: String): Unit {
     try {
         match (client.discover()) {
             case McpResult.Err(error) =>
-                expect(!error.message.contains("TLS must be configured") &&
+                expect(error.code == "mcp.http_tls_verification_failed" &&
+                    !error.message.contains("TLS must be configured") &&
                     (error.message.contains("certificate") || error.message.contains("Certificate")),
                     "MCP HTTPS initializes TLS and rejects the local untrusted certificate")
             case _ => throw IllegalStateException("MCP accepted an untrusted TLS certificate")

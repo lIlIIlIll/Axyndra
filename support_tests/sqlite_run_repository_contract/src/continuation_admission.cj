@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_store.*
 import persistence_runtime.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 class ContinuationTestEstimator <: ThreadTokenEstimator {
     public func estimateSystemInstructions(_: String): Int64 { 1 }

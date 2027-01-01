@@ -1,7 +1,7 @@
 package lsp_plugin
 
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Host-selected once in hello. Business configuration may narrow these
 // resource limits; it cannot authorize the underlying channel or network.

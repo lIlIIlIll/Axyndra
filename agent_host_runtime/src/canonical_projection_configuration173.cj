@@ -10,8 +10,8 @@ import std.collection.*
 import std.convert.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 let HOST_CANONICAL_FAILURE_HELD173 = AgentError(AgentErrorKind.RecoveryRequired,
     "tool.owned_execution_failure_held", "actual execution failure awaits its paid loan and caller")
@@ -306,7 +306,7 @@ public class HostCanonicalProjectionSelection173 {
                 identity: JavaScriptHostInvocationIdentity(threadId: context.sessionId.value,
                     runId: context.runId.value, epoch: context.epoch, operationId: "", callId: call.callId, kind: "prepare"),
                 cancellation: context.cancellation, cwd: context.cwd,
-                processLimits: context.budget.processLimits, expectedInstanceGeneration: generation,
+                processLimits: context.budget.budget().processLimits, expectedInstanceGeneration: generation,
                 authorityScope: "data-only:" + namespace + ":" + version + ":" + namespace + ":" + packageDigest)) {
                 case Result.Err(error) => return Result<AgentValue>.Err(error); case Result.Ok(value) => value }
             try {
@@ -361,7 +361,7 @@ public class HostCanonicalProjectionSelection173 {
                 identity: JavaScriptHostInvocationIdentity(threadId: context.sessionId.value,
                     runId: context.runId.value, epoch: context.epoch, operationId: "", callId: call.callId, kind: "prepare"),
                 cancellation: context.cancellation, cwd: context.cwd,
-                processLimits: context.budget.processLimits, expectedInstanceGeneration: generation,
+                processLimits: context.budget.budget().processLimits, expectedInstanceGeneration: generation,
                 authorityScope: "data-only:" + namespace + ":" + version + ":" + namespace + ":" + packageDigest)) {
                 case Result.Err(error) => return Result<AgentValue>.Err(error); case Result.Ok(value) => value }
             try {

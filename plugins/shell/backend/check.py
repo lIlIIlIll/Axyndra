@@ -203,6 +203,23 @@ class ShellBackendTests(unittest.TestCase):
         self.assertLess(sum(len(json.dumps(value).encode()) for value in chunks), 45000)
         self.assertEqual(values[-1]["result"]["stderr"], "diagnostic")
 
+    def test_explicit_operator_path_applies_to_child_shell_and_rejects_relative_entries(self):
+        toolchain = self.root / "toolchain" / "bin"
+        toolchain.mkdir(parents=True)
+        controlled = f"{toolchain}:/usr/local/bin:/usr/bin:/bin"
+        frame = dict(schema=SCHEMA, id="path", action="call", tool="bash", input={"command": 'printf "$PATH"'})
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("shell_backend.py")),
+                                 "--workspace", str(self.root), "--path", controlled],
+                                input=json.dumps(frame).encode() + b"\n", capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reply = json.loads(result.stdout.decode().strip())
+        self.assertEqual(reply["result"]["stdout"], controlled)
+        for bad in ("", "relative/bin:/usr/bin", "/usr/bin:"):
+            rejected = subprocess.run([sys.executable, str(Path(__file__).with_name("shell_backend.py")),
+                                       "--workspace", str(self.root), "--path", bad],
+                                      input=b"", capture_output=True, timeout=5)
+            self.assertNotEqual(rejected.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

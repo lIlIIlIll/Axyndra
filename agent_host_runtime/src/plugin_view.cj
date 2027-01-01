@@ -6,8 +6,8 @@ import agent_plugin_registry.*
 import agent_ports.*
 import agent_sdk.{PLUGIN_VIEW_MAX_BYTES, SdkResult, validatePluginViewDocument}
 import std.time.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 public class HostPluginViewBinding {
     public let namespace: String

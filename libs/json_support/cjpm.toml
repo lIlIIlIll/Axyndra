@@ -1,0 +1,11 @@
+[package]
+  cjc-version = "1.1.0"
+  name = "json_support"
+  organization = ""
+  description = "Axyndra JSON domain helpers backed by Oros"
+  version = "0.1.0"
+  output-type = "static"
+
+[dependencies]
+  oros_json_algorithms = { path = "../../vendor/oros/src/json/json_algorithms", output-type = "static" }
+  oros = { path = "../../vendor/oros/src/core", output-type = "static" }

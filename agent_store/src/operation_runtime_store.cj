@@ -1,8 +1,8 @@
 package agent_store
 
-import yjson_support.*
+import json_support.*
 
-import yjson.*
+import oros.json.*
 
 import std.collection.*
 import std.convert.*
@@ -311,7 +311,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
             case Result.Ok(_) => ()
         }
         return performHubProcessStoreCall180(plan, None, { encoded, _ =>
-            let receipt = VNextOperationReceipt("receipt-" + child.value, child, OperationOutcome.Failed,
+            let receipt = OperationReceipt("receipt-" + child.value, child, OperationOutcome.Failed,
                 brokerRefusalDetail180(), brokerRefusalVerification180(), agentUtcMillis())
             settleDerivedOperationChecked(run, parent, receipt, None, None, None, binding: Some(binding),
                 brokerRefusal: Some({ tx: SqliteTransaction, actual: NormalizedOperationPlan =>
@@ -567,7 +567,6 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                     "JOIN runs r ON r.id=o.run_id JOIN threads thread ON thread.id=r.thread_id " +
                     "JOIN turns turn ON turn.id=r.turn_id AND turn.thread_id=r.thread_id " +
                     "JOIN items call ON call.id=o.tool_call_item_id AND call.thread_id=r.thread_id AND call.turn_id=r.turn_id " +
-                    "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state " +
                     "JOIN operation_effect_records effect ON effect.operation_id=o.id AND effect.run_id=o.run_id " +
                     "AND effect.tool_call_item_id=o.tool_call_item_id AND effect.normalized_plan=o.normalized_plan " +
                     "JOIN audit_events handoff ON handoff.operation_id=o.id AND handoff.run_id=o.run_id AND handoff.thread_id=r.thread_id " +
@@ -1074,7 +1073,6 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                 "JOIN runs ON runs.id=parent.run_id " +
                 "JOIN threads ON threads.id=runs.thread_id " +
                 "JOIN operation_effect_records effect ON effect.operation_id=parent.id " +
-                "JOIN operation_state_registers state ON state.operation_id=parent.id " +
                 "WHERE source.operation_id=" + sqliteText(parentOperationId.value) +
                 " AND source.decision_id=" + sqliteText(rootToolCall.decisionId.value) +
                 " AND source.scoped_tool_call_id=" +
@@ -1086,7 +1084,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                 " AND items.kind='tool_call' AND d.validation_status='validated' " +
                 " AND d.canonical_committed_at_millis IS NOT NULL " +
                 " AND parent.run_id=runs.id AND parent.tool_call_item_id=items.id " +
-                " AND parent.state='executing' AND state.state='executing' " +
+                " AND parent.state='executing' " +
                 " AND EXISTS (SELECT 1 FROM audit_events handoff WHERE " +
                 "handoff.operation_id=parent.id AND handoff.run_id=runs.id " +
                 "AND handoff.kind='operation_execution_handoff') " +
@@ -1115,7 +1113,6 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                 "JOIN threads ON threads.id=runs.thread_id " +
                 "JOIN items ON items.id=parent.tool_call_item_id " +
                 "JOIN operation_effect_records effect ON effect.operation_id=parent.id " +
-                "JOIN operation_state_registers state ON state.operation_id=parent.id " +
                 "WHERE parent.id=" + sqliteText(parentOperationId.value) +
                 " AND runs.id=" + sqliteText(runId.value) +
                 " AND runs.epoch=" + source.epoch.toString() +
@@ -1124,7 +1121,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                 " AND runs.state='running' AND threads.active_turn_id=runs.turn_id " +
                 " AND items.id=" + sqliteText(source.canonicalItemId.value) +
                 " AND items.thread_id=runs.thread_id AND items.turn_id=runs.turn_id " +
-                " AND items.kind='tool_call' AND parent.state='executing' AND state.state='executing' " +
+                " AND items.kind='tool_call' AND parent.state='executing' " +
                 " AND effect.run_id=runs.id AND effect.tool_call_item_id=items.id " +
                 " AND effect.normalized_plan=parent.normalized_plan " +
                 " AND EXISTS (SELECT 1 FROM audit_events handoff WHERE handoff.operation_id=parent.id " +
@@ -1173,7 +1170,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
 
     public func pluginChildStartReceipt111(source: OperationRootSource, parent: OperationId,
         child: OperationId, run: RunId, thread: ThreadId, epoch: Int64,
-        plan: PluginChildPlanMatch): Result<VNextOperationReceipt> {
+        plan: PluginChildPlanMatch): Result<OperationReceipt> {
         match (validateExternalStoreSource(Some(source))) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         try {
             let receipt = database.transaction { transaction: SqliteTransaction =>
@@ -1753,7 +1750,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
 
     public func settleManagedChannelOwnedChild(root:OperationRootSource,parent:OperationId,child:OperationId,
         run:RunId,thread:ThreadId,epoch:Int64,parentPlan:NormalizedOperationPlan,childPlan:NormalizedOperationPlan,
-        requestKey:String,callId:String,expected:?ApprovalRequest,receipt:VNextOperationReceipt,
+        requestKey:String,callId:String,expected:?ApprovalRequest,receipt:OperationReceipt,
         scanActive:()->Result<Unit>,guard:()->Result<Unit>):Result<Unit>{
         managedChildTransaction(root,parent,guard,{tx,allocate=>
             settleManagedChannelOwnedChildInTransaction(tx,root,parent,child,run,thread,epoch,parentPlan,childPlan,
@@ -1878,16 +1875,10 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                             sqliteText(encodedCeiling) + "," + sqliteText(expectedDecision) + "," +
                             sqliteText(source.trimAscii()) + "," + optionalSqliteInt(expiresAtMillis) + ")"
                     )
-                    transaction.execute(
-                        "UPDATE operations SET state=" +
-                            sqliteText(if (approved) { "prepared" } else { "rejected" }) +
-                            ",revision=revision+1 WHERE id=" + sqliteText(operationId.value) +
-                            " AND state='waiting_approval'"
-                    )
-                    requireStoreChanged(transaction, "approval lost its Operation owner")
-                    mirrorOperationState(
+                    let _ = updateOperationState(
                         transaction, operationId,
-                        if (approved) { "prepared" } else { "rejected" }
+                        OperationState.WaitingApproval,
+                        if (approved) { OperationState.Prepared } else { OperationState.Rejected }
                     )
                 } else {
                     let expected = [
@@ -1932,7 +1923,6 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                 let rows=transaction.query("SELECT h.id FROM operations o JOIN runs r ON r.id=o.run_id "+
                     "JOIN threads t ON t.id=r.thread_id JOIN turns turn ON turn.id=r.turn_id AND turn.thread_id=r.thread_id "+
                     "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=r.id AND e.tool_call_item_id=o.tool_call_item_id AND e.normalized_plan=o.normalized_plan "+
-                    "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state "+
                     "JOIN audit_events h ON h.operation_id=o.id AND h.run_id=r.id AND h.thread_id=r.thread_id AND h.kind='operation_execution_handoff' "+
                     "WHERE o.id=? AND r.id=? AND r.thread_id=? AND r.epoch=? AND o.tool_call_item_id=? AND o.normalized_plan=? "+
                     "AND o.state='executing' AND r.state='running' AND r.finished_at_millis IS NULL AND t.active_turn_id=r.turn_id "+
@@ -1968,7 +1958,6 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                             let child=transaction.query("SELECT child.id,child.normalized_plan,a.request_digest,receipt.detail FROM derived_operation_admissions a "+
                                 "JOIN operations child ON child.id=a.operation_id AND child.tool_call_item_id=? "+
                                 "JOIN operation_effect_records e ON e.operation_id=child.id AND e.run_id=child.run_id AND e.tool_call_item_id=child.tool_call_item_id AND e.normalized_plan=child.normalized_plan "+
-                                "JOIN operation_state_registers state ON state.operation_id=child.id AND state.state=child.state "+
                                 "JOIN operation_receipts receipt ON receipt.operation_id=child.id AND receipt.id=e.reserved_receipt_id AND receipt.outcome='completed' "+
                                 "WHERE a.parent_operation_id=? AND child.run_id=? AND a.request_key=? AND child.state='committed' "+
                                 "AND length(CAST(child.normalized_plan AS BLOB))=? AND e.tool_id=? LIMIT 2",
@@ -2004,7 +1993,6 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                 let rows=transaction.query("SELECT h.id FROM operations o JOIN runs r ON r.id=o.run_id "+
                     "JOIN threads t ON t.id=r.thread_id JOIN turns turn ON turn.id=r.turn_id AND turn.thread_id=r.thread_id "+
                     "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=r.id AND e.tool_call_item_id=o.tool_call_item_id AND e.normalized_plan=o.normalized_plan "+
-                    "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state "+
                     "JOIN audit_events h ON h.operation_id=o.id AND h.run_id=r.id AND h.thread_id=r.thread_id AND h.kind='operation_execution_handoff' "+
                     "WHERE o.id=? AND r.id=? AND r.thread_id=? AND r.epoch=? AND o.tool_call_item_id=? AND o.normalized_plan=? "+
                     "AND o.state='executing' AND r.state='running' AND r.finished_at_millis IS NULL AND t.active_turn_id=r.turn_id "+
@@ -2040,7 +2028,6 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                             let child=transaction.query("SELECT child.id,child.normalized_plan,a.request_digest,receipt.detail FROM derived_operation_admissions a "+
                                 "JOIN operations child ON child.id=a.operation_id AND child.tool_call_item_id=? "+
                                 "JOIN operation_effect_records e ON e.operation_id=child.id AND e.run_id=child.run_id AND e.tool_call_item_id=child.tool_call_item_id AND e.normalized_plan=child.normalized_plan "+
-                                "JOIN operation_state_registers state ON state.operation_id=child.id AND state.state=child.state "+
                                 "JOIN operation_receipts receipt ON receipt.operation_id=child.id AND receipt.id=e.reserved_receipt_id AND receipt.outcome='completed' "+
                                 "WHERE a.parent_operation_id=? AND child.run_id=? AND a.request_key=? AND child.state='committed' "+
                                 "AND length(CAST(child.normalized_plan AS BLOB))=? AND e.tool_id=? LIMIT 2",
@@ -2117,12 +2104,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                         throw IllegalStateException("exact approval is absent, expired, or drifted")
                     }
                 }
-                transaction.execute(
-                    "UPDATE operations SET state='executing',revision=revision+1 WHERE id=" +
-                        sqliteText(operationId.value) + " AND state='prepared'"
-                )
-                requireStoreChanged(transaction, "Operation execution lost its owner")
-                mirrorOperationState(transaction, operationId, "executing")
+                let _ = updateOperationState(transaction, operationId, OperationState.Prepared, OperationState.Executing)
             }
             Result.Ok(())
         } catch (error: Exception) {
@@ -2282,7 +2264,6 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                 requireContextReadPlan(transaction, source.canonicalItemId, plan)
                 let rows = transaction.query("SELECT o.normalized_plan FROM operations o JOIN runs r ON r.id=o.run_id " +
                     "JOIN operation_effect_records e ON e.operation_id=o.id AND e.run_id=o.run_id AND e.normalized_plan=o.normalized_plan " +
-                    "JOIN operation_state_registers state ON state.operation_id=o.id AND state.state=o.state " +
                     "WHERE o.id=? AND o.run_id=? AND o.tool_call_item_id=? AND r.epoch=? AND r.thread_id=? AND r.turn_id=? " +
                     "AND o.state='waiting_approval' AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.operation_id=o.id) " +
                     "AND NOT EXISTS(SELECT 1 FROM operation_receipts receipt WHERE receipt.operation_id=o.id) " +
@@ -2484,36 +2465,36 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
     }
 
     public func settleDerivedOperation(runId: RunId, parentOperationId: OperationId,
-        receipt: VNextOperationReceipt, binding: DerivedReceiptBinding): Result<Unit> {
+        receipt: OperationReceipt, binding: DerivedReceiptBinding): Result<Unit> {
         settleDerivedOperationChecked(runId, parentOperationId, receipt, None, None, None, binding: Some(binding))
     }
 
-    public func settlePluginRowJournalOperation(runId:RunId,parentOperationId:OperationId,receipt:VNextOperationReceipt,
+    public func settlePluginRowJournalOperation(runId:RunId,parentOperationId:OperationId,receipt:OperationReceipt,
         guard:()->Result<Unit>):Result<Unit>{
         settleDerivedOperationChecked(runId,parentOperationId,receipt,Some(guard),None,None,rowJournal:true)}
-    public func settlePluginRowJournalOperation(runId:RunId,parentOperationId:OperationId,receipt:VNextOperationReceipt,
+    public func settlePluginRowJournalOperation(runId:RunId,parentOperationId:OperationId,receipt:OperationReceipt,
         guard:()->Result<Unit>,participant:?PluginDocumentCommitParticipant,committer:PluginDocumentPayloadCommitter):Result<Unit>{
         if(participant.isSome()){return Result.Err(AgentError(AgentErrorKind.PermissionDenied,"plugin.row_journal_control_unavailable","window profile has no control-participant capability"))}
         settleDerivedOperationChecked(runId,parentOperationId,receipt,Some(guard),None,Some(committer),rowJournal:true)}
 
     public func settlePluginDocumentOperation(runId: RunId, parentOperationId: OperationId,
-        receipt: VNextOperationReceipt, guard: () -> Result<Unit>): Result<Unit> {
+        receipt: OperationReceipt, guard: () -> Result<Unit>): Result<Unit> {
         settleDerivedOperationChecked(runId, parentOperationId, receipt, Some(guard), None, None)
     }
 
     public func settlePluginDocumentOperation(runId: RunId, parentOperationId: OperationId,
-        receipt: VNextOperationReceipt, guard: () -> Result<Unit>, participant: PluginDocumentCommitParticipant): Result<Unit> {
+        receipt: OperationReceipt, guard: () -> Result<Unit>, participant: PluginDocumentCommitParticipant): Result<Unit> {
         settleDerivedOperationChecked(runId, parentOperationId, receipt, Some(guard), Some(participant), None)
     }
 
     public func settlePluginDocumentOperation(runId: RunId, parentOperationId: OperationId,
-        receipt: VNextOperationReceipt, guard: () -> Result<Unit>,
+        receipt: OperationReceipt, guard: () -> Result<Unit>,
         participant: ?PluginDocumentCommitParticipant, committer: PluginDocumentPayloadCommitter): Result<Unit> {
         settleDerivedOperationChecked(runId, parentOperationId, receipt, Some(guard), participant, Some(committer))
     }
 
     private func settleDerivedOperationChecked(runId: RunId, parentOperationId: OperationId,
-        submitted: VNextOperationReceipt, documentGuard: ?() -> Result<Unit>,
+        submitted: OperationReceipt, documentGuard: ?() -> Result<Unit>,
         documentParticipant: ?PluginDocumentCommitParticipant, documentCommitter: ?PluginDocumentPayloadCommitter, rowJournal!:Bool=false,
         binding!: ?DerivedReceiptBinding = None,
         brokerRefusal!: ?(SqliteTransaction, NormalizedOperationPlan) -> Unit = None): Result<Unit> {
@@ -2657,37 +2638,18 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                     throw IllegalStateException("payload committer cannot broaden another settlement") }
                 settlePluginDocumentInTransaction(transaction, runId, parentOperationId, receipt, childPlan, documentPayloadAllocation, documentCommitter)
                 }
-                transaction.execute(
-                    "INSERT INTO operation_receipts " +
-                        "(id,operation_id,outcome,detail,verification,created_at_millis) " +
-                        "VALUES (?,?,?,?,?,?)",
-                    [
-                        SqlParameter.Text(receipt.receiptId),
-                        SqlParameter.Text(receipt.operationId.value),
-                        SqlParameter.Text(operationOutcomeName(receipt.outcome)),
-                        SqlParameter.Text(encodeStoredValue(receipt.detail)),
-                        SqlParameter.Text(encodeStoredValue(receipt.verification)),
-                        SqlParameter.Int64Value(receipt.observedAtMillis)
-                    ]
-                )
+                insertOperationReceipt(transaction, receipt)
                 let nextState = match (receipt.outcome) {
-                    case OperationOutcome.Completed => "committed"
-                    case OperationOutcome.Rejected => "rejected"
-                    case OperationOutcome.Cancelled => "cancelled"
-                    case OperationOutcome.TimedOut => "timed_out"
-                    case OperationOutcome.Failed => "failed"
-                    case OperationOutcome.Unknown => "recovery_required"
+                    case OperationOutcome.Completed => OperationState.Committed
+                    case OperationOutcome.Rejected => OperationState.Rejected
+                    case OperationOutcome.Cancelled => OperationState.Cancelled
+                    case OperationOutcome.TimedOut => OperationState.TimedOut
+                    case OperationOutcome.Failed => OperationState.Failed
+                    case OperationOutcome.Unknown => OperationState.RecoveryRequired
                 }
-                transaction.execute(
-                    "UPDATE operations SET state=" + sqliteText(nextState) +
-                        ",revision=revision+1 WHERE id=" +
-                        sqliteText(receipt.operationId.value) + " AND run_id=" +
-                        sqliteText(runId.value) + " AND state=" + sqliteText(state)
+                let _ = updateOperationState(
+                    transaction, receipt.operationId, operationStateFromName(state), nextState
                 )
-                requireStoreChanged(
-                    transaction, "derived Operation settlement lost its owner"
-                )
-                mirrorOperationState(transaction, receipt.operationId, nextState)
                 match (documentParticipant) {
                     case Some(participant) =>
                         if (documentGuard.isNone() || childPlan.toolName != HOST_PLUGIN_DOCUMENT_TOOL || receipt.outcome != OperationOutcome.Completed ||
@@ -2733,7 +2695,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
     public func loadDerivedOperationReceipt(
         operationId: OperationId,
         runId: RunId
-    ): Result<?VNextOperationReceipt> {
+    ): Result<?OperationReceipt> {
         try {
             let rows = database.query(
                 "SELECT r.id,r.outcome,r.detail,r.verification,r.created_at_millis " +
@@ -2763,7 +2725,7 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
                     "derived Operation Receipt has an unsupported outcome"
                 ))
             }
-            Result.Ok(Some(VNextOperationReceipt(
+            Result.Ok(Some(OperationReceipt(
                 rows[0].required(0),
                 operationId,
                 outcome,
@@ -2913,13 +2875,16 @@ public class DurableOperationStore <: OperationRuntimePort & HubDerivedProcessSe
         try {
             database.transaction { transaction =>
                 requireExecutableOperation(transaction, operationId)
-                transaction.execute(
-                    "UPDATE operations SET state=" + sqliteText(to) +
-                        ",revision=revision+1 WHERE id=" + sqliteText(operationId.value) +
-                        " AND run_id=" + sqliteText(runId.value) + " AND state=" + sqliteText(from)
+                let ownerRows = transaction.query(
+                    "SELECT run_id FROM operations WHERE id=?",
+                    [SqlParameter.Text(operationId.value)]
                 )
-                requireStoreChanged(transaction, "Operation transition lost its owner")
-                mirrorOperationState(transaction, operationId, to)
+                if (ownerRows.size != 1 || ownerRows[0].required(0) != runId.value) {
+                    throw IllegalStateException("Operation transition lost its Run owner")
+                }
+                let _ = updateOperationState(
+                    transaction, operationId, operationStateFromName(from), operationStateFromName(to)
+                )
             }
             Result.Ok(())
         } catch (error: Exception) {
@@ -2960,46 +2925,6 @@ func insertOperationEffectRecord(
             SqlParameter.Text("result-" + operationId.value)
         ]
     )
-    transaction.execute(
-        "INSERT INTO operation_state_registers(operation_id,state,revision) VALUES (?,'prepared',1)",
-        [SqlParameter.Text(operationId.value)]
-    )
-}
-
-public func mirrorOperationState(
-    transaction: SqliteTransaction,
-    operationId: OperationId,
-    state: String
-): Unit {
-    let existing = transaction.query(
-        "SELECT revision FROM operation_state_registers WHERE operation_id=?",
-        [SqlParameter.Text(operationId.value)]
-    )
-    if (existing.isEmpty()) {
-        transaction.execute(
-            "INSERT OR IGNORE INTO operation_effect_records(" +
-                "operation_id,run_id,tool_call_item_id,normalized_plan,tool_id,tool_version," +
-                "implementation_fingerprint,schema_digest,effective_arguments_digest," +
-                "replay_contract_version,replay_disposition,reserved_receipt_id," +
-                "reserved_result_item_id,created_at_millis) SELECT id,run_id,tool_call_item_id," +
-                "normalized_plan,'legacy','legacy-v1',normalized_plan,normalized_plan," +
-                "normalized_plan,1,'never_replay','legacy-receipt-'||id," +
-                "'legacy-result-'||id,0 FROM operations WHERE id=?",
-            [SqlParameter.Text(operationId.value)]
-        )
-        transaction.execute(
-            "INSERT INTO operation_state_registers(operation_id,state,revision) " +
-                "SELECT id,?,revision FROM operations WHERE id=?",
-            [SqlParameter.Text(state), SqlParameter.Text(operationId.value)]
-        )
-        requireStoreChanged(transaction, "Operation state register is missing")
-        return
-    }
-    transaction.execute(
-        "UPDATE operation_state_registers SET state=?,revision=revision+1 WHERE operation_id=?",
-        [SqlParameter.Text(state), SqlParameter.Text(operationId.value)]
-    )
-    requireStoreChanged(transaction, "Operation state register is missing")
 }
 
 // Read-only deterministic recovery planner for crash boundaries C1-C7.
@@ -3009,29 +2934,32 @@ public class OperationRecoveryPlanner {
     public init(database: SqliteDatabase) { this.database = database }
 
     public func inspect(threadId: ThreadId): Array<RecoveryAction> {
-        let snapshot = SqliteThreadCommitSink(database).loadThread(threadId)
-        let results = ArrayList<OperationId>()
-        for (item in snapshot.items) {
-            match (item.content) {
-                case ThreadItemContent.ToolResult(_, operationId, _, _, _) => results.add(operationId)
-                case _ => ()
+        database.readTransaction<Array<RecoveryAction>>({ tx =>
+            let snapshot = SqliteThreadCommitSink(database).loadThreadInTransaction(tx, threadId)
+            let results = ArrayList<OperationId>()
+            for (item in snapshot.items) {
+                match (item.content) {
+                    case ThreadItemContent.ToolResult(_, operationId, _, _, _) => results.add(operationId)
+                    case _ => ()
+                }
             }
-        }
-        let actions = ArrayList<RecoveryAction>()
-        for (item in snapshot.items) {
-            match (item.content) {
-                case ThreadItemContent.ToolCall(_, _, _) => inspectCall(
-                    threadId,
-                    item.turnId,
-                    recoveryRunId(threadId, item.turnId, item.id),
-                    item.id,
-                    results,
-                    actions
-                )
-                case _ => ()
+            let actions = ArrayList<RecoveryAction>()
+            for (item in snapshot.items) {
+                match (item.content) {
+                    case ThreadItemContent.ToolCall(_, _, _) => inspectCall(
+                        tx,
+                        threadId,
+                        item.turnId,
+                        recoveryRunId(tx, threadId, item.turnId, item.id),
+                        item.id,
+                        results,
+                        actions
+                    )
+                    case _ => ()
+                }
             }
-        }
-        actions.toArray()
+            actions.toArray()
+        })
     }
 
     // A canonical call has one root Operation. Admitted children share its
@@ -3039,11 +2967,12 @@ public class OperationRecoveryPlanner {
     // durable ownership before choosing a Run; never trust row ordering or a
     // tool-name convention. Historical inspection does not re-authorize work.
     private func recoveryRootOperation(
+        tx: SqliteTransaction,
         threadId: ThreadId,
         turnId: SemanticTurnId,
         callItemId: ItemId
     ): ?SqliteRow {
-        let rows = database.query(
+        let rows = tx.query(
             "SELECT o.id,o.state,o.effect_class,o.run_id,a.parent_operation_id,r.thread_id,r.turn_id " +
                 "FROM operations o LEFT JOIN derived_operation_admissions a ON a.operation_id=o.id " +
                 "LEFT JOIN runs r ON r.id=o.run_id WHERE o.tool_call_item_id=?",
@@ -3069,7 +2998,7 @@ public class OperationRecoveryPlanner {
                 throw IllegalStateException("derived Operation does not belong to this canonical Run")
             }
             if (row.required(4) != root.required(0)) {
-                let actualRoot = requireReadonlyDerivedHistory({ sql, parameters => database.query(sql, parameters) },
+                let actualRoot = requireReadonlyDerivedHistory({ sql, parameters => tx.query(sql, parameters) },
                     OperationId(row.required(0)), RunId(row.required(3)))
                 if (actualRoot.value != root.required(0)) { throw IllegalStateException("nested history changed its canonical root") }
             }
@@ -3077,7 +3006,7 @@ public class OperationRecoveryPlanner {
         // A corrupted child Item would disappear from the query above. Check
         // the reverse relation too so it cannot be silently excluded.
         for (parent in rows) {
-            let children = database.query(
+            let children = tx.query(
                 "SELECT child.run_id,child.tool_call_item_id FROM derived_operation_admissions a " +
                     "LEFT JOIN operations child ON child.id=a.operation_id WHERE a.parent_operation_id=?",
                 [SqlParameter.Text(parent.required(0))])
@@ -3091,26 +3020,27 @@ public class OperationRecoveryPlanner {
     }
 
     private func recoveryRunId(
+        tx: SqliteTransaction,
         threadId: ThreadId,
         turnId: SemanticTurnId,
         callItemId: ItemId
     ): RunId {
-        match (recoveryRootOperation(threadId, turnId, callItemId)) {
+        match (recoveryRootOperation(tx, threadId, turnId, callItemId)) {
             case Some(root) => return RunId(root.required(3))
             case None => ()
         }
-        let runRows = database.query(
-            "SELECT id FROM runs WHERE thread_id=" + sqliteText(threadId.value) +
-                " AND turn_id=" + sqliteText(turnId.value) +
-                " ORDER BY epoch DESC"
+        let runRows = tx.query(
+            "SELECT id FROM runs WHERE thread_id=? AND turn_id=? ORDER BY epoch DESC LIMIT 1",
+            [SqlParameter.Text(threadId.value), SqlParameter.Text(turnId.value)]
         )
         if (!runRows.isEmpty()) {
             return RunId(runRows[0].required(0))
         }
-        RunId("recovery-" + callItemId.value)
+        throw IllegalStateException("ToolCall Item has no durable owning Run: " + callItemId.value)
     }
 
     private func inspectCall(
+        tx: SqliteTransaction,
         threadId: ThreadId,
         turnId: SemanticTurnId,
         runId: RunId,
@@ -3118,7 +3048,7 @@ public class OperationRecoveryPlanner {
         results: ArrayList<OperationId>,
         actions: ArrayList<RecoveryAction>
     ): Unit {
-        let root = recoveryRootOperation(threadId, turnId, callItemId)
+        let root = recoveryRootOperation(tx, threadId, turnId, callItemId)
         if (root.isNone()) {
             actions.add(recoveryAction(
                 RecoveryActionKind.CreateOrReconcileOperation,
@@ -3133,14 +3063,30 @@ public class OperationRecoveryPlanner {
         let operationId = OperationId(row.required(0))
         let state = row.required(1)
         let hasResult = containsOperation(results, operationId)
-        let receiptCount = database.scalarInt(
-            "SELECT COUNT(*) FROM operation_receipts WHERE operation_id=" +
-                sqliteText(operationId.value)
-        )
+        let receiptCount = parseStoreInt(tx.query(
+            "SELECT COUNT(*) FROM operation_receipts WHERE operation_id=?",
+            [SqlParameter.Text(operationId.value)]
+        )[0].required(0), "receipt count")
         if (hasResult) {
-            let runState = database.query(
-                "SELECT state FROM runs WHERE id=" + sqliteText(runId.value)
+            let runState = tx.query(
+                "SELECT state FROM runs WHERE id=?",
+                [SqlParameter.Text(runId.value)]
             )[0].required(0)
+            let runSettled = runState == "completed" || runState == "cancelled" ||
+                runState == "failed" || runState == "recovery_required"
+            let unknownReceipt = receiptCount > 0 && parseStoreInt(tx.query(
+                "SELECT COUNT(*) FROM operation_receipts WHERE operation_id=? AND outcome='unknown'",
+                [SqlParameter.Text(operationId.value)]
+            )[0].required(0), "unknown receipt count") > 0
+            if (!runSettled && (state == "recovery_required" || unknownReceipt)) {
+                actions.add(recoveryAction(
+                    RecoveryActionKind.RequireUnknownOutcomeReconciliation,
+                    threadId, turnId, runId, callItemId,
+                    operationId: Some(operationId),
+                    reason: "Operation outcome is unknown or requires reconciliation"
+                ))
+                return
+            }
             if (runState == "waiting_external") {
                 actions.add(recoveryAction(
                     RecoveryActionKind.AdvanceRunWithoutDuplicate,
@@ -3157,41 +3103,60 @@ public class OperationRecoveryPlanner {
         // canonical ToolResult append must still resume at C5 rather than
         // silently treating the ToolCall as complete.
         if (receiptCount > 0 && state != "committed") {
+            let unknownReceipt = parseStoreInt(tx.query(
+                "SELECT COUNT(*) FROM operation_receipts WHERE operation_id=? AND outcome='unknown'",
+                [SqlParameter.Text(operationId.value)]
+            )[0].required(0), "unknown receipt count") > 0
             actions.add(recoveryAction(
-                RecoveryActionKind.FinalizeFromReceipt,
+                if (unknownReceipt) {
+                    RecoveryActionKind.RequireUnknownOutcomeReconciliation
+                } else {
+                    RecoveryActionKind.FinalizeFromReceipt
+                },
                 threadId, turnId, runId, callItemId,
-                operationId: Some(operationId), reason: "Receipt exists before ToolResult commit"
+                operationId: Some(operationId),
+                reason: if (unknownReceipt) {
+                    "Unknown external outcome Receipt requires reconciliation"
+                } else {
+                    "Receipt exists before ToolResult commit"
+                }
             ))
             return
         }
         if (state == "waiting_approval") {
-            let approvals = database.scalarInt(
-                "SELECT COUNT(*) FROM approvals WHERE operation_id=" + sqliteText(operationId.value)
+            let approvalRows = tx.query(
+                "SELECT decision,expires_at_millis FROM approvals WHERE operation_id=?",
+                [SqlParameter.Text(operationId.value)]
             )
-            let continuationRows = database.query(
-                "SELECT payload FROM run_continuations WHERE run_id=" +
-                    sqliteText(runId.value)
-            )
-            let continuationPersisted = if (continuationRows.size == 1) {
-                let continuation = decodeDurableRunContinuation(
-                    continuationRows[0].required(0)
-                )
-                runExecutionPhaseName(continuation.phase) == "waiting_approval" &&
-                    continuation.pendingOperationId.isSome() &&
-                    continuation.pendingOperationId.getOrThrow().value == operationId.value &&
-                    hasRunContinuationProjection(continuation)
-            } else { false }
-            if (approvals == 0 && continuationPersisted) {
+            let continuationPersisted = match (loadRunContinuation(tx, runId)) {
+                case Some(continuation) => match (continuation.phase) {
+                    case RunExecutionPhase.WaitingApproval(cp) => cp.operationId.value == operationId.value
+                    case _ => false
+                }
+                case None => false
+            }
+            if (approvalRows.isEmpty() && continuationPersisted) {
                 // This is a stable user-decision boundary, not a crash gap.
-                // The canonical register carries the immutable legacy
-                // projection needed to present/settle the same ApprovalRequest.
                 return
             }
+            var hasRejected = false
+            var hasValidApproved = false
+            let now = agentUtcMillis()
+            for (arow in approvalRows) {
+                let dec = arow.required(0)
+                if (dec == "rejected") {
+                    hasRejected = true
+                } else if (dec == "approved" && !approvalExpired(arow[1], now)) {
+                    hasValidApproved = true
+                }
+            }
             actions.add(recoveryAction(
-                if (approvals == 0) {
-                    RecoveryActionKind.RequestApprovalOnce
-                } else {
+                if (hasRejected) {
+                    RecoveryActionKind.FinalizeRejectedApproval
+                } else if (hasValidApproved) {
                     RecoveryActionKind.ExecuteByRetryPolicy
+                } else {
+                    RecoveryActionKind.RequestApprovalOnce
                 },
                 threadId, turnId, runId, callItemId,
                 operationId: Some(operationId), reason: "prepared Operation is incomplete"
@@ -3204,16 +3169,49 @@ public class OperationRecoveryPlanner {
                 reason: "rejected approval exists before ToolResult commit"
             ))
         } else if (state == "prepared") {
+            let approvalRows = tx.query(
+                "SELECT decision,expires_at_millis FROM approvals WHERE operation_id=?",
+                [SqlParameter.Text(operationId.value)]
+            )
+            if (!approvalRows.isEmpty()) {
+                var hasRejected = false
+                var hasValidApproved = false
+                let now = agentUtcMillis()
+                for (arow in approvalRows) {
+                    let dec = arow.required(0)
+                    if (dec == "rejected") {
+                        hasRejected = true
+                    } else if (dec == "approved" && !approvalExpired(arow[1], now)) {
+                        hasValidApproved = true
+                    }
+                }
+                if (hasRejected) {
+                    actions.add(recoveryAction(
+                        RecoveryActionKind.FinalizeRejectedApproval,
+                        threadId, turnId, runId, callItemId,
+                        operationId: Some(operationId), reason: "prepared Operation has rejected approval"
+                    ))
+                    return
+                }
+                if (!hasValidApproved) {
+                    actions.add(recoveryAction(
+                        RecoveryActionKind.RequestApprovalOnce,
+                        threadId, turnId, runId, callItemId,
+                        operationId: Some(operationId), reason: "prepared Operation approval expired before execution"
+                    ))
+                    return
+                }
+            }
             actions.add(recoveryAction(
                 RecoveryActionKind.ExecuteByRetryPolicy,
                 threadId, turnId, runId, callItemId,
                 operationId: Some(operationId), reason: "prepared Operation is ready"
             ))
         } else if (state == "executing") {
-            let handedOff = database.scalarInt(
-                "SELECT COUNT(*) FROM audit_events WHERE operation_id=" +
-                    sqliteText(operationId.value) + " AND kind='operation_execution_handoff'"
-            ) > 0
+            let handedOff = parseStoreInt(tx.query(
+                "SELECT COUNT(*) FROM audit_events WHERE operation_id=? AND kind='operation_execution_handoff'",
+                [SqlParameter.Text(operationId.value)]
+            )[0].required(0), "handoff count") > 0
             let mutating = row.required(2) != "read_only"
             actions.add(recoveryAction(
                 if (handedOff && mutating) {
@@ -3236,6 +3234,13 @@ public class OperationRecoveryPlanner {
                 RecoveryActionKind.AppendToolResultOnce,
                 threadId, turnId, runId, callItemId,
                 operationId: Some(operationId), reason: "Operation committed before ToolResult"
+            ))
+        } else {
+            actions.add(recoveryAction(
+                RecoveryActionKind.RequireUnknownOutcomeReconciliation,
+                threadId, turnId, runId, callItemId,
+                operationId: Some(operationId),
+                reason: "Operation in state '" + state + "' lacks durable Receipt and ToolResult; reconciliation required"
             ))
         }
     }
@@ -3368,7 +3373,7 @@ private func decodeOperationPlanValue240(value: AgentValue): NormalizedOperation
             case Some(raw) => Some(parseReplayDisposition(raw))
             case None => None
         },
-        toolVersion: optionalStoreText(value, "tool_version", "legacy-v1"),
+        toolVersion: optionalStoreText(value, "tool_version", "1"),
         implementationFingerprint: optionalStoreText(
             value, "implementation_fingerprint", bindingDigest
         ),
@@ -3620,7 +3625,7 @@ func optionalSqliteInt(value: ?Int64): String {
 
 func approvalExpired(value: ?String, nowMillis: Int64): Bool {
     match (value) {
-        case Some(item) => parseStoreInt(item, "approval expiry") < nowMillis
+        case Some(item) => parseStoreInt(item, "approval expiry") <= nowMillis
         case None => false
     }
 }

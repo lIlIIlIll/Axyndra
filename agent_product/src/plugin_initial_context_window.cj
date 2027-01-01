@@ -6,8 +6,8 @@ import agent_domain.*
 import agent_runtime.*
 import tool_runtime.*
 import std.collection.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Operator configuration chooses logical keys and two actual typed providers.
 // Native preparation may select windows, never Source, paths or read rights.

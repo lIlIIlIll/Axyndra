@@ -68,15 +68,6 @@ func coreOwnedPublicationFailure(error:AgentError):AgentError {
         "the same parent and prepared child remain owned after approval publication failed",
         fields:[ErrorField("cause",error.code)])
 }
-func coreOwnedCounter(snapshot:RunSnapshot):BudgetCounter {
-    BudgetCounter(modelRequests:snapshot.modelRequests,inputTokens:snapshot.inputTokens,
-        outputTokens:snapshot.outputTokens,reasoningTokens:snapshot.reasoningTokens,
-        cacheReadTokens:snapshot.cacheReadTokens,cacheWriteTokens:snapshot.cacheWriteTokens,
-        costMicros:snapshot.costMicros,lastInputTokens:snapshot.lastInputTokens,
-        lastOutputTokens:snapshot.lastOutputTokens,lastRequestDurationMillis:snapshot.lastRequestDurationMillis,
-        toolCalls:snapshot.toolCalls,turns:snapshot.turns)
-}
-
 // Scheduler accounting only. A lease grants no Source, approval, admission
 // or process permission. Nested work continues to use the existing ledger.
 class CoreOwnedResumeSlotLease {

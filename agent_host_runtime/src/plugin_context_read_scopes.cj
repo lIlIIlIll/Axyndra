@@ -8,8 +8,8 @@ import std.collection.*
 import std.convert.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Classification inputs only. Capabilities, approval, exact read witnesses,
 // canonical Operations and Receipts remain at their existing boundaries.
@@ -44,10 +44,22 @@ public class HostContextReadScopes {
         false
     }
     public func validate(host: HostJavaScriptPluginHost): Result<Unit> {
-        let current = match (host.captureContextReadScopes()) {
-            case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
-        if (current.digest != digest) { return hostPluginResourceError("context.read_scopes_changed", "read classification changed after preparation") }
-        Result.Ok(())
+        host.withContextReadScopes<Unit>({ current =>
+            if (current.digest != digest) { return hostPluginResourceError("context.read_scopes_changed", "read classification changed after preparation") }
+            Result.Ok(())
+        })
+    }
+    func closeScoped104(): Unit {
+        match (copiedData) {
+            case Some(actual) =>
+                if (actual.scoped) {
+                    actual.bytes = None
+                    actual.roots = None
+                    actual.componentDigest = None
+                    actual.payment.close()
+                }
+            case None => ()
+        }
     }
 }
 
@@ -103,7 +115,7 @@ public func hostContextReadScopeConfiguration(settingsRoot: String): Result<Host
 }
 
 public func hostLoadContextReadScopes(host: HostJavaScriptPluginHost, settingsRoot: String,
-    components: ?RegistryContextComponentSnapshot): Result<HostContextReadScopes> {
+    components: ?RegistryContextComponentSnapshot, scoped!: Bool = false): Result<HostContextReadScopes> {
     let configuration = match (hostContextReadScopeConfiguration(settingsRoot)) {
         case Result.Err(error) => return Result.Err(error); case Result.Ok(value) => value }
     let encoded = configuration.encoded
@@ -134,7 +146,7 @@ public func hostLoadContextReadScopes(host: HostJavaScriptPluginHost, settingsRo
         // A projection from the existing locked registry, never roots supplied
         // by a native provider or copied into a second persistent registry.
         match (components) {
-            case Some(value) => hostContextReadScopeOwned104(configuration, roots, value)
+            case Some(value) => hostContextReadScopeOwned104(configuration, roots, value, scoped: scoped)
             case None => Result.Ok(HostContextReadScopes(configuration, "", roots.toArray()))
         }
     } catch (_: Exception) { hostPluginResourceError("context.read_scopes_invalid", "read scope roots could not be validated") }
@@ -145,12 +157,16 @@ public func hostLoadContextReadScopes(host: HostJavaScriptPluginHost, settingsRo
 // retirement contract, so its actual copied data remains funded (OPEN).
 class HostContextReadScopeCopiedData104 {
     let payment: LogicalJsonOwnerReservation
+    let scoped: Bool
     var bytes: ?Array<UInt8> = None
     var componentDigest: ?String = None
     var roots: ?ArrayList<String> = None
     var next: ?HostContextReadScopeCopiedData104 = None
     var constructedScope = false
-    init(payment: LogicalJsonOwnerReservation) { this.payment = payment }
+    init(payment: LogicalJsonOwnerReservation, scoped!: Bool = false) {
+        this.payment = payment
+        this.scoped = scoped
+    }
 }
 private class HostContextReadScopeCopyDebt104 {
     private let lock = Mutex()
@@ -255,7 +271,8 @@ private func hostContextReadScopeOwnedFrame104(actual: HostContextReadScopeCopie
     }
 }
 private func hostContextReadScopeOwned104(configuration: HostContextReadScopeConfiguration,
-    operatorRoots: ArrayList<String>, components: RegistryContextComponentSnapshot): Result<HostContextReadScopes> {
+    operatorRoots: ArrayList<String>, components: RegistryContextComponentSnapshot,
+    scoped!: Bool = false): Result<HostContextReadScopes> {
     let rawDigest = match (components.copyDigest()) {
         case PluginRegistryResult.Ok(value) => value
         case PluginRegistryResult.Err(error) => return hostRegistryOwnedError81<HostContextReadScopes>(error)
@@ -274,16 +291,18 @@ private func hostContextReadScopeOwned104(configuration: HostContextReadScopeCon
             invoice = hostContextReadScopeAdd104(invoice, 8192)
             invoice = hostContextReadScopeTextInvoice104(invoice, root.size)
         }
-        let actual = HostContextReadScopeCopiedData104(rawDigest.deriveCopiedDataPayment(invoice))
+        let actual = HostContextReadScopeCopiedData104(rawDigest.deriveCopiedDataPayment(invoice), scoped: scoped)
         pending = Some(actual)
         // The entire inner measurement/readRoots/build and all failure frames
         // return before the outer holder can retire any private partial data.
         let result = hostContextReadScopeOwnedFrame104(actual, configuration, operatorRoots,
             components, rawDigest, invoice)
         actual.bytes = None
-        // Only an actually constructed Scope becomes conservative escaping
-        // data debt. This is not a Source or physical acknowledgement.
-        hostContextReadScopeCopyDebt104.retain(actual)
+        // Only an actually constructed non-scoped Scope becomes conservative escaping
+        // data debt. Scoped callers close actual.payment explicitly in finally.
+        if (!scoped) {
+            hostContextReadScopeCopyDebt104.retain(actual)
+        }
         Result.Ok(result)
     } catch (_: LogicalJsonPayloadError) {
         hostPluginResourceError("plugin.registry_metadata_capacity", "registry metadata cannot fit the original shared capacity")

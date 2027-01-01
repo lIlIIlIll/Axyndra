@@ -1,9 +1,10 @@
 # agent_sdk
 
-The supported source-authoring package is version **4.0.0**. It contains
-Native contribution declarations, `NativePluginDefinition`,
-`NativePluginInvocation`, `NativePluginHandler`, typed errors, cancellation,
-and deadline observations. It depends only on yjson and the JSON seam.
+The supported source-authoring package is version **5.0.0**
+(`native-authoring-v4`). It contains Native contribution declarations,
+`NativePluginDefinition`, `NativePluginInvocation`, `NativePluginHandler`, typed
+errors, cancellation, and deadline observations. It depends only on Oros JSON
+(`oros`, `import oros.json.*`) and the JSON seam (`json_support`).
 
 A handler runs inside its Native executable and returns complete data. These
 types cannot grant Host services, policy, approval, Source, receipts, or I/O.
@@ -26,9 +27,10 @@ and compiled Installer/executor are removed from the production surface. Their
 complete historical assertions run only through explicit `support_tests/legacy_*`
 oracle packages; production and Minimal cannot import those packages.
 
-The checked source baseline is `compat/agent-sdk-native-v3.api.json`.
-The original v2 baseline is retained as historical evidence, not a promise that
-v2 author source still compiles. See [compatibility](../docs/compatibility.md).
+The checked source baseline is `compat/agent-sdk-native-v4.api.json`.
+The original v2 and v3 baselines are retained as historical evidence, not a
+promise that older author source still compiles. See
+[compatibility](../docs/compatibility.md).
 
 ## Bounded View documents
 

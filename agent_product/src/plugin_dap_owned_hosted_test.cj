@@ -14,8 +14,8 @@ import std.fs.*
 import std.time.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Compose the original real package/Product fixture. No Prepared, Root,
 // ModelDecision, installed worker, channel, permission or Receipt is forged.
@@ -234,15 +234,17 @@ class PluginDapOwnedHostedTests {
                     [SqlParameter.Text(child.operationId.value)])[0]
                 let id = RunId(row.required(0))
                 let reopened = lifecycleTestRequire(SqliteRunRepository(db).continuation(id))
-                @Expect(reopened.approval.operationId.value, child.operationId.value)
-                @Expect(reopened.approval.argumentHash, child.argumentHash)
-                let durable = decodeDurableRunContinuation(db.query("SELECT payload FROM run_continuations WHERE run_id=?",
-                    [SqlParameter.Text(id.value)])[0].required(0))
+                @Expect(reopened.approvalCheckpoint().getOrThrow().operationId.value, child.operationId.value)
+                @Expect(reopened.approvalCheckpoint().getOrThrow().request.argumentHash, child.argumentHash)
+                let durable = db.transaction { tx => loadRunContinuation(tx, id) }.getOrThrow()
+                let fgCp = durable.approvalCheckpoint().getOrThrow()
+                @Expect(fgCp.operationId.value, child.operationId.value)
+                @Expect(fgCp.approvalId.value, "approval-" + child.operationId.value)
                 let debt = durable.workDebt
-                @Expect(debt.unsettledOperations.size, 2)
+                @Expect(debt.unsettledOperations.size, 1)
                 @Expect(debt.unsettledOperations[0].value, parent.value)
-                @Expect(debt.unsettledOperations[1].value, child.operationId.value)
-                @Expect(debt.pendingApprovals.size, 2)
+                @Expect(debt.pendingApprovals.size, 1)
+                @Expect(debt.pendingApprovals[0].value, "approval-" + parent.value)
                 id
             } finally { db.close() }
             @Expect(session.decide(parent.value, ApprovalDecision.Approve).isError())

@@ -1,8 +1,8 @@
 package agent_product
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // A private UI read snapshot, not a source or a write permission. Native
 // parsing and the real document ContextRead/CAS must still accept its digest.

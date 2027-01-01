@@ -4,7 +4,7 @@ import agent_sdk.*
 import legacy_extension_sdk.*
 import agent_domain.ServiceProtocolLimits
 import agent_domain.parseServiceProtocolLimits
-import yjson_support.*
+import json_support.*
 import agent_extension_runtime.*
 import legacy_extension_runtime.*
 import process4cj.*

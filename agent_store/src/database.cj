@@ -493,11 +493,13 @@ public class SqliteDatabase {
         }
         this.handle = opened
         try {
+            // Configure busy_timeout immediately so concurrent opens/checkpoints
+            // honor the 5s wait even during schema probing and WAL activation.
+            executeLocked("PRAGMA busy_timeout=5000")
             if (readOnly) {
                 // No migrate, journal-mode transition, writer reservation, or
                 // automatic replay occurs when inspecting an existing history.
                 executeLocked("PRAGMA query_only=ON")
-                executeLocked("PRAGMA busy_timeout=5000")
             } else {
                 // Refuse an unsupported format before WAL changes the file.
                 let _ = requireSupportedSchemaVersionLocked()
@@ -654,11 +656,86 @@ public class SqliteDatabase {
                     result
                 } finally { transaction.closeBackendStorage() }
             } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
+                rollbackIfActiveLocked(Some(error))
                 throw error
             }
         } finally {
             lock.unlock()
+        }
+    }
+
+    // Executes a BEGIN IMMEDIATE transaction whose closure returns Result<T>.
+    // Unlike transaction<T>, returning Result.Err(_) explicitly executes ROLLBACK
+    // so partial DML is never committed on domain error returns.
+    public func transactionResult<T>(body: (SqliteTransaction) -> Result<T>): Result<T> {
+        lock.lock()
+        try {
+            ensureOpenLocked()
+            executeLocked("BEGIN IMMEDIATE")
+            try {
+                let transaction = SqliteTransaction(
+                    this,
+                    { sql => executeLocked(sql) },
+                    { sql => queryLocked(sql) },
+                    { sql, parameters => executeBoundLocked(sql, parameters) },
+                    { sql, parameters => queryBoundLocked(sql, parameters) },
+                    backendLookup: { namespace,key=>documentBackends.get(namespace+"\u{0000}"+key) }
+                )
+                transaction.ownJournalColumnReader({event,key,eventId,bytes,current,allocate,consume=>
+                    streamOpaqueJournalColumnLocked(event,key,eventId,bytes,current,allocate,consume)})
+                transaction.ownJournalColumnObserver({event,key,eventId,current,allocate=>
+                    observeOpaqueJournalColumnLocked(event,key,eventId,current,allocate)})
+                transaction.ownFixedJournalCellReader({cell,rowid,expected,current,allocate,consume=>
+                    readFixedJournalCellLocked(cell,rowid,expected,current,allocate,consume)})
+                transaction.ownJournalOpaqueCellFactory({cell,rowid,expected,logicalText,current,allocate=>
+                    openJournalOpaqueCellLocked(cell,rowid,expected,logicalText,current,allocate)})
+                transaction.ownJournalOpaqueCellOwnedFactory({cell,rowid,expected,logicalText,current,phaseOwner,extraRetained=>
+                    openJournalOpaqueCellOwnedLocked(cell,rowid,expected,logicalText,current,phaseOwner,extraRetained)})
+                transaction.ownFixedJournalTextWriter({cell,rowid,bytes,digest,current,allocate,produce=>
+                    writeFixedJournalTextLocked(cell,rowid,bytes,digest,current,allocate,produce)})
+                try {
+                    let result = body(transaction)
+                    match (result) {
+                        case Result.Ok(_) =>
+                            transaction.checkBackendStorage()
+                            match(transactionCommitMonitor){case Some(monitor)=>
+                                monitor(transaction);transaction.checkBackendStorage()
+                                case None=>()}
+                            executeLocked("COMMIT")
+                            result
+                        case Result.Err(_) =>
+                            rollbackIfActiveLocked(None)
+                            result
+                    }
+                } finally { transaction.closeBackendStorage() }
+            } catch (error: Exception) {
+                rollbackIfActiveLocked(Some(error))
+                throw error
+            }
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private func rollbackIfActiveLocked(cause: ?Exception): Unit {
+        if (closed || handle.isNull()) { return }
+        if (unsafe { sqlite3_get_autocommit(handle) } == 0) {
+            try {
+                executeLocked("ROLLBACK")
+            } catch (rollbackError: Exception) {
+                if (unsafe { sqlite3_get_autocommit(handle) } == 0) {
+                    let _ = unsafe { sqlite3_close_v2(handle) }
+                    closed = true
+                    let causeMsg = match (cause) {
+                        case Some(err) => err.message
+                        case None => "Result.Err"
+                    }
+                    throw IllegalStateException(
+                        "SQLite ROLLBACK failed leaving transaction active (connection closed): " +
+                        rollbackError.message + "; cause: " + causeMsg
+                    )
+                }
+            }
         }
     }
 
@@ -1016,7 +1093,8 @@ public class SqliteDatabase {
         lock.lock()
         try {
             ensureOpenLocked()
-            executeLocked("BEGIN")
+            let ownsTransaction = unsafe { sqlite3_get_autocommit(handle) } != 0
+            if (ownsTransaction) { executeLocked("BEGIN") }
             try {
                 let transaction = SqliteTransaction(
                     this,
@@ -1040,11 +1118,11 @@ public class SqliteDatabase {
                 try {
                     let result = body(transaction)
                     transaction.checkBackendStorage()
-                    executeLocked("COMMIT")
+                    if (ownsTransaction) { executeLocked("COMMIT") }
                     result
                 } finally { transaction.closeBackendStorage() }
             } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
+                if (ownsTransaction) { rollbackIfActiveLocked(Some(error)) }
                 throw error
             }
         } finally {
@@ -1054,11 +1132,22 @@ public class SqliteDatabase {
 
     private func requireSupportedSchemaVersionLocked(): Int64 {
         let version = scalarIntLocked("PRAGMA user_version")
-        if (version > 29) {
+        if (version != 0 && version != 31) {
             throw IllegalStateException(
                 "Unsupported SQLite schema version " + version.toString() +
-                "; this binary supports up to version 29"
+                "; this binary requires a fresh schema version 31 database"
             )
+        }
+        if (version == 0) {
+            let objects = scalarIntLocked(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            )
+            if (objects > 0) {
+                throw IllegalStateException(
+                    "Unsupported SQLite schema version 0 on a non-empty database; " +
+                    "refusing to mutate unrelated or unversioned tables"
+                )
+            }
         }
         version
     }
@@ -1079,446 +1168,16 @@ public class SqliteDatabase {
 
     private func migrate(): Unit {
         let version = requireSupportedSchemaVersionLocked()
-        if (version == 29) { return }
-        if (version == 0) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v1Schema()) { executeLocked(statement) }
-                for (statement in v19Migration()) { executeLocked(statement) }
-                for (statement in v20Migration()) { executeLocked(statement) }
-                for (statement in v21Migration()) { executeLocked(statement) }
-                for (statement in v22Migration()) { executeLocked(statement) }
-                for (statement in v23Migration()) { executeLocked(statement) }
-                for (statement in v24Migration()) { executeLocked(statement) }
-                for (statement in v25Migration()) { executeLocked(statement) }
-                for (statement in v26Migration()) { executeLocked(statement) }
-                for (statement in v27Migration()) { executeLocked(statement) }
-                for (statement in planExecutionMigration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=29")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 1) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v2Migration()) { executeLocked(statement) }
-                for (statement in v3Migration()) { executeLocked(statement) }
-                for (statement in v4Migration()) { executeLocked(statement) }
-                for (statement in v5Migration()) { executeLocked(statement) }
-                for (statement in v6Migration()) { executeLocked(statement) }
-                for (statement in v7Migration()) { executeLocked(statement) }
-                for (statement in v8Migration()) { executeLocked(statement) }
-                for (statement in v9Migration()) { executeLocked(statement) }
-                for (statement in v10Migration()) { executeLocked(statement) }
-                for (statement in v11Migration()) { executeLocked(statement) }
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 2) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v3Migration()) { executeLocked(statement) }
-                for (statement in v4Migration()) { executeLocked(statement) }
-                for (statement in v5Migration()) { executeLocked(statement) }
-                for (statement in v6Migration()) { executeLocked(statement) }
-                for (statement in v7Migration()) { executeLocked(statement) }
-                for (statement in v8Migration()) { executeLocked(statement) }
-                for (statement in v9Migration()) { executeLocked(statement) }
-                for (statement in v10Migration()) { executeLocked(statement) }
-                for (statement in v11Migration()) { executeLocked(statement) }
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 3) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v4Migration()) { executeLocked(statement) }
-                for (statement in v5Migration()) { executeLocked(statement) }
-                for (statement in v6Migration()) { executeLocked(statement) }
-                for (statement in v7Migration()) { executeLocked(statement) }
-                for (statement in v8Migration()) { executeLocked(statement) }
-                for (statement in v9Migration()) { executeLocked(statement) }
-                for (statement in v10Migration()) { executeLocked(statement) }
-                for (statement in v11Migration()) { executeLocked(statement) }
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 4) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v5Migration()) { executeLocked(statement) }
-                for (statement in v6Migration()) { executeLocked(statement) }
-                for (statement in v7Migration()) { executeLocked(statement) }
-                for (statement in v8Migration()) { executeLocked(statement) }
-                for (statement in v9Migration()) { executeLocked(statement) }
-                for (statement in v10Migration()) { executeLocked(statement) }
-                for (statement in v11Migration()) { executeLocked(statement) }
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 5) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v6Migration()) { executeLocked(statement) }
-                for (statement in v7Migration()) { executeLocked(statement) }
-                for (statement in v8Migration()) { executeLocked(statement) }
-                for (statement in v9Migration()) { executeLocked(statement) }
-                for (statement in v10Migration()) { executeLocked(statement) }
-                for (statement in v11Migration()) { executeLocked(statement) }
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 6) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v7Migration()) { executeLocked(statement) }
-                for (statement in v8Migration()) { executeLocked(statement) }
-                for (statement in v9Migration()) { executeLocked(statement) }
-                for (statement in v10Migration()) { executeLocked(statement) }
-                for (statement in v11Migration()) { executeLocked(statement) }
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 7) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v8Migration()) { executeLocked(statement) }
-                for (statement in v9Migration()) { executeLocked(statement) }
-                for (statement in v10Migration()) { executeLocked(statement) }
-                for (statement in v11Migration()) { executeLocked(statement) }
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 8) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v9Migration()) { executeLocked(statement) }
-                for (statement in v10Migration()) { executeLocked(statement) }
-                for (statement in v11Migration()) { executeLocked(statement) }
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 9) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v10Migration()) { executeLocked(statement) }
-                for (statement in v11Migration()) { executeLocked(statement) }
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 10) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v11Migration()) { executeLocked(statement) }
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 11) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v12Migration()) { executeLocked(statement) }
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 12) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v13Migration()) { executeLocked(statement) }
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 13) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v14Migration()) { executeLocked(statement) }
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version == 14) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v15Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=15")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        } else if (version != 15 && version != 16 && version != 17 &&
-            version != 18 && version != 19 && version != 20 && version != 21 &&
-            version != 22 && version != 23 && version != 24 && version != 25 && version != 26 && version != 27 && version != 28) {
-            throw IllegalStateException(
-                "unsupported SQLite schema version " + version.toString()
-            )
-        }
-        // v16 is isolated so an interrupted upgrade remains restartable from
-        // the fully valid v15 boundary.
-        if (version >= 1 && version <= 15) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v16Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=16")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v17 makes Step input enclosure optional so every model request can
-        // own a Step even when no new Inbox entry caused it.
-        if (version >= 1 && version <= 16) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v17Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=17")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v18 adds the durable fenced ownership register used by Lane actors.
-        if (version >= 1 && version <= 17) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v18Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=18")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v19 closes the durable Inbox-to-Lane database boundary for existing
-        // databases whose v12 table predates the composite Lane relation.
-        if (version >= 1 && version <= 18) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v19Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=19")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v20 removes the retired continuation column from the canonical Run
-        // table. Any legacy payload is moved to an explicit one-shot import
-        // queue before the column is dropped.
-        if (version >= 1 && version <= 19) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v20Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=20")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v21 indexes the active model Attempt on the continuation register so
-        // terminal cleanup does not need to deserialize the full request
-        // snapshot while holding the SQLite writer transaction.
-        if (version >= 1 && version <= 20) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v21Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=21")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v22 removes the retired operation intent and receipt tables. Keep
-        // this separate so databases already at v21 can be upgraded safely.
-        if (version >= 1 && version <= 21) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v22Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=22")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v23 stores the exact llm4cj transcript snapshot used by an attempt.
-        if (version >= 1 && version <= 22) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v23Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=23")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v24 records durable parentage and idempotency for derived Operations.
-        if (version >= 1 && version <= 23) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v24Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=24")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v25 upgrades every persisted Run snapshot before the version-3
-        // decoder becomes authoritative. No legacy decoder remains at runtime.
-        if (version >= 1 && version <= 24) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v25Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=25")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v26 quarantines active pre-transcript model Attempts before any
-        // recovery path can dispatch them through a changed adapter.
-        if (version >= 1 && version <= 25) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v26Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=26")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // v27 only appends host-owned derived-call provenance. No historical
-        // child identity, permission or nesting authority is fabricated.
-        if (version >= 1 && version <= 26) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v27Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=27")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-        // One transaction contains the data copy and schema-version switch.
-        // A failure preserves every legacy payload and rolls back new rows.
-        if (version >= 1 && version <= 27) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in v28Migration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=28")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
-        }
-
-        // v29 adds approved-plan bindings and reservations. Existing tool facts
-        // remain in the canonical Operations and receipts tables.
-        if (version >= 1 && version <= 28) {
-            executeLocked("BEGIN IMMEDIATE")
-            try {
-                for (statement in planExecutionMigration()) { executeLocked(statement) }
-                executeLocked("PRAGMA user_version=29")
-                executeLocked("COMMIT")
-            } catch (error: Exception) {
-                try { executeLocked("ROLLBACK") } catch (_: Exception) {}
-                throw error
-            }
+        if (version == 31) { return }
+        executeLocked("BEGIN IMMEDIATE")
+        try {
+            for (statement in v31Schema()) { executeLocked(statement) }
+            for (statement in planExecutionMigration()) { executeLocked(statement) }
+            executeLocked("PRAGMA user_version=31")
+            executeLocked("COMMIT")
+        } catch (error: Exception) {
+            rollbackIfActiveLocked(Some(error))
+            throw error
         }
     }
 

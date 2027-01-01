@@ -3,8 +3,8 @@ package agent_product
 import agent_domain.*
 import agent_runtime.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // This object is retained only by the actual Application session. It owns the
 // result of its one ordinary canonical document Root, never a serialized
@@ -37,7 +37,7 @@ class ProductTodoInvocation {
         consume(product.vnext.executeDeferredCanonicalTool(selection.session,
             CapabilitySet(values:[Capability(CapabilityKind.ExtensionInvoke,resource:selection.namespace)]),
             ToolCall(callId,selection.tool,arguments),owner,cancellation.token,
-            budget:ExecutionBudget(maxToolCalls:3,maxConcurrentTools:1)))
+            budget:productLedger(maxToolCalls:Some(3),maxConcurrentTools:1)))
     }
     func approval(): ?ApprovalRequest {owner.approval()}
     func decide(operationId: String,decision: ApprovalDecision): Result<Unit> {

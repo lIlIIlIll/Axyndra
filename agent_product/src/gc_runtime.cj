@@ -8,7 +8,7 @@ import std.convert.*
 import std.env.*
 import std.fs.*
 import std.time.*
-import yjson_support.*
+import json_support.*
 
 let GC_DAY_MILLIS: Int64 = 86400000
 let GC_WRITE_GRACE_MILLIS: Int64 = 300000
@@ -369,11 +369,15 @@ class ProductGcRuntime {
                     case Result.Err(error) => errors.add(candidate.id + ": " + error.message)
                     case Result.Ok(_) =>
                         try {
-                            database.execute(
-                                "UPDATE threads SET status='closed' WHERE id=" +
-                                    sqliteText(candidate.id) + " AND status='open'"
-                            )
-                            archived++
+                            let updated = database.transaction<Bool>({ tx =>
+                                tx.execute(
+                                    "UPDATE threads SET status='closed',revision=revision+1 " +
+                                        "WHERE id=? AND status='open' AND active_turn_id IS NULL",
+                                    [SqlParameter.Text(candidate.id)]
+                                )
+                                tx.query("SELECT changes()")[0].required(0) == "1"
+                            })
+                            if (updated) { archived++ }
                         } catch (error: Exception) {
                             errors.add(candidate.id + ": " + error.message)
                         }
@@ -580,7 +584,8 @@ func collectRequiredBlobReferencesWithQuery(query: (String) -> Array<SqliteRow>)
         "SELECT payload FROM session_permission_grants",
         "SELECT summary||draft||todo_payload||goal_payload FROM thread_metadata",
         "SELECT lane_snapshot||skill_snapshot||budget||usage||COALESCE(app_snapshot,'') FROM runs",
-        "SELECT payload FROM run_continuations",
+        "SELECT payload FROM run_request_snapshots",
+        "SELECT payload FROM run_continuation_facts",
         "SELECT normalized_plan||capability_requirement||resource_scope FROM operations",
         "SELECT detail||verification FROM operation_receipts",
         "SELECT contract FROM plan_executions",

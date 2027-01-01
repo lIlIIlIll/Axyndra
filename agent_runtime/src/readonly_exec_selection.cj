@@ -1,8 +1,8 @@
 package agent_runtime
 
 import agent_domain.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Immutable descriptive data, not a Source, approval or executable seal.
 // Only the opt-in Store API plus its actual Host guard may admit this family.

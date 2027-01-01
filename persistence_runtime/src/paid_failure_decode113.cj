@@ -5,8 +5,8 @@ import agent_runtime.*
 import agent_store.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // Complete error DATA is decoded only while the actual SQL text, full grammar
 // DOM and independently retained output consumer are all paid in one bank.

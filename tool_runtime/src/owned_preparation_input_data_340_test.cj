@@ -7,8 +7,8 @@ import std.collection.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class Preparation340Audit <: AuditPort {
     public func append(_:AgentEvent):Result<Unit>{Result<Unit>.Ok(())}

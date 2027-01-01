@@ -4,8 +4,8 @@ import agent_domain.*
 import persistence_runtime.*
 import std.collection.*
 import std.convert.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 // The installed policy alone interprets text and computes similarities. This
 // class supplies contiguous slices of the one DAO snapshot and checks complete

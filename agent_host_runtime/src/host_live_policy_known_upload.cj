@@ -3,10 +3,11 @@ package agent_host_runtime
 import agent_domain.*
 import tool_runtime.*
 import std.collection.*
-import std.io.*
+import oros.bytes.ByteView
+import oros.io.Writer
 import stdx.crypto.digest.SHA256
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 private class HostLiveKnownTransfer290 {
     var consumed=false
@@ -90,24 +91,25 @@ private func hostEmitLivePolicyKnownError290(rpc:HostLivePolicyDataRPC,ordinal:I
         case Result.Err(error)=>Result<(Int64,String)>.Err(error);case Result.Ok(_)=>Result<(Int64,String)>.Ok(actual)}
 }
 
-class HostLiveErrorWriter290 <: OutputStream {
+class HostLiveErrorWriter290 <: Writer {
     private let send:?((Int64,Array<Byte>)->Result<Unit>)
     private let current:()->Result<Unit>
     private let hash=SHA256()
     private var count:Int64=0
     private var ended=false
     init(send:?((Int64,Array<Byte>)->Result<Unit>),current:()->Result<Unit>){this.send=send;this.current=current}
-    public func write(value:Array<Byte>):Unit{
+    public func write(value: ByteView): Int64 {
         if(ended){throw IllegalStateException("whole original error JSON output followed EOF")}
         var at:Int64=0
-        while(at<value.size){let end=min(value.size,at+65536);let raw=value[at..end]
+        while(at<value.size){
             match(current()){case Result.Err(error)=>throw HostArtifactOperationFailure(error);case Result.Ok(_)=>()}
+            let end=min(value.size,at+65536);let raw=value.slice(at,end-at).toArray()
             hash.write(raw)
             match(send){case Some(consume)=>match(consume(count,raw)){
                 case Result.Err(error)=>throw HostArtifactOperationFailure(error);case Result.Ok(_)=>()};case None=>()}
             count=hostLiveStepAdd248(count,raw.size);at=end}
+        value.size
     }
-    public func flush():Unit{}
     func finish():(Int64,String){
         match(current()){case Result.Err(error)=>throw HostArtifactOperationFailure(error);case Result.Ok(_)=>()}
         if(ended){throw IllegalStateException("whole original error EOF repeated")};ended=true
@@ -124,10 +126,7 @@ class HostLiveErrorWriterInvoice290 {
     private func check():Unit{
         match(current()){case Result.Err(error)=>throw HostArtifactOperationFailure(error);case Result.Ok(_)=>()}
     }
-    // Pinned c91859 writer/native helper: rawData is a borrowed input handle;
-    // native escape allocates one exactly measured escaped Array, plus one
-    // Int64 written count. The stream target uses a 4096-byte buffer and
-    // passes large arrays directly to this synchronous fixed-chunk sink.
+    // Reserve the escaped scalar separately from the writer buffer and bounded upload chunks.
     // The original Store owner already pays the complete input String/DOM.
     // Count exact original htmlSafe=false escapes before any writer allocation.
     private func scalar(value:String):Unit{

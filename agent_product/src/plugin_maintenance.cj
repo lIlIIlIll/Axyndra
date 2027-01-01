@@ -6,8 +6,8 @@ import tool_runtime.*
 import std.collection.*
 import std.fs.*
 import std.sync.*
-import yjson.*
-import yjson_support.*
+import oros.json.*
+import json_support.*
 
 func pluginAcquisitionAdditionalCapabilities(call: ToolResolverInput): Array<Capability> {
     let path = [ToolResolverStep.Field("workspace_read_root")]
@@ -151,7 +151,7 @@ class PluginAcquisitionTool <: ToolExecutor {
                 workingDirectory: root, timeoutMillis: timeoutMillis,
                 sandboxMode: ProcessSandboxMode.WorkspaceReadWrite,
                 networkPolicy: Some(prepared.operationPlan.networkPolicy),
-                processLimits: context.budget.processLimits
+                processLimits: context.budget.budget().processLimits
             )
             let result = match (operations.execute(context, prepared, { _ => processes.execute(request) })) {
                 case Result.Ok(value) => value

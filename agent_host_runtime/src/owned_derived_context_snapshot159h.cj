@@ -4,7 +4,7 @@ import agent_domain.*
 import agent_runtime.*
 import agent_extension_runtime.*
 import tool_runtime.*
-import yjson_support.*
+import json_support.*
 
 // No arbitrary callback proves retirement. These callers have already let
 // their complete consuming helper return normally before clearing a share.

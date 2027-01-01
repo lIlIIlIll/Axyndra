@@ -92,7 +92,7 @@ forbidden imports. The current local package set is eighteen: `agent_minimal`,
 `agent_plugin_registry`, `agent_history`, `agent_extension_runtime`, `agent_sdk`,
 `agent_app_protocol`, `agent_domain`, `agent_ports`, `agent_runtime`, `agent_store`,
 `agent_host_runtime`, `agent_core`, `tool_runtime`, `persistence_runtime`,
-`model_provider_runtime`, `process4cj`, `sandbox4cj` and `yjson_support`, plus the
+`model_provider_runtime`, `process4cj`, `sandbox4cj` and `json_support`, plus the
 pinned external JSON dependency. The provider contract is neutral; Product, vendor
 model adapters, Shell, MCP, Skills, LSP, DAP and native plugin business packages are
 forbidden in this source closure. Generic native process primitives remain.

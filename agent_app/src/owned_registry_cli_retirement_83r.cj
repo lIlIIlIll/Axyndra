@@ -5,7 +5,7 @@ import agent_product.*
 import std.collection.*
 import std.env.*
 import std.sync.*
-import yjson_support.*
+import json_support.*
 
 // This carrier serves synchronous metadata-printing CLI entrypoints.
 // The complete private printing frame returns an exit status; no copied text,
