@@ -1,0 +1,16 @@
+compat/agent-sdk-native-v4.api.json
+  h_d540cebfe137af 1-409
+compat/axyndra-agent-testkit-native-v4.api.json
+  h_d540cebfe137af 1-189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e1639b317179fecfc85681707dd9cdcdd5f3a01e",
+  "prompts": {},
+  "humans": {
+    "h_d540cebfe137af": {
+      "author": "Project Contributor <contributor@example.test>"
+    }
+  }
+}
