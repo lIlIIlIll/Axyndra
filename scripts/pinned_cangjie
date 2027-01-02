@@ -150,6 +150,10 @@ if [[ -x "$root/scripts/prepare_http_worker.sh" && -f "$root/tools/http_worker/c
           *" agent_product "*|*" agent_app "*|*" agent_rpc "*|*" agent_host_runtime "*|*/support_tests/*|*/agent_product\ *) prepare_worker=true ;;
         esac
       fi ;;
+    bash|python|python3|python3.*)
+      case "${2:-}" in
+        *scripts/product_regression_gate.sh|*support_tests/*) prepare_worker=true ;;
+      esac ;;
     agent_app|agent_minimal|main|agent_product|agent_host_runtime|agent_rpc) prepare_worker=true ;;
   esac
   if [[ $prepare_worker == true ]]; then

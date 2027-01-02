@@ -5,7 +5,8 @@ import oros.concurrent.{CancellationSource, spawnScoped}
 import oros.encoding.base64Encode
 import oros.http.*
 import oros.http.secure.HttpsAssembly
-import oros.io.IOOptions
+import oros.io.{IOErrorKind, IOOptions}
+import oros.io.IOException as OrosIOException
 import oros.net.NetworkTimeoutPolicy
 import oros.tls.*
 import oros.url.parse as parseUrl
@@ -60,7 +61,8 @@ public class OrosExchange <: InputStream {
     private let request: Http1ClientRequest
     private let proxy: ?HttpProxyConfig
     private let timeoutMillis: Int64
-    private let maximum: Int64
+    private let wireLimit: Int64
+    private var remaining: Int64
     private let stop = CancellationSource()
     private let operation = Mutex()
     private var started = false
@@ -81,7 +83,10 @@ public class OrosExchange <: InputStream {
         }
         this.url = url
         this.timeoutMillis = timeoutMillis
-        this.maximum = maxBodyBytes
+        // Oros preflights both directions against one limit. The caller's
+        // response allowance must neither reject nor grow with the upload.
+        this.wireLimit = max(maxBodyBytes, body.map { bytes => bytes.size } ?? 0)
+        this.remaining = maxBodyBytes
         this.proxy = proxyConfig(proxyUrl)
         let connect = if (connectMillis > 0) { Some(Duration.millisecond * connectMillis) } else { None<Duration> }
         let write = if (writeMillis > 0) { Some(Duration.millisecond * writeMillis) } else { None<Duration> }
@@ -131,7 +136,7 @@ public class OrosExchange <: InputStream {
             resolver = Some(dns)
             route = route.withResolver(dns, side: if (proxy.isSome()) { HttpDnsRoute.Proxy } else { HttpDnsRoute.Origin })
         }
-        let http = HttpClient(route, limits: HttpLimits(maxBodyBytes: maximum))
+        let http = HttpClient(route, limits: HttpLimits(maxBodyBytes: wireLimit))
         client = Some(http)
         let result = http.request(url, request, options: options)
         response = Some(result)
@@ -143,7 +148,14 @@ public class OrosExchange <: InputStream {
         try {
             if (closed || response.isNone()) { throw IllegalStateException("HTTP response unavailable") }
             let body = response.getOrThrow()
-            spawnScoped { body.read(buffer, options: options) }.await()
+            let target = if (buffer.size <= remaining) { buffer } else { buffer[..remaining + 1] }
+            let count = spawnScoped { body.read(target, options: options) }.await()
+            if (count > remaining) {
+                stop.cancel()
+                throw OrosIOException(IOErrorKind.LimitExceeded, "HTTP response exceeds its byte limit")
+            }
+            remaining -= count
+            count
         } finally { operation.unlock() }
     }
 

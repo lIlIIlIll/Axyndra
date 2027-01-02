@@ -49,7 +49,7 @@ class BrokerScope:
         keep = {"PATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL", "HOME", "TMPDIR", "TMP", "TEMP",
                 "XDG_RUNTIME_DIR", "CANGJIE_HOME", "CANGJIE_ROOT", "CANGJIE_PATH",
                 "CANGJIE_SDK_ROOT", "CANGJIE_STDX_PATH", "AXYNDRA_SDK_ROOT", "AXYNDRA_STDX_ROOT",
-                "AXYNDRA_NATIVE_ROOT", "AXYNDRA_NETWORK_BRIDGE", "AXYNDRA_CLANG_RUNTIME_PATH",
+                "AXYNDRA_NATIVE_ROOT", "AXYNDRA_NETWORK_BRIDGE", "AXYNDRA_HTTP_WORKER", "AXYNDRA_CLANG_RUNTIME_PATH",
                 "SSL_CERT_FILE", "SSL_CERT_DIR"}
         self.environment = {key: value for key, value in os.environ.items() if key in keep}
         self.environment["AXYNDRA_HOME"] = str(self.home)

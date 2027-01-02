@@ -274,6 +274,20 @@ class HttpWorkerFixtureTest(unittest.TestCase):
         self.assertEqual(echoed, raw)
         self.assertNotIn("expect", self.state.requests[-1]["headers"])
 
+    def test_response_budget_is_independent_of_stream_upload(self) -> None:
+        data = b"x" * 4096
+        for path, limit, success in [("/small", 11, True), ("/small", 10, False), ("/big", 1024, False)]:
+            with self.subTest(path=path, limit=limit):
+                self.state.clear()
+                result = self._run(["--method", "POST", "--url", self._url(path), "--stream",
+                                    "--max-bytes", str(limit)], stdin=data)
+                self.assertEqual([r["body"] for r in self.state.requests], [data])
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                response = result.stdout.partition(b"\r\n\r\n")[2]
+                self.assertLessEqual(len(response), limit)
+                if success:
+                    self.assertEqual(response, b'{"ok":true}')
+
     def test_max_bytes_exceeded_fails(self) -> None:
         proc = self._run(["--method", "GET", "--url", self._url("/big"), "--max-bytes", "1024"])
         self.assertNotEqual(proc.returncode, 0)
