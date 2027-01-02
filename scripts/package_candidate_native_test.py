@@ -12,6 +12,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class NativeCandidateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # A cold worker build is not part of the per-case relocation deadline.
+        env = os.environ.copy()
+        for key in ('OROS_NATIVE_DIR', 'OROS_TLS_NATIVE_DIR', 'OROS_TLS_PACKAGE_DIR'):
+            env.pop(key, None)
+        subprocess.run([str(ROOT / 'scripts/prepare_http_worker.sh')], cwd=ROOT,
+                       env=env, check=True, timeout=900, stdout=subprocess.DEVNULL)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='native-candidate-')
         self.addCleanup(self.temporary.cleanup)
@@ -53,6 +62,11 @@ class NativeCandidateTests(unittest.TestCase):
         self.assertEqual(native['packaged_sha256'], hashlib.sha256((package / 'lib/libprocess4cj_native.so').read_bytes()).hexdigest())
         relocated = self.work / 'relocated'
         shutil.copytree(package, relocated)
+        worker = relocated / 'bin/http-worker'
+        for path in (worker, worker / 'lib', worker / 'axyndra-http-worker'):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o755, path.name)
+        for name in ('libcangjie-runtime.so', 'libboundscheck.so'):
+            self.assertEqual((worker / 'lib' / name).stat().st_mode & 0o777, 0o644, name)
         shutil.rmtree(package)
         shutil.rmtree(self.native)
         self.binary.unlink()
