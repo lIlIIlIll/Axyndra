@@ -145,7 +145,9 @@ if [[ -x "$root/scripts/prepare_http_worker.sh" && -f "$root/tools/http_worker/c
   prepare_worker=false
   case "${1##*/}" in
     cjpm)
-      if [[ ${2:-} == run || ${2:-} == test && " $* " != *" --no-run "* && " $* " != *" --dry-run "* ]]; then
+      # Enumeration precedes the per-case deadline. Warm the worker here so
+      # the first isolated --skip-build case never pays for a cold compilation.
+      if [[ ${2:-} == run || ${2:-} == test && " $* " != *" --no-run "* ]]; then
         case " $* $PWD " in
           *" agent_product "*|*" agent_app "*|*" agent_rpc "*|*" agent_host_runtime "*|*/support_tests/*|*/agent_product\ *) prepare_worker=true ;;
         esac
