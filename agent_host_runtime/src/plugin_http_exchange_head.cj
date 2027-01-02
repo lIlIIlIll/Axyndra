@@ -17,8 +17,8 @@ public class HostHttpExchangeHead {
     }
 }
 
-// Incremental parser for curl --include --no-buffer --suppress-connect-headers
-// output. Curl owns HTTP framing/dechunking. Only these bounded metadata fields
+// Incremental parser for HTTP worker --stream output (status line, headers,
+// raw unbuffered body). Worker owns HTTP framing/dechunking. Only these bounded metadata fields
 // are projected, never raw response headers, cookies, Location or reason text.
 // Even the projected content type is untrusted output: a credential-bearing
 // owner must check its reflection boundary before exposing any metadata.

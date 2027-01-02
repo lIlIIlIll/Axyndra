@@ -44,7 +44,7 @@ unzip -tqq "$archive"
 unzip -q -o "$archive" -d "$extract_root"
 
 stdx_root="$extract_root/linux_x86_64_cjnative/dynamic/stdx"
-if [[ ! -f "$stdx_root/libstdx.net.http.so" ]]; then
+if [[ ! -f "$stdx_root/libstdx.crypto.digest.so" ]]; then
   printf 'axyndra: downloaded stdx is incomplete at %s\n' "$stdx_root" >&2
   exit 2
 fi

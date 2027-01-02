@@ -1,16 +1,37 @@
 package mcp4cj
 
+import oros.bytes.ByteView
+import oros.concurrent.{CancellationSource as OrosCancellationSource, ScopeTask, spawnScoped}
+import oros.http.{Http1BodyFraming, Http1ChunkException, Http1ConnectionOwnership, Http1FramingException,
+    Http1MessageBody, Http1ParseException, Http1Release, Http1ServerConnection, Http1ServerResponse,
+    HttpDuplex, HttpHeader as OrosHeader, HttpHeaders as OrosHeaders, HttpHeadersBuilder as OrosHeadersBuilder,
+    HttpLimits}
 import oros.http.sse.{SseDecoder, SseLimits, SseException, SseErrorCode}
+import oros.io.{DirectReader, EngineLimits, IOErrorKind, IOException as OrosIOException, IOOptions}
 import oros.json.*
+import oros.net.TcpConnection
+import oros.time.{Clock, WakeToken}
+import oros_linux.LinuxStreamEngine
+import oros_linux.net.{LinuxNetworkEngine, LinuxTcpListener}
 import json_support.*
 import jsonrpc4cj.*
 import process4cj.*
 import std.collection.*
 import std.io.*
+import std.net.IPSocketAddress
 import std.random.*
 import std.sync.*
-import stdx.log.NoopLogger
-import stdx.net.http.*
+
+private func mcpContentType(value: String): String {
+    try {
+        let fields = OrosHeaders(entries: [OrosHeader("content-type", value)])
+        if (fields.hasMediaType("application", "json")) { return "application/json" }
+        if (fields.hasMediaType("text", "event-stream")) { return "text/event-stream" }
+    } catch (_: IllegalArgumentException) {
+        return ""
+    }
+    ""
+}
 
 public class McpHttpHeader {
     public let name: String
@@ -132,7 +153,7 @@ public class StreamableHttpMcpTransport <: McpTransport {
 
     public init(config: McpStreamableHttpClientConfig) {
         this.config = config
-        this.port = StdXMcpHttpExchangePort(config.proxyUrl)
+        this.port = OrosMcpHttpExchangePort(config.proxyUrl)
         let _ = lifecycle.transition(McpLifecycleState.Starting)
         let _ = lifecycle.transition(McpLifecycleState.Ready)
     }
@@ -222,15 +243,15 @@ public class StreamableHttpMcpTransport <: McpTransport {
                 removeActive(activeRequest)
                 return cancelledHttpMcp<McpSubscriptionHandle>()
             }
-            let contentType = response.contentType.toAsciiLower()
-            if (Int64(response.status) < 200 || Int64(response.status) >= 300 || !contentType.startsWith("text/event-stream")) {
+            let contentType = mcpContentType(response.contentType)
+            if (Int64(response.status) < 200 || Int64(response.status) >= 300 || contentType != "text/event-stream") {
                 let details = match (readMcpHttpBody(McpClientResponseInput(response.body), response.bodySize, config.framing.maxFrameBytes)) {
                     case McpResult.Ok(value) => value
                     case McpResult.Err(_) => ""
                 }
                 try { response.close() } catch (_: Exception) {}; try { client.close() } catch (_: Exception) {}
                 removeActive(activeRequest)
-                if (contentType.startsWith("application/json") && details != "") {
+                if (contentType == "application/json" && details != "") {
                     match (decodeMcpHttpSubscriptionRejection(details, request.id, config.framing.maxFrameBytes)) {
                         case McpResult.Ok(error) => return McpResult.Err(error)
                         case McpResult.Err(_) => ()
@@ -284,7 +305,7 @@ public class StreamableHttpMcpTransport <: McpTransport {
                 { => removeActive(activeRequest) },
                 { => let _ = closeHttpSubscription(request) }
             ))
-        } catch (tlsError: StdXMcpTlsFailure) {
+        } catch (tlsError: McpTlsFailure) {
             try { client.close() } catch (_: Exception) {}; removeActive(activeRequest)
             if (isHttpCancelled(activeRequest)) { return cancelledHttpMcp<McpSubscriptionHandle>() }
             httpMcpFailure<McpSubscriptionHandle>(McpErrorKind.Transport, tlsError.code, tlsError.message, retrySafe: false)
@@ -391,7 +412,7 @@ public class StreamableHttpMcpTransport <: McpTransport {
                 response, operation, expectedId, notificationSink: notificationSink
             ) } finally { try { response.close() } catch (_: Exception) {} }
             if (isHttpCancelled(activeRequest)) { cancelledHttpMcp<?JsonRpcResponse>() } else { result }
-        } catch (tlsError: StdXMcpTlsFailure) {
+        } catch (tlsError: McpTlsFailure) {
             if (isHttpCancelled(activeRequest)) { return cancelledHttpMcp<?JsonRpcResponse>() }
             httpMcpFailure<?JsonRpcResponse>(McpErrorKind.Transport, tlsError.code, tlsError.message, retrySafe: false)
         } catch (_: Exception) {
@@ -490,8 +511,8 @@ public class StreamableHttpMcpTransport <: McpTransport {
                 httpStatusMcpFailure<?JsonRpcResponse>(operation, status)
             }
             case Some(id) =>
-                let contentType = response.contentType.toAsciiLower()
-                let envelope = if (contentType.startsWith("text/event-stream")) {
+                let contentType = mcpContentType(response.contentType)
+                let envelope = if (contentType == "text/event-stream") {
                     match (readMcpSseResponse(
                         McpClientResponseInput(response.body), id, config.framing.maxFrameBytes,
                         notificationSink: notificationSink
@@ -503,7 +524,7 @@ public class StreamableHttpMcpTransport <: McpTransport {
                             ambiguousHttpMcp<?JsonRpcResponse>(operation, error.message)
                         } else { McpResult.Err(error) }
                     }
-                } else if (contentType.startsWith("application/json")) {
+                } else if (contentType == "application/json") {
                     let body = match (readMcpHttpBody(McpClientResponseInput(response.body), response.bodySize, config.framing.maxFrameBytes)) {
                         case McpResult.Ok(value) => value
                         case McpResult.Err(error) => return if (!successful) {
@@ -806,86 +827,479 @@ func notificationBelongsToSubscription(notification: JsonRpcNotification, id: Js
     }
 }
 
+private class OrosBodyInputStream <: InputStream {
+    private let source: DirectReader
+    private let options: IOOptions
+    init(source: DirectReader, options: IOOptions) {
+        this.source = source
+        this.options = options
+    }
+    public func read(buffer: Array<Byte>): Int64 {
+        source.read(buffer, options: options)
+    }
+}
+
+class McpSseDirectReader <: DirectReader {
+    private let source: InputStream
+    private let closeAction: () -> Unit
+    private let clockValue: Clock
+    init(source: InputStream, closeAction: () -> Unit, clock: Clock) {
+        this.source = source
+        this.closeAction = closeAction
+        this.clockValue = clock
+    }
+    public prop clock: Clock { get() { clockValue } }
+    public func read(destination: Array<Byte>, options!: IOOptions = IOOptions()): Int64 {
+        if (options.token.isCancellationRequested) {
+            closeAction()
+            throw OrosIOException(IOErrorKind.Cancelled, 0)
+        }
+        let reg = options.token.subscribe({ => closeAction() })
+        let wake: ?WakeToken = match (options.deadline) {
+            case Some(limit) =>
+                if (clockValue.now() >= limit) {
+                    reg.unsubscribe()
+                    closeAction()
+                    throw OrosIOException(IOErrorKind.TimedOut, 0)
+                }
+                Some(clockValue.scheduleWake(limit, { => closeAction() }))
+            case None => Option<WakeToken>.None
+        }
+        try {
+            source.read(destination)
+        } finally {
+            match (wake) {
+                case Some(token) => token.cancelWake()
+                case None => ()
+            }
+            reg.unsubscribe()
+        }
+    }
+}
+
+private func declaredRequestBodySize(framing: Http1BodyFraming): ?Int64 {
+    match (framing) {
+        case Http1BodyFraming.Empty => Some(0)
+        case Http1BodyFraming.ContentLength(value) => Some(value)
+        case _ => None
+    }
+}
+
+private func mcpRequestPath(target: String): String {
+    match (target.indexOf("?")) {
+        case Some(index) => target[..index]
+        case None => target
+    }
+}
+
+private func isReusableRelease(release: Http1Release): Bool {
+    match (release) {
+        case Http1Release.Reusable => true
+        case Http1Release.Discarded => false
+    }
+}
+
+private func resolveMcpBindAddress(host: String, port: Int64): IPSocketAddress {
+    let trimmed = host.trimAscii()
+    let normalized = if (trimmed == "localhost") {
+        "127.0.0.1"
+    } else if (trimmed.startsWith("[") && trimmed.endsWith("]") && trimmed.size > 2) {
+        trimmed[1..trimmed.size - 1]
+    } else {
+        trimmed
+    }
+    IPSocketAddress(normalized, UInt16(port))
+}
+
+private func httpReasonPhrase(status: UInt16): String {
+    if (status == 200) { "OK" }
+    else if (status == 202) { "Accepted" }
+    else if (status == 400) { "Bad Request" }
+    else if (status == 401) { "Unauthorized" }
+    else if (status == 403) { "Forbidden" }
+    else if (status == 404) { "Not Found" }
+    else if (status == 405) { "Method Not Allowed" }
+    else if (status == 406) { "Not Acceptable" }
+    else if (status == 413) { "Payload Too Large" }
+    else if (status == 415) { "Unsupported Media Type" }
+    else if (status == 500) { "Internal Server Error" }
+    else if (status == 503) { "Service Unavailable" }
+    else { "" }
+}
+
+func singleMcpContentType(headers: OrosHeaders): String {
+    let values = headers.getAll("content-type")
+    if (values.size != 1) { return "" }
+    values[0]
+}
+
 public class StreamableHttpMcpServer {
     private let config: McpStreamableHttpServerConfig
     private let mcp: McpServer
-    private let native: Server
+    private let streams: LinuxStreamEngine
+    private let net: LinuxNetworkEngine
+    private let listener: LinuxTcpListener
+    private let httpLimits: HttpLimits
     private let lifecycle = McpLifecycle()
+    private let stopSource = OrosCancellationSource()
+    private let serveGate = Monitor()
+    private var serveStarted = false
+    private var serveFinished = false
+    private let shutdownLock = Mutex()
+    private var shutdownDone = false
+    private let connectionLock = Mutex()
+    private let activeConnections = ArrayList<Http1ServerConnection>()
+    private let connectionTasks = ArrayList<ScopeTask<Unit>>()
+    private let maxActiveConnections: Int64
     private let requestLock = Mutex()
     private let activeStreams = ArrayList<McpHttpServerReservation>()
     private let activeSubscriptions = ArrayList<McpHttpServerSubscription>()
+    private let activeOperations = ArrayList<McpOperationSseInput>()
     private let notificationLock = Mutex()
     private var activeNotifications: Int64 = 0
 
-    init(config: McpStreamableHttpServerConfig, mcp: McpServer, native: Server) {
-        this.config = config; this.mcp = mcp; this.native = native
+    init(
+        config: McpStreamableHttpServerConfig,
+        mcp: McpServer,
+        streams: LinuxStreamEngine,
+        net: LinuxNetworkEngine,
+        listener: LinuxTcpListener,
+        maxActiveConnections: Int64
+    ) {
+        this.config = config
+        this.mcp = mcp
+        this.streams = streams
+        this.net = net
+        this.listener = listener
+        this.httpLimits = HttpLimits()
+        this.maxActiveConnections = maxActiveConnections
     }
+
     public func state(): McpLifecycleState { lifecycle.state() }
-    public func port(): Int64 { Int64(native.port) }
+    public func port(): Int64 { Int64(listener.localAddress.port) }
+
     public func serve(): McpResult<Unit> {
-        if (state() != McpLifecycleState.Created) { return lifecycleFailure<Unit>("mcp.http_server_already_started", "HTTP server can only be served once") }
+        if (state() != McpLifecycleState.Created) {
+            return lifecycleFailure<Unit>("mcp.http_server_already_started", "HTTP server can only be served once")
+        }
         let _ = lifecycle.transition(McpLifecycleState.Starting)
+        synchronized(serveGate) { serveStarted = true }
         try {
-            native.serve()
+            markReady()
+            spawnScoped { acceptLoop() }.await()
             if (state() == McpLifecycleState.Ready) { let _ = lifecycle.transition(McpLifecycleState.Stopping) }
             if (state() == McpLifecycleState.Stopping) { let _ = lifecycle.transition(McpLifecycleState.Stopped) }
             McpResult.Ok(())
         } catch (error: Exception) {
-            if (state() == McpLifecycleState.Starting || state() == McpLifecycleState.Ready) { let _ = lifecycle.transition(McpLifecycleState.Failed) }
+            if (state() == McpLifecycleState.Starting || state() == McpLifecycleState.Ready) {
+                let _ = lifecycle.transition(McpLifecycleState.Failed)
+            }
             httpMcpFailure<Unit>(McpErrorKind.Transport, "mcp.http_server_failed", error.message, retryable: true, retrySafe: true)
+        } finally {
+            stopSource.cancel()
+            closeActiveSseStreams()
+            abortActiveConnections()
+            awaitConnectionTasks()
+            shutdownResources()
+            synchronized(serveGate) {
+                serveFinished = true
+                serveGate.notifyAll()
+            }
         }
     }
+
     public func close(): McpResult<Unit> {
         let current = state()
         if (current == McpLifecycleState.Stopped) { return McpResult.Ok(()) }
-        if (current == McpLifecycleState.Created) { let _ = lifecycle.transition(McpLifecycleState.Stopped); try { native.close() } catch (_: Exception) {}; let _ = mcp.close(); return McpResult.Ok(()) }
-        if (current != McpLifecycleState.Stopping) { let _ = lifecycle.transition(McpLifecycleState.Stopping) }
-        try { native.closeGracefully(); let _ = mcp.close(); let _ = lifecycle.transition(McpLifecycleState.Stopped); McpResult.Ok(()) }
-        catch (error: Exception) { httpMcpFailure<Unit>(McpErrorKind.Transport, "mcp.http_server_close_failed", error.message, retrySafe: true) }
-    }
-    func markReady(): Unit { if (state() == McpLifecycleState.Starting) { let _ = lifecycle.transition(McpLifecycleState.Ready) } }
-
-    func handle(context: HttpContext): Unit {
-        let request = context.request
-        if (request.method != "POST") { writeHttpProblem(context, 405, "MCP endpoint only accepts POST"); return }
-        let contentType = (request.headers.getFirst("content-type") ?? "").toAsciiLower()
-        if (!contentType.startsWith("application/json")) { writeHttpProblem(context, 415, "MCP request must be application/json"); return }
-        let accept = (request.headers.getFirst("accept") ?? "").toAsciiLower()
-        if (!accept.contains("application/json") || !accept.contains("text/event-stream")) { writeHttpProblem(context, 406, "MCP client must accept JSON and SSE"); return }
-        let origin = request.headers.getFirst("origin") ?? ""
-        if (!originAllowed(config.originAllowlist, origin)) { writeHttpProblem(context, 403, "MCP request Origin is not allowed"); return }
-        if (!bearerAuthorized(request.headers.getFirst("authorization") ?? "", config.bearerToken)) {
-            context.responseBuilder.header("WWW-Authenticate", "Bearer"); writeHttpProblem(context, 401, "MCP bearer authorization failed"); return
+        if (current == McpLifecycleState.Created) {
+            let _ = lifecycle.transition(McpLifecycleState.Stopped)
+            shutdownResources()
+            let _ = mcp.close()
+            return McpResult.Ok(())
         }
-        let body = match (readMcpHttpBody(request.body, request.bodySize, config.framing.maxFrameBytes)) {
+        if (current != McpLifecycleState.Stopping) { let _ = lifecycle.transition(McpLifecycleState.Stopping) }
+        try {
+            stopSource.cancel()
+            closeActiveSseStreams()
+            abortActiveConnections()
+            try { listener.close() } catch (_: Exception) {}
+            synchronized(serveGate) {
+                while (serveStarted && !serveFinished) { serveGate.wait() }
+            }
+            shutdownResources()
+            let _ = mcp.close()
+            let _ = lifecycle.transition(McpLifecycleState.Stopped)
+            McpResult.Ok(())
+        } catch (error: Exception) {
+            httpMcpFailure<Unit>(McpErrorKind.Transport, "mcp.http_server_close_failed", error.message, retrySafe: true)
+        }
+    }
+
+    func markReady(): Unit {
+        if (state() == McpLifecycleState.Starting) { let _ = lifecycle.transition(McpLifecycleState.Ready) }
+    }
+
+    private func shutdownResources(): Unit {
+        shutdownLock.lock()
+        try {
+            if (shutdownDone) { return }
+            shutdownDone = true
+        } finally { shutdownLock.unlock() }
+        try { listener.close() } catch (_: Exception) {}
+        try { net.shutdown() } catch (_: Exception) {}
+        try { streams.shutdown() } catch (_: Exception) {}
+    }
+
+    private func acceptLoop(): Unit {
+        while (!stopSource.token.isCancellationRequested) {
+            pruneFinishedTasks()
+            let incoming = try {
+                listener.accept(options: IOOptions(token: stopSource.token))
+            } catch (error: OrosIOException) {
+                if (error.kind == IOErrorKind.Closed || error.kind == IOErrorKind.Cancelled || stopSource.token.isCancellationRequested) {
+                    return
+                }
+                continue
+            }
+            let connection = acceptedConnection(incoming)
+            var handedOff = false
+            try {
+                if (!registerConnection(connection)) { continue }
+                let task = spawnScoped<Unit> { serveConnection(connection) }
+                handedOff = true
+                connectionLock.lock()
+                try { connectionTasks.add(task) }
+                finally { connectionLock.unlock() }
+            } finally {
+                if (!handedOff) {
+                    try { connection.abort() } finally { unregisterConnection(connection) }
+                }
+            }
+        }
+    }
+
+    private func pruneFinishedTasks(): Unit {
+        connectionLock.lock()
+        try {
+            var index: Int64 = connectionTasks.size - 1
+            while (index >= 0) {
+                if (connectionTasks[index].tryAwait().isSome()) {
+                    connectionTasks.remove(at: index)
+                }
+                index--
+            }
+        } finally { connectionLock.unlock() }
+    }
+
+    private func awaitConnectionTasks(): Unit {
+        while (true) {
+            let pending = ArrayList<ScopeTask<Unit>>()
+            connectionLock.lock()
+            try {
+                for (task in connectionTasks) { pending.add(task) }
+                connectionTasks.clear()
+            } finally { connectionLock.unlock() }
+            if (pending.isEmpty()) { return }
+            for (task in pending) {
+                try { task.await() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private func registerConnection(connection: Http1ServerConnection): Bool {
+        connectionLock.lock()
+        try {
+            if (stopSource.token.isCancellationRequested || activeConnections.size >= maxActiveConnections) {
+                return false
+            }
+            activeConnections.add(connection)
+            true
+        } finally { connectionLock.unlock() }
+    }
+
+    private func unregisterConnection(connection: Http1ServerConnection): Unit {
+        connectionLock.lock()
+        try {
+            for (index in 0..activeConnections.size where refEq(activeConnections[index], connection)) {
+                activeConnections.remove(at: index)
+                return
+            }
+        } finally { connectionLock.unlock() }
+    }
+
+    private func abortActiveConnections(): Unit {
+        let snapshot = ArrayList<Http1ServerConnection>()
+        connectionLock.lock()
+        try {
+            for (connection in activeConnections) { snapshot.add(connection) }
+        } finally { connectionLock.unlock() }
+        for (connection in snapshot) {
+            try { connection.sealRequests() } catch (_: Exception) {}
+            try { connection.abort() } catch (_: Exception) {}
+        }
+    }
+
+    private func closeActiveSseStreams(): Unit {
+        let subscriptions = ArrayList<McpSubscriptionSseInput>()
+        let operations = ArrayList<McpOperationSseInput>()
+        requestLock.lock()
+        try {
+            for (item in activeSubscriptions) { subscriptions.add(item.stream) }
+            for (item in activeOperations) { operations.add(item) }
+        } finally { requestLock.unlock() }
+        for (stream in subscriptions) { try { stream.close() } catch (_: Exception) {} }
+        for (stream in operations) { try { stream.close() } catch (_: Exception) {} }
+    }
+
+    private func acceptedConnection(incoming: TcpConnection): Http1ServerConnection {
+        let direct = incoming.views.direct
+        var owned = false
+        try {
+            let duplex = HttpDuplex(direct.reader.getOrThrow(), direct.writer.getOrThrow(), direct)
+            let connection = Http1ServerConnection(duplex, ownership: Http1ConnectionOwnership.Owned,
+                limits: httpLimits, readSize: 8192)
+            owned = true
+            connection
+        } finally {
+            if (!owned) { direct.close() }
+        }
+    }
+
+    private func serveConnection(connection: Http1ServerConnection): Unit {
+        try {
+            let options = IOOptions(token: stopSource.token)
+            while (!stopSource.token.isCancellationRequested) {
+                let next = connection.nextRequest(options: options)
+                match (next) {
+                    case None => return
+                    case Some(request) =>
+                        if (!handleRequest(connection, request.head.method.value, request.head.target,
+                            request.head.headers, request.body, request.head.framing, options)) {
+                            return
+                        }
+                }
+            }
+        } catch (_: Http1ParseException) {
+            return
+        } catch (_: Http1FramingException) {
+            return
+        } catch (_: Http1ChunkException) {
+            return
+        } catch (error: OrosIOException) {
+            if (error.kind != IOErrorKind.UnexpectedEof &&
+                error.kind != IOErrorKind.TimedOut &&
+                error.kind != IOErrorKind.Cancelled &&
+                error.kind != IOErrorKind.Closed &&
+                error.kind != IOErrorKind.BrokenPipe &&
+                !(error.kind == IOErrorKind.Other && (error.nativeStatus == 104 || error.nativeStatus == 32))) {
+                return
+            }
+        } finally {
+            try {
+                if (stopSource.token.isCancellationRequested) { connection.abort() }
+                else { connection.close(options: IOOptions()) }
+            } catch (_: Exception) {
+                try { connection.abort() } catch (_: Exception) {}
+            } finally { unregisterConnection(connection) }
+        }
+    }
+
+    private func sendSseStream(
+        connection: Http1ServerConnection,
+        stream: InputStream,
+        closeAction: () -> Unit,
+        options: IOOptions
+    ): Bool {
+        let headers = OrosHeadersBuilder()
+            .add("Content-Type", "text/event-stream; charset=utf-8")
+            .add("Cache-Control", "no-store")
+            .build()
+        try {
+            let _ = connection.sendResponse(
+                Http1ServerResponse(
+                    200,
+                    reason: httpReasonPhrase(200),
+                    headers: headers,
+                    body: Some(Http1MessageBody(None, { => McpSseDirectReader(stream, closeAction, net.clock) }))
+                ),
+                options: options
+            )
+        } finally {
+            closeAction()
+        }
+        false
+    }
+
+    private func handleRequest(
+        connection: Http1ServerConnection,
+        method: String,
+        target: String,
+        headers: OrosHeaders,
+        rawBody: DirectReader,
+        framing: Http1BodyFraming,
+        options: IOOptions
+    ): Bool {
+        if (mcpRequestPath(target) != "/mcp") {
+            return writeHttpProblem(connection, 404, "MCP endpoint not found", options)
+        }
+        if (method != "POST") {
+            return writeHttpProblem(connection, 405, "MCP endpoint only accepts POST", options)
+        }
+        if (mcpContentType(singleMcpContentType(headers)) != "application/json") {
+            return writeHttpProblem(connection, 415, "MCP request must be application/json", options)
+        }
+        let accept = (headers.getFirst("accept") ?? "").toAsciiLower()
+        if (!accept.contains("application/json") || !accept.contains("text/event-stream")) {
+            return writeHttpProblem(connection, 406, "MCP client must accept JSON and SSE", options)
+        }
+        let origin = headers.getFirst("origin") ?? ""
+        if (!originAllowed(config.originAllowlist, origin)) {
+            return writeHttpProblem(connection, 403, "MCP request Origin is not allowed", options)
+        }
+        if (!bearerAuthorized(headers.getFirst("authorization") ?? "", config.bearerToken)) {
+            return writeHttpProblem(
+                connection,
+                401,
+                "MCP bearer authorization failed",
+                options,
+                extraHeaders: [OrosHeader("WWW-Authenticate", "Bearer")]
+            )
+        }
+        let body = match (readMcpHttpBody(
+            OrosBodyInputStream(rawBody, options),
+            declaredRequestBodySize(framing),
+            config.framing.maxFrameBytes
+        )) {
             case McpResult.Ok(value) => value
-            case McpResult.Err(error) => writeHttpProblem(context, 413, error.message); return
+            case McpResult.Err(error) => return writeHttpProblem(connection, 413, error.message, options)
         }
         let envelope = match (decodeJsonRpc(body, maxBytes: config.framing.maxFrameBytes)) {
             case JsonRpcResult.Ok(value) => value
-            case JsonRpcResult.Err(error) => writeMcpHttpEnvelope(context, 400, JsonRpcEnvelope.Response(mcpFailureResponse(jsonRpcNullId(), error.rpcCode, error.message))); return
+            case JsonRpcResult.Err(error) => return writeMcpHttpEnvelope(
+                connection, 400,
+                JsonRpcEnvelope.Response(mcpFailureResponse(jsonRpcNullId(), error.rpcCode, error.message)),
+                options
+            )
         }
-        let requestOwner = request.headers.getFirst(MCP_HEADER_CLIENT_INSTANCE_ID) ?? ""
+        let requestOwner = headers.getFirst(MCP_HEADER_CLIENT_INSTANCE_ID) ?? ""
         if (requestOwner != "" && !validMcpHttpClientInstanceId(requestOwner)) {
-            writeHttpProblem(context, 400, "MCP client instance identifier is invalid")
-            return
+            return writeHttpProblem(connection, 400, "MCP client instance identifier is invalid", options)
         }
         match (envelope) {
             case JsonRpcEnvelope.Request(value) => if (!reserveStream(requestOwner, value.id)) {
-                writeHttpProblem(context, 503, "MCP HTTP server is at its concurrent request limit")
-                return
+                return writeHttpProblem(connection, 503, "MCP HTTP server is at its concurrent request limit", options)
             }
             case _ => ()
         }
-        match (validateHttpMetadata(request, envelope, mcp)) {
+        match (validateHttpMetadata(headers, envelope, mcp)) {
             case McpResult.Ok(_) => ()
             case McpResult.Err(error) =>
                 match (envelope) {
                     case JsonRpcEnvelope.Request(value) => releaseStream(requestOwner, value.id)
                     case _ => ()
                 }
-                writeMcpHttpEnvelope(
-                    context,
+                return writeMcpHttpEnvelope(
+                    connection,
                     400,
                     JsonRpcEnvelope.Response(mcpFailureResponse(
                         envelopeId(envelope),
@@ -898,12 +1312,12 @@ public class StreamableHttpMcpServer {
                         data: if (error.code == "mcp.version_unsupported") {
                             jsonObject([
                                 JsonObjectEntry("supported", jsonArray([jsonString(MCP_PROTOCOL_VERSION)])),
-                                JsonObjectEntry("requested", jsonString(request.headers.getFirst(MCP_HEADER_PROTOCOL_VERSION) ?? ""))
+                                JsonObjectEntry("requested", jsonString(headers.getFirst(MCP_HEADER_PROTOCOL_VERSION) ?? ""))
                             ])
                         } else { jsonNull() }
-                    ))
+                    )),
+                    options
                 )
-                return
         }
         match (envelope) {
             case JsonRpcEnvelope.Request(value) => if (value.method == MCP_METHOD_SUBSCRIPTIONS_LISTEN) {
@@ -914,24 +1328,20 @@ public class StreamableHttpMcpServer {
                             releaseAction: { => releaseStream(requestOwner, value.id) }
                         )
                         markSubscription(requestOwner, value.id, stream)
-                        context.responseBuilder.status(200)
-                            .header("Content-Type", "text/event-stream; charset=utf-8")
-                            .header("Cache-Control", "no-store")
-                            .header("Transfer-Encoding", "chunked")
-                            .body(stream)
+                        return sendSseStream(connection, stream, { => stream.close() }, options)
                     case McpResult.Err(error) =>
                         releaseStream(requestOwner, value.id)
-                        writeMcpHttpEnvelope(
-                            context, 400, JsonRpcEnvelope.Response(mcpFailureResponse(
+                        return writeMcpHttpEnvelope(
+                            connection, 400, JsonRpcEnvelope.Response(mcpFailureResponse(
                                 value.id,
                                 if (error.code == "mcp.subscription_tasks_capability_missing") {
                                     MCP_MISSING_REQUIRED_CLIENT_CAPABILITY
                                 } else { JSON_RPC_INVALID_PARAMS },
                                 error.message
-                            ))
+                            )),
+                            options
                         )
                 }
-                return
             }
             case _ => ()
         }
@@ -940,36 +1350,36 @@ public class StreamableHttpMcpServer {
                 let progressToken = mcpField(mcpObject(value.params, "_meta"), "progressToken", jsonNull())
                 if (accept.trimAscii().startsWith("text/event-stream") ||
                     progressToken.unifiedKind != UnifiedJsonKind.Null) {
-                    context.responseBuilder.status(200)
-                        .header("Content-Type", "text/event-stream; charset=utf-8")
-                        .header("Cache-Control", "no-store")
-                        .header("Transfer-Encoding", "chunked")
-                        .body(McpOperationSseInput(
-                            value.id, config.framing.maxFrameBytes,
-                            { notificationSink =>
-                                projectMcpHttpResponse(
-                                    envelope,
-                                    JsonRpcEnvelope.Response(mcp.handleRequest(
-                                        value, notificationSink: notificationSink,
-                                        requestOwner: requestOwner
-                                    ))
-                                )
-                            },
-                            cancelAction: { =>
-                                let _ = mcp.handleNotification(mcpCancellationNotification(
-                                    value.id, "HTTP SSE client disconnected"
-                                ), requestOwner: requestOwner)
-                            },
-                            releaseAction: { => releaseStream(requestOwner, value.id) }
-                        ))
-                    return
+                    let stream = McpOperationSseInput(
+                        value.id, config.framing.maxFrameBytes,
+                        { notificationSink =>
+                            projectMcpHttpResponse(
+                                envelope,
+                                JsonRpcEnvelope.Response(mcp.handleRequest(
+                                    value, notificationSink: notificationSink,
+                                    requestOwner: requestOwner
+                                ))
+                            )
+                        },
+                        cancelAction: { =>
+                            let _ = mcp.handleNotification(mcpCancellationNotification(
+                                value.id, "HTTP SSE client disconnected"
+                            ), requestOwner: requestOwner)
+                        },
+                        releaseAction: { => releaseStream(requestOwner, value.id) }
+                    )
+                    markOperation(stream)
+                    try {
+                        return sendSseStream(connection, stream, { => stream.close() }, options)
+                    } finally {
+                        unmarkOperation(stream)
+                    }
                 }
             case _ => ()
         }
         let notificationReserved = match (envelope) {
             case JsonRpcEnvelope.Notification(_) => if (reserveNotification()) { true } else {
-                writeHttpProblem(context, 503, "MCP HTTP notification limit reached")
-                return
+                return writeHttpProblem(connection, 503, "MCP HTTP notification limit reached", options)
             }
             case _ => false
         }
@@ -987,8 +1397,19 @@ public class StreamableHttpMcpServer {
                 case JsonRpcEnvelope.Response(_) => mcp.handle(envelope)
             }
             match (handled) {
-                case McpResult.Err(error) => writeMcpHttpEnvelope(context, 500, JsonRpcEnvelope.Response(mcpFailureResponse(envelopeId(envelope), JSON_RPC_INTERNAL_ERROR, error.message)))
-                case McpResult.Ok(None) => context.responseBuilder.status(202)
+                case McpResult.Err(error) => writeMcpHttpEnvelope(
+                    connection, 500,
+                    JsonRpcEnvelope.Response(mcpFailureResponse(envelopeId(envelope), JSON_RPC_INTERNAL_ERROR, error.message)),
+                    options
+                )
+                case McpResult.Ok(None) => isReusableRelease(connection.sendResponse(
+                    Http1ServerResponse(
+                        202,
+                        reason: httpReasonPhrase(202),
+                        headers: OrosHeadersBuilder().add("Cache-Control", "no-store").build()
+                    ),
+                    options: options
+                ))
                 case McpResult.Ok(Some(rawResponse)) =>
                     let response = projectMcpHttpResponse(envelope, rawResponse)
                     let asSse = accept.trimAscii().startsWith("text/event-stream") || !progressNotifications.isEmpty()
@@ -998,12 +1419,23 @@ public class StreamableHttpMcpServer {
                             body += "event: message\ndata: " + encodeJsonRpc(JsonRpcEnvelope.Notification(notification)) + "\n\n"
                         }
                         body += "event: message\ndata: " + encodeJsonRpc(response) + "\n\n"
-                        context.responseBuilder.status(200).header("Content-Type", "text/event-stream; charset=utf-8").header("Cache-Control", "no-store").body(body)
+                        isReusableRelease(connection.sendResponse(
+                            Http1ServerResponse(
+                                200,
+                                reason: httpReasonPhrase(200),
+                                headers: OrosHeadersBuilder()
+                                    .add("Content-Type", "text/event-stream; charset=utf-8")
+                                    .add("Cache-Control", "no-store")
+                                    .build(),
+                                body: Some(Http1MessageBody.bytes(ByteView(body.toArray())))
+                            ),
+                            options: options
+                        ))
                     } else {
                         let bounded = boundedMcpHttpOperationResponse(
                             response, envelopeId(envelope), config.framing.maxFrameBytes
                         )
-                        writeMcpHttpEnvelope(context, responseStatus(bounded), bounded)
+                        writeMcpHttpEnvelope(connection, responseStatus(bounded), bounded, options)
                     }
             }
         } finally {
@@ -1080,6 +1512,22 @@ public class StreamableHttpMcpServer {
         requestLock.lock()
         try { activeSubscriptions.add(McpHttpServerSubscription(owner, id, stream)) }
         finally { requestLock.unlock() }
+    }
+
+    private func markOperation(stream: McpOperationSseInput): Unit {
+        requestLock.lock()
+        try { activeOperations.add(stream) }
+        finally { requestLock.unlock() }
+    }
+
+    private func unmarkOperation(stream: McpOperationSseInput): Unit {
+        requestLock.lock()
+        try {
+            for (index in 0..activeOperations.size where refEq(activeOperations[index], stream)) {
+                activeOperations.remove(at: index)
+                return
+            }
+        } finally { requestLock.unlock() }
     }
 
     private func cancelSubscription(owner: String, id: JsonRpcId): Bool {
@@ -1316,21 +1764,47 @@ public func openStreamableHttpMcpServer(
     config: McpStreamableHttpServerConfig,
     mcp: McpServer
 ): McpResult<StreamableHttpMcpServer> {
-    try {
-        let native = ServerBuilder().addr(config.bindHost).port(UInt16(config.port))
-            .maxRequestBodySize(config.framing.maxFrameBytes).logger(NoopLogger()).build()
-        let server = StreamableHttpMcpServer(config, mcp, native)
-        native.distributor.register("/mcp", { context => server.handle(context) })
-        native.afterBind({ => server.markReady() })
-        McpResult.Ok(server)
+    let address = try {
+        resolveMcpBindAddress(config.bindHost, config.port)
     } catch (error: Exception) {
-        httpMcpFailure<StreamableHttpMcpServer>(McpErrorKind.Transport, "mcp.http_server_prepare_failed", error.message, retrySafe: true)
+        return httpMcpFailure<StreamableHttpMcpServer>(
+            McpErrorKind.Transport, "mcp.http_server_prepare_failed", error.message, retrySafe: true
+        )
+    }
+    // Bound eager engine allocation even for very large request limits. Each
+    // duplex needs two 8 KiB I/O slots; one spare binding accepts overflow for rejection.
+    let capacity = max(32, min(config.maxConcurrentRequests, 252) * 4 + 16)
+    let bindings = capacity + 1
+    let streams = try {
+        LinuxStreamEngine(limits: EngineLimits(bindings * 16384, bindings * 2, bindings))
+    } catch (error: Exception) {
+        return httpMcpFailure<StreamableHttpMcpServer>(
+            McpErrorKind.Transport, "mcp.http_server_prepare_failed", error.message, retrySafe: true
+        )
+    }
+    let net = try {
+        LinuxNetworkEngine(streams: streams, requestCapacity: bindings + 2)
+    } catch (error: Exception) {
+        try { streams.shutdown() } catch (_: Exception) {}
+        return httpMcpFailure<StreamableHttpMcpServer>(
+            McpErrorKind.Transport, "mcp.http_server_prepare_failed", error.message, retrySafe: true
+        )
+    }
+    try {
+        let listener = net.listen(address)
+        McpResult.Ok(StreamableHttpMcpServer(config, mcp, streams, net, listener, capacity))
+    } catch (error: Exception) {
+        try { net.shutdown() } catch (_: Exception) {}
+        try { streams.shutdown() } catch (_: Exception) {}
+        httpMcpFailure<StreamableHttpMcpServer>(
+            McpErrorKind.Transport, "mcp.http_server_prepare_failed", error.message, retrySafe: true
+        )
     }
 }
 
-func validateHttpMetadata(request: HttpRequest, envelope: JsonRpcEnvelope, mcp: McpServer): McpResult<Unit> {
-    let method = request.headers.getFirst(MCP_HEADER_METHOD) ?? ""
-    let protocol = request.headers.getFirst(MCP_HEADER_PROTOCOL_VERSION) ?? ""
+func validateHttpMetadata(headers: OrosHeaders, envelope: JsonRpcEnvelope, mcp: McpServer): McpResult<Unit> {
+    let method = headers.getFirst(MCP_HEADER_METHOD) ?? ""
+    let protocol = headers.getFirst(MCP_HEADER_PROTOCOL_VERSION) ?? ""
     let (bodyMethod, params) = match (envelope) {
         case JsonRpcEnvelope.Request(value) => (value.method, value.params)
         case JsonRpcEnvelope.Notification(value) => (value.method, value.params)
@@ -1344,7 +1818,7 @@ func validateHttpMetadata(request: HttpRequest, envelope: JsonRpcEnvelope, mcp: 
         return invalidMcp<Unit>("mcp.version_unsupported", "unsupported MCP protocol version")
     }
     if (mcpMethodRequiresName(bodyMethod)) {
-        let name = match (decodeMcpHeader(request.headers.getFirst(MCP_HEADER_NAME) ?? "")) {
+        let name = match (decodeMcpHeader(headers.getFirst(MCP_HEADER_NAME) ?? "")) {
             case McpResult.Ok(value) => value
             case McpResult.Err(error) => return McpResult.Err(error)
         }
@@ -1363,12 +1837,12 @@ func validateHttpMetadata(request: HttpRequest, envelope: JsonRpcEnvelope, mcp: 
             case McpResult.Ok(value) => value
             case McpResult.Err(error) => return McpResult.Err(error)
         }
-        match (validateDeclaredMcpParameterHeaders(request.headers, expected)) {
+        match (validateDeclaredMcpParameterHeaders(headers, expected)) {
             case McpResult.Ok(_) => ()
             case McpResult.Err(error) => return McpResult.Err(error)
         }
         for (header in expected) {
-            let actual = request.headers.getFirst(header.name) ?? ""
+            let actual = headers.getFirst(header.name) ?? ""
             let decoded = match (decodeMcpHeader(actual)) {
                 case McpResult.Ok(value) => value
                 case McpResult.Err(error) => return McpResult.Err(error)
@@ -1450,8 +1924,48 @@ func responseStatus(envelope: JsonRpcEnvelope): UInt16 { match (envelope) {
     }
     case _ => 200
 } }
-func writeHttpProblem(context: HttpContext, status: UInt16, message: String): Unit { context.responseBuilder.status(status).header("Content-Type", "text/plain; charset=utf-8").header("Cache-Control", "no-store").body(message) }
-func writeMcpHttpEnvelope(context: HttpContext, status: UInt16, envelope: JsonRpcEnvelope): Unit { context.responseBuilder.status(status).header("Content-Type", "application/json; charset=utf-8").header("Cache-Control", "no-store").body(encodeJsonRpc(envelope)) }
+func writeHttpProblem(
+    connection: Http1ServerConnection,
+    status: UInt16,
+    message: String,
+    options: IOOptions,
+    extraHeaders!: Array<OrosHeader> = []
+): Bool {
+    let builder = OrosHeadersBuilder()
+        .add("Content-Type", "text/plain; charset=utf-8")
+        .add("Cache-Control", "no-store")
+    for (header in extraHeaders) { builder.add(header.name, header.value) }
+    isReusableRelease(connection.sendResponse(
+        Http1ServerResponse(
+            status,
+            reason: httpReasonPhrase(status),
+            headers: builder.build(),
+            body: Some(Http1MessageBody.bytes(ByteView(message.toArray())))
+        ),
+        options: options
+    ))
+}
+func writeMcpHttpEnvelope(
+    connection: Http1ServerConnection,
+    status: UInt16,
+    envelope: JsonRpcEnvelope,
+    options: IOOptions
+): Bool {
+    let headers = OrosHeadersBuilder()
+        .add("Content-Type", "application/json; charset=utf-8")
+        .add("Cache-Control", "no-store")
+        .build()
+    let encoded = encodeJsonRpc(envelope)
+    isReusableRelease(connection.sendResponse(
+        Http1ServerResponse(
+            status,
+            reason: httpReasonPhrase(status),
+            headers: headers,
+            body: Some(Http1MessageBody.bytes(ByteView(encoded.toArray())))
+        ),
+        options: options
+    ))
+}
 func boundedMcpHttpOperationResponse(
     envelope: JsonRpcEnvelope, id: JsonRpcId, maxFrameBytes: Int64
 ): JsonRpcEnvelope {
@@ -1629,10 +2143,11 @@ func containsMcpHttpHeaderAnnotation(schema: JsonNode): Bool {
 }
 
 func validateDeclaredMcpParameterHeaders(
-    headers: HttpHeaders, expected: Array<McpHttpHeader>
+    headers: OrosHeaders, expected: Array<McpHttpHeader>
 ): McpResult<Unit> {
     let prefix = MCP_HEADER_PARAM_PREFIX.toAsciiLower()
-    for ((name, _) in headers) {
+    for (entry in headers.entries) {
+        let name = entry.name
         let normalized = name.toAsciiLower()
         if (!normalized.startsWith(prefix)) { continue }
         var declared = false

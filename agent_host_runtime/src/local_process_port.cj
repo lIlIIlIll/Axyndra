@@ -214,12 +214,16 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
             maxOutputBytes: if (limits.maxOutputBytes > 0) { min(wireLimit, limits.maxOutputBytes) } else { wireLimit },
             addressSpaceBytes: limits.addressSpaceBytes, fileSizeBytes: limits.fileSizeBytes,
             openFiles: limits.openFiles, processes: limits.processes, cpuSeconds: limits.cpuSeconds)
+        let (workerExecutable, workerDir) = match (hostResolveHttpWorker()) {
+            case Result.Err(error) => return Result.Err(error)
+            case Result.Ok(value) => value
+        }
         let request = ProcessRequest("/usr/bin/env", resourceOwner: Some(resourceOwner),
-            arguments: hostPluginHttpSandboxArguments(launch.arguments), workingDirectory: packageRoot, timeoutMillis: timeout,
+            arguments: hostPluginHttpSandboxArguments(workerExecutable, launch.arguments), workingDirectory: packageRoot, timeoutMillis: timeout,
             sandboxMode: ProcessSandboxMode.IsolatedReadOnly, filesystemRoot: packageRoot,
             networkPolicy: Some(policy), redactedValues: launch.secrets, processLimits: boundedLimits)
         let launchStarted = AtomicBool(false)
-        let channel = match (openChannelInternal(request, cancellation, max(1, launch.body.size), true, Some(launchStarted), modelClaim: modelClaim)) {
+        let channel = match (openChannelInternal(request, cancellation, max(1, launch.body.size), true, Some(launchStarted), modelClaim: modelClaim, httpWorkerDir: workerDir)) {
             case Result.Err(error) =>
                 if (cancellation.isCancelled()) {
                     return Result.Err(AgentError(AgentErrorKind.Cancelled, "http.exchange_cancelled",
@@ -331,7 +335,8 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
         initialOutputWindowBytes!: ?Int64 = None,
         modelClaim!: ?HostModelProcessLaunchClaim = None,
         registryEffect!: ?() -> Result<PluginRegistryExecutionFence> = None,
-        managedNamespace!: ?HostManagedProcessGrant = None<HostManagedProcessGrant>): Result<ProcessChannel> {
+        managedNamespace!: ?HostManagedProcessGrant = None<HostManagedProcessGrant>,
+        httpWorkerDir!: String = ""): Result<ProcessChannel> {
         if ((authored.resourceOwner.operation.isNone() && modelClaim.isNone()) ||
             (authored.resourceOwner.operation.isSome() && modelClaim.isSome())) {
             return hostNativeModelAdmissionDenied<ProcessChannel>()
@@ -433,7 +438,9 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
             case None => ()
         }
         try {
-            match (openReservedChannel(request, owner, maxInputBytes, outputLimit, launchStarted, processEnvironment, modelClaim, outputMaximum, initialOutputWindowBytes, admission, managedNamespace)) {
+            match (openReservedChannel(request, owner, maxInputBytes, outputLimit, launchStarted, processEnvironment,
+                modelClaim, outputMaximum, initialOutputWindowBytes, admission, managedNamespace,
+                if (wrappedHttp) { httpWorkerDir } else { "" })) {
                 case Result.Ok(channel) => Result.Ok(channel)
                 case Result.Err(error) =>
                     finishFailedChannelOpen(owner)
@@ -453,7 +460,7 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
         processEnvironment: ?HostLifecycleProcessLaunchEnvironment,
         modelClaim: ?HostModelProcessLaunchClaim, outputMaximum: Int64,
         initialOutputWindowBytes: ?Int64, registryEffect: ?() -> Result<PluginRegistryExecutionFence>,
-        managedNamespace: ?HostManagedProcessGrant): Result<ProcessChannel> {
+        managedNamespace: ?HostManagedProcessGrant, httpWorkerDir: String): Result<ProcessChannel> {
         if (channelOwnerCancelled(owner)) {
             return Result.Err(channelOwnerCancellationCause180(owner, "channel was cancelled before preparation"))
         }
@@ -495,7 +502,8 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
         let filesystem = if (request.sandboxMode == ProcessSandboxMode.WorkspaceReadWrite) {
             FilesystemIsolationMode.WorkspaceReadWrite
         } else { FilesystemIsolationMode.WorkspaceReadOnly }
-        let sandbox = processSandbox(request, filesystem, networkLease: lease, strictChannel: true)
+        let sandbox = processSandbox(request, filesystem, networkLease: lease, strictChannel: true,
+            httpWorkerDir: httpWorkerDir)
         let environment = ArrayList<SandboxEnvironmentEntry>()
         // Only the fixed host-selected CA bundle is added. This never inherits
         // ambient proxy/PATH/loader variables or general sandbox mount lists.
@@ -1047,7 +1055,15 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
     }
 
 
+    func executeHttpWorker(request: ProcessRequest, httpWorkerDir: String): Result<ProcessResult> {
+        executeInternal(request, httpWorkerDir: httpWorkerDir)
+    }
+
     public func execute(request: ProcessRequest): Result<ProcessResult> {
+        executeInternal(request)
+    }
+
+    private func executeInternal(request: ProcessRequest, httpWorkerDir!: String = ""): Result<ProcessResult> {
         match (validateApprovedWriteRoots(request)) { case Result.Err(error) => return Result.Err(error); case Result.Ok(_) => () }
         if (!request.approvedWriteRoots.isEmpty()) { return executeProbe(request) }
         if (request.resourceOwner.operation.isNone()) { return hostNativeModelAdmissionDenied<ProcessResult>() }
@@ -1101,7 +1117,8 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
             let result = executeSandboxed(
                 request,
                 workingDirectory,
-                networkLease: gatewayLease
+                networkLease: gatewayLease,
+                httpWorkerDir: httpWorkerDir
             )
             releaseNetworkGateway(gatewayLease)
             return result
@@ -1358,7 +1375,8 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
     private func executeSandboxed(
         request: ProcessRequest,
         workingDirectory: String,
-        networkLease!: ?NetworkGatewayLease = None
+        networkLease!: ?NetworkGatewayLease = None,
+        httpWorkerDir!: String = ""
     ): Result<ProcessResult> {
         let filesystem = if (request.sandboxMode == ProcessSandboxMode.Host) {
             FilesystemIsolationMode.Host
@@ -1368,7 +1386,7 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
         } else {
             FilesystemIsolationMode.WorkspaceReadWrite
         }
-        let sandbox = processSandbox(request, filesystem, networkLease: networkLease)
+        let sandbox = processSandbox(request, filesystem, networkLease: networkLease, httpWorkerDir: httpWorkerDir)
         let execution = sandbox.execute(
             WorkspaceSandboxCommand(
                 request.executable,
@@ -1520,7 +1538,8 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
         filesystem: FilesystemIsolationMode,
         networkLease!: ?NetworkGatewayLease = None,
         strictChannel!: Bool = false,
-        probeHelper!: String = ""
+        probeHelper!: String = "",
+        httpWorkerDir!: String = ""
     ): WorkspaceSandbox {
         let filesystemRoot = if (request.sandboxMode == ProcessSandboxMode.IsolatedReadOnly) {
             canonicalize(Path(request.filesystemRoot)).toString()
@@ -1560,6 +1579,11 @@ public class HostLocalProcessPort <: ProcessPort & HostLifecycleProcessLauncher 
             var duplicate = false
             for (mount in mounts where mount.path == probeHelper) { duplicate = true }
             if (!duplicate) { mounts.add(SandboxReadOnlyMount(probeHelper)) }
+        }
+        if (httpWorkerDir != "") {
+            var duplicate = false
+            for (mount in mounts where mount.path == httpWorkerDir) { duplicate = true }
+            if (!duplicate) { mounts.add(SandboxReadOnlyMount(httpWorkerDir)) }
         }
         match (networkLease) {
             case Some(value) =>

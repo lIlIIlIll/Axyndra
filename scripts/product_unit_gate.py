@@ -639,7 +639,7 @@ def run_isolated_agent_host_runtime(root, output_dir, log):
                          'CANGJIE_SDK_ROOT', 'AXYNDRA_SDK_ROOT', 'AXYNDRA_STDX_ROOT',
                          'AXYNDRA_NATIVE_ROOT', 'AXYNDRA_NETWORK_BRIDGE',
                          'LD_LIBRARY_PATH', 'PATH', 'DISABLE_ZOXIDE')
-        optional_names = ('AXYNDRA_CLANG_RUNTIME_PATH',)
+        optional_names = ('AXYNDRA_CLANG_RUNTIME_PATH', 'AXYNDRA_HTTP_WORKER')
         runtime_log = output_dir / (member + '.runtime.log')
         capture = ('import json,os; print(json.dumps({key:os.environ[key] for key in ' +
                    repr(runtime_names + optional_names) + ' if key in os.environ}))')

@@ -24,7 +24,8 @@ def main() -> None:
             "runtime distribution contains a compile-time interface: "
             + str(build_interface.relative_to(SOURCE.parent.parent))
         )
-        loader_report = (SOURCE.parent.parent / "diagnostics/ldd.txt").read_text()
+        loader_report = "\n".join((SOURCE.parent.parent / "diagnostics" / name).read_text()
+                                  for name in ("ldd.txt", "http-worker-ldd.txt"))
         assert str(SOURCE.parent.parent) not in loader_report, "loader report exposes the build output path"
         assert not any(prefix in loader_report for prefix in ("/home/", "/root/")), (
             "loader report exposes a private home path"

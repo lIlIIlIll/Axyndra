@@ -32,6 +32,7 @@ perf_results/
 libs/process4cj/native/sandbox-net-bridge
 !agent_tui/cjtui-contract.json
 !vendor/cj_tui/PROVENANCE.json
+!vendor/oros/third_party/public_suffix/source.json
 !vendor/cj_tui/docs/api-contract-v1.txt
 !vendor/cj_tui/packages/core/tests/fixtures/file_picker/notes.txt
 !compat/agent-sdk-v2.api.json

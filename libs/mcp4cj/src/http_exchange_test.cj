@@ -34,7 +34,7 @@ func expectHttpExchangeError<T>(result: McpResult<T>, code: String): Unit {
 }
 
 class RecordingRealMcpHttpPort <: McpHttpExchangePort {
-    private let delegate = StdXMcpHttpExchangePort("")
+    private let delegate = OrosMcpHttpExchangePort("")
     private let lock = Mutex()
     private let observed = ArrayList<McpHttpExchangeRequest>()
     public func prepare(request: McpHttpExchangeRequest): McpHttpExchange {
@@ -91,7 +91,11 @@ class ControlledMcpHttpResponse <: McpHttpExchangeResponse {
     init(mode: String) { this.mode = mode; input = ControlledMcpHttpBody(mode) }
     public prop status: Int64 { get() { 200 } }
     public prop contentType: String {
-        get() { if (mode == "subscription-fail") { "text/event-stream" } else { "application/json" } }
+        get() {
+            if (mode == "subscription-fail") { return "text/event-stream" }
+            if (mode.startsWith("media:")) { return mode[6..] }
+            "application/json"
+        }
     }
     public prop bodySize: ?Int64 { get() { None } }
     public prop body: InputStream { get() { input } }
@@ -149,6 +153,23 @@ func injectedHttpTransport(port: McpHttpExchangePort): StreamableHttpMcpTranspor
 
 @Test
 class McpInjectedHttpTests {
+    @TestCase
+    func mediaTypeMustMatchBeforeSelectingTheResponseDecoder() {
+        for (value in ["application/jsonp", "application/json, text/event-stream",
+            "application/json; charset", "text/event-streaming", "text/event-stream; x=\"broken"]) {
+            let port = ControlledMcpHttpPort("media:" + value)
+            let transport = injectedHttpTransport(port)
+            try {
+                expectHttpExchangeError(transport.request(exchangeTestRequest()), "mcp.http_content_type_invalid")
+                @Expect(!port.exchange.response.input.entered.load())
+                @Expect(port.exchange.response.closed.load())
+            } finally { let _ = transport.close() }
+        }
+        let transport = injectedHttpTransport(ControlledMcpHttpPort("media:Application/JSON; note=\"a;b\""))
+        try { @Expect(transport.request(exchangeTestRequest()).isOk()) }
+        finally { let _ = transport.close() }
+    }
+
     @TestCase
     func injectedStdXPreservesRealProtocolHeadersAuthenticationAndJsonCalls() {
         let called = AtomicBool(false)

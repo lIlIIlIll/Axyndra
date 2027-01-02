@@ -13,8 +13,10 @@ import std.fs.*
 import std.io.*
 import std.process.*
 import std.sync.*
-import stdx.log.NoopLogger
-import stdx.net.http.*
+import oros.http.HttpHeaders
+import oros.bytes.ByteView
+import oros.io.readStreamToEnd
+import http_transport.OrosExchange
 
 func contractMcpValue<T>(value: McpResult<T>): T {
     match (value) {
@@ -1016,32 +1018,19 @@ func rawMcpHttpPost(
     name: String,
     body: String
 ): RawMcpHttpResponse {
-    let client = ClientBuilder().autoRedirect(false).logger(NoopLogger()).build()
-    let builder = HttpRequestBuilder()
-        .url(url)
-        .post()
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .header("Authorization", "Bearer " + token)
-        .header("Origin", origin)
-        .header(MCP_HEADER_PROTOCOL_VERSION, protocolVersion)
-        .header(MCP_HEADER_METHOD, method)
-        .body(body)
-    if (name != "") { builder.header(MCP_HEADER_NAME, name) }
-    let response = client.send(builder.build())
+    let fields = HttpHeaders.builder()
+        .add("Content-Type", "application/json")
+        .add("Accept", "application/json, text/event-stream")
+        .add("Authorization", "Bearer " + token)
+        .add("Origin", origin)
+        .add(MCP_HEADER_PROTOCOL_VERSION, protocolVersion)
+        .add(MCP_HEADER_METHOD, method)
+    if (name != "") { fields.add(MCP_HEADER_NAME, name) }
+    let exchange = OrosExchange(url, "POST", fields.build(), Some(ByteView(body)), timeoutMillis: 30000)
     try {
-        let output = ArrayList<Byte>()
-        let buffer = Array<Byte>(4096, repeat: 0)
-        while (true) {
-            let count = response.body.read(buffer)
-            if (count <= 0) { break }
-            for (index in 0..count) { output.add(buffer[index]) }
-        }
-        RawMcpHttpResponse(response.status, String.fromUtf8(output.toArray()))
-    } finally {
-        try { response.close() } catch (_: Exception) {}
-        try { client.close() } catch (_: Exception) {}
-    }
+        let head = exchange.send()
+        RawMcpHttpResponse(head.status, String.fromUtf8(readStreamToEnd(exchange, maxBytes: 8388608)))
+    } finally { exchange.close() }
 }
 
 func expectHttpError(

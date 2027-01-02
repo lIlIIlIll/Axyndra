@@ -2,6 +2,7 @@ package model_adapters
 
 import agent_domain as domain
 import llm4cj.*
+import std.io.ByteBuffer
 import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -380,20 +381,6 @@ class StreamBodyReplayTests {
 }
 
 @Test
-class CurlResponseCaptureTests {
-    @TestCase
-    func responseHeadersNeverShareModelBodyStdout(): Unit {
-        let arguments = ArrayList<String>()
-        appendCurlResponseCaptureArguments(arguments, "/tmp/response.headers")
-
-        @Expect(arguments.size, 4)
-        @Expect(arguments[2], "--dump-header")
-        @Expect(arguments[3], "/tmp/response.headers")
-        @Expect(!arguments.contains("-"))
-    }
-}
-
-@Test
 class RetryAfterParsingTests {
     @TestCase
     func retryAfterIsBoundedBeforeMillisConversion(): Unit {
@@ -430,41 +417,40 @@ class RetryAfterParsingTests {
 class NativeProviderTlsConfigurationTests {
     @TestCase
     func endpointSchemeControlsTlsConfiguration(): Unit {
-        let timeoutMillis: Int64 = 1000
-        let http = nativeProviderClient("http://127.0.0.1:8080", timeoutMillis)
-        let https = nativeProviderClient("https://provider.example", timeoutMillis)
-        try {
-            @Expect(http.getTlsConfig().isNone(), true)
-            @Expect(https.getTlsConfig().isSome(), true)
-            @Expect(nativeProviderRequiresTls("http://127.0.0.1:8080"), false)
-            @Expect(nativeProviderRequiresTls("https://provider.example"), true)
-        } finally {
-            http.close()
-            https.close()
-        }
+        @Expect(!nativeProviderOrigin("http://127.0.0.1:8080").getOrThrow().isSecure)
+        let https = nativeProviderOrigin("https://Provider.example:8443/v1").getOrThrow()
+        @Expect(https.isSecure)
+        @Expect(https.endpointHost, "Provider.example")
+        @Expect(nativeProviderOrigin("https://[::1]:443").getOrThrow().endpointHost, "::1")
     }
     @TestCase
     func remotePlainHttpRequiresExplicitOptIn(): Unit {
-        @Expect(secureNativeProviderUrl("http://provider.example"), false)
-        @Expect(
-            secureNativeProviderUrl("http://provider.example", allowInsecureHttp: true),
-            true
-        )
-        @Expect(
-            secureNativeProviderUrl("http://user@provider.example", allowInsecureHttp: true),
-            false
-        )
+        @Expect(nativeProviderOrigin("http://provider.example").isNone())
+        @Expect(nativeProviderOrigin("http://provider.example", allowInsecureHttp: true).isSome())
+        @Expect(nativeProviderOrigin("http://[::1]:8080/path").isSome())
+        @Expect(nativeProviderOrigin("http://localhost.example").isNone())
+        for (bad in ["http://user@provider.example", "https://provider.example:", "https://host:0",
+            "https://host:65536", "https://host/path#fragment", "https://bad host", "http://localhost:1x"]) {
+            @Expect(nativeProviderOrigin(bad, allowInsecureHttp: true).isNone())
+        }
+        let parsed = nativeProviderOrigin("https://provider.example:8443/path%2Fx?a=1&a=%2f").getOrThrow()
+        @Expect(parsed.requestTarget, "/path%2Fx?a=1&a=%2f")
     }
 
     @TestCase
-    func zeroProviderTimeoutDisablesDefaultClientReadDeadline(): Unit {
-        let client = nativeProviderClient("https://provider.example", 0)
-        try {
-            @Expect(client.readTimeout, Duration.Max)
-        } finally {
-            client.close()
+    func nativeBodyPreservesSplitUtf8AndExactReplayBytes(): Unit {
+        let first = "x" * 8191 + "雪\r\n"
+        let source = first + "\nlast"
+        for (streaming in [true, false]) {
+            let input = ByteBuffer()
+            input.write(source.toArray())
+            let received = ArrayList<String>()
+            let bytes = readNativeBody(input, streaming, { line => received.add(line) })
+            @Expect(String.fromUtf8(bytes), source)
+            @Expect(received.toArray(), if (streaming) { [first, "\n", "last"] } else { Array<String>() })
         }
     }
+
 }
 
 @Test

@@ -1,0 +1,11 @@
+[package]
+name = "http_worker"
+version = "1.0.0"
+cjc-version = "1.3.0"
+description = "Sandboxed Axyndra HTTP gateway worker"
+output-type = "executable"
+compile-option = "-O2 --static-std"
+
+[dependencies]
+oros = { path = "../../vendor/oros/src/core", output-type = "static" }
+http_transport = { path = "../../libs/http_transport", output-type = "static" }

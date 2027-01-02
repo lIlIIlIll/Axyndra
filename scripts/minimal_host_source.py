@@ -29,9 +29,60 @@ NEUTRAL_MODEL_DEPENDENCIES = {"agent_domain", "agent_ports", "oros", "json_suppo
 NEUTRAL_MODEL_IMPORTS = NEUTRAL_MODEL_DEPENDENCIES | {"std"}
 IGNORED_DIRS = {"target", ".git", "__pycache__", ".venv", "node_modules"}
 COMPILED_SUFFIXES = {".so", ".dll", ".dylib", ".o", ".a", ".bc", ".pyc", ".cjo", ".cjd"}
+WORKER_ROOTS = (
+    "tools/http_worker",
+    "libs/http_transport",
+    "vendor/oros/src/platforms/linux",
+    "vendor/oros/src/providers/tls",
+    "vendor/oros/tests/consumer/native/tls_provider_abi.c",
+    "vendor/oros/LICENSE",
+    "vendor/oros/THIRD_PARTY_NOTICES.md",
+    "vendor/oros/third_party",
+)
+BUILD_DRIVERS = (
+    "scripts/pinned_cangjie",
+    "scripts/check_sdk.sh",
+    "scripts/ci_toolchain.env",
+    "scripts/sdk_paths.sh",
+    "scripts/prepare_native_deps.sh",
+    "scripts/check_native_compiler.sh",
+    "scripts/prepare_oros_native.sh",
+    "scripts/prepare_http_worker.sh",
+)
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_FILES = 20000
+
+
+def _collect_source_file(root: Path, base: Path, source: Path, selected: dict[str, Path], *, check_imports: str | None = None) -> None:
+    relative_parts = source.relative_to(base).parts
+    if any(part in IGNORED_DIRS for part in relative_parts):
+        return
+    if source.is_symlink():
+        raise SourceBoundaryError("source tree contains a symbolic link")
+    if source.is_dir() or source.suffix.lower() in COMPILED_SUFFIXES:
+        return
+    if source.name.endswith(".compiler-id") or source.name == "cjpm.lock":
+        return
+    if source.is_file():
+        with source.open("rb") as probe:
+            magic = probe.read(8)
+        if magic.startswith((b"\x7fELF", b"MZ", b"!<arch>")):
+            return
+    checked(root, source)
+    if not source.is_file() or source.stat().st_size > MAX_FILE_BYTES:
+        raise SourceBoundaryError("source file type/size exceeds bounded input")
+    if check_imports is not None and source.suffix == ".cj":
+        # Manifest closure is necessary but insufficient if source code
+        # imports an undeclared optional package through ambient caches.
+        import re
+        text = source.read_text(encoding="utf-8")
+        for imported in re.findall(r"(?m)^\s*(?:public\s+|internal\s+|protected\s+)?import\s+([A-Za-z_][A-Za-z0-9_]*)", text):
+            if check_imports == NEUTRAL_MODEL_PACKAGE and imported not in NEUTRAL_MODEL_IMPORTS:
+                raise SourceBoundaryError("forbidden neutral model source import: " + imported)
+            if imported in FORBIDDEN_NAMES:
+                raise SourceBoundaryError("forbidden source import: " + imported)
+    selected[source.relative_to(root).as_posix()] = source
 
 
 class SourceBoundaryError(ValueError):
@@ -128,43 +179,24 @@ def materialize(root: Path, output: Path, entry: str = "agent_minimal") -> dict:
     for package in packages:
         package_path = root / package
         for source in sorted(package_path.rglob("*")):
-            relative_parts = source.relative_to(package_path).parts
-            if any(part in IGNORED_DIRS for part in relative_parts):
-                continue
-            if source.is_symlink():
-                raise SourceBoundaryError("package contains a symbolic link")
-            if source.is_dir() or source.suffix.lower() in COMPILED_SUFFIXES:
-                continue
-            if source.name.endswith(".compiler-id"):
-                continue
-            if source.is_file():
-                with source.open("rb") as probe:
-                    magic = probe.read(8)
-                if magic.startswith((b"\x7fELF", b"MZ", b"!<arch>")):
-                    continue
-            if source.name == "cjpm.lock":
-                # The isolated compiler resolves the unchanged pinned manifests.
-                # Reusing a workspace lock could pull optional historical nodes.
-                continue
-            checked(root, source)
-            if not source.is_file() or source.stat().st_size > MAX_FILE_BYTES:
-                raise SourceBoundaryError("source file type/size exceeds bounded input")
-            if source.suffix == ".cj":
-                # Manifest closure is necessary but insufficient if source code
-                # imports an undeclared optional package through ambient caches.
-                text = source.read_text(encoding="utf-8")
-                import re
-                for imported in re.findall(r"(?m)^\s*(?:public\s+|internal\s+|protected\s+)?import\s+([A-Za-z_][A-Za-z0-9_]*)", text):
-                    if package == NEUTRAL_MODEL_PACKAGE and imported not in NEUTRAL_MODEL_IMPORTS:
-                        raise SourceBoundaryError("forbidden neutral model source import: " + imported)
-                    if imported in FORBIDDEN_NAMES:
-                        raise SourceBoundaryError("forbidden source import: " + imported)
-            selected[source.relative_to(root).as_posix()] = source
+            _collect_source_file(root, package_path, source, selected, check_imports=package)
+    # Minimal host itself does not depend on native HTTP/TLS engines, but must
+    # be able to build its standalone HTTP worker runtime deliverable.
+    for relative in WORKER_ROOTS:
+        target = root / relative
+        if not target.exists() and not target.is_symlink():
+            continue  # Tiny unit fixtures omit worker inputs; the build gate requires them.
+        if target.is_symlink():
+            raise SourceBoundaryError("worker source path must not be a symbolic link")
+        if target.is_file():
+            _collect_source_file(root, target.parent, target, selected)
+        else:
+            for source in sorted(target.rglob("*")):
+                _collect_source_file(root, target, source, selected)
     # Build drivers are part of the same bounded source input, before creation.
-    for relative in ["scripts/pinned_cangjie", "scripts/check_sdk.sh", "scripts/ci_toolchain.env", "scripts/sdk_paths.sh",
-                     "scripts/prepare_native_deps.sh", "scripts/check_native_compiler.sh"]:
+    for relative in BUILD_DRIVERS:
         source = root / relative
-        if not source.exists():
+        if not source.exists() and not source.is_symlink():
             continue  # Tiny unit fixtures omit drivers; the build gate requires them.
         checked(root, source)
         if not source.is_file() or source.stat().st_size > MAX_FILE_BYTES:

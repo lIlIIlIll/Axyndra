@@ -79,11 +79,21 @@ def publish(root, binary, recipe_path, profile, source_sha256, explicit_input=Fa
     # Runtime distribution parser remains the sole import/availability authority.
     # These independent hashes describe the exact packaging outputs only.
     files = {}
-    for directory in ['bin', 'lib']:
+    worker = 'bin/http-worker'
+    worker_layout = {
+        worker: {'axyndra-http-worker', 'lib'},
+        worker + '/lib': {'libcangjie-runtime.so', 'libboundscheck.so'},
+    }
+    for directory in ['bin', 'lib', *worker_layout]:
         parent = root / directory
         if parent.is_symlink() or not parent.is_dir():
             raise ValueError('host output directory must be real')
-        for path in parent.iterdir():
+        entries = list(parent.iterdir())
+        if directory in worker_layout and {p.name for p in entries} != worker_layout[directory]:
+            raise ValueError('unexpected HTTP worker package layout')
+        for path in entries:
+            if path.relative_to(root).as_posix() in worker_layout:
+                continue
             if not stat.S_ISREG(path.lstat().st_mode):
                 raise ValueError('host output contains a non-regular file')
             files[path.relative_to(root).as_posix()] = digest(path)

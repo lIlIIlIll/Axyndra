@@ -77,6 +77,22 @@ source_binary_sha256=$(python3 "$root/scripts/package_host_provenance.py" --hash
 mkdir -p -- "$package_root/bin" "$package_root/lib" "$package_root/diagnostics"
 cp -f -- "$source_binary" "$package_root/bin/axyndra"
 cp -f -- "$network_bridge" "$package_root/bin/sandbox-net-bridge"
+oros_env=$("$root/scripts/prepare_oros_native.sh")
+while IFS='=' read -r key value; do
+  case "$key" in OROS_NATIVE_DIR|OROS_TLS_NATIVE_DIR|OROS_TLS_PACKAGE_DIR) export "$key=$value" ;; esac
+done <<< "$oros_env"
+worker_dir=$("$root/scripts/prepare_http_worker.sh")
+# Package the runtime, not the private build cache's ownership or directory modes.
+worker_output="$package_root/bin/http-worker"
+install -d -m 0755 -- "$worker_output" "$worker_output/lib"
+install -m 0755 -- "$worker_dir/axyndra-http-worker" "$worker_output/"
+install -m 0644 -- "$worker_dir/lib/"{libcangjie-runtime,libboundscheck}.so "$worker_output/lib/"
+worker_ldd=$(env -u LD_LIBRARY_PATH ldd "$package_root/bin/http-worker/axyndra-http-worker")
+printf '%s\n' "${worker_ldd//"$package_root"/'<package>'}" > "$package_root/diagnostics/http-worker-ldd.txt"
+if "$GREP" -Eq 'not found|libstdx\.net\.|libcurl|libssl\.so|libcrypto\.so' "$package_root/diagnostics/http-worker-ldd.txt"; then
+  printf 'unexpected HTTP worker link closure\n' >&2
+  exit 1
+fi
 if [[ "$native_required" == true ]]; then
   cp -- "$source_native" "$package_root/lib/libprocess4cj_native.so"
   copied_native_sha256=$(python3 "$root/scripts/package_host_provenance.py" --hash-file "$package_root/lib/libprocess4cj_native.so")

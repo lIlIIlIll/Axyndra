@@ -1,10 +1,10 @@
 package mcp4cj
 
 import std.io.*
-import std.sync.*
-import stdx.log.NoopLogger
-import stdx.net.http.*
-import stdx.net.tls.*
+import http_transport.OrosExchange
+import oros.bytes.ByteView
+import oros.http.{Http1BodyFraming, Http1ResponseHead, HttpHeaders}
+import oros.tls.{TlsException, TlsContextException}
 
 // Generic HTTP bytes only. The library owns protocol headers and framing.
 // An injected broker port must obtain authority separately and clamp these
@@ -72,125 +72,59 @@ class McpClientResponseInput <: InputStream {
     }
 }
 
-class StdXMcpHttpResponse <: McpHttpExchangeResponse {
-    private let response: HttpResponse
-    private let lock = Mutex()
-    private var closed = false
-    init(response: HttpResponse) { this.response = response }
-    public prop status: Int64 { get() { Int64(response.status) } }
-    public prop contentType: String { get() { response.headers.getFirst("content-type") ?? "" } }
-    public prop bodySize: ?Int64 { get() { response.bodySize } }
-    public prop body: InputStream { get() { response.body } }
-    public func close(): Unit {
-        lock.lock()
-        try { if (closed) { return }; closed = true } finally { lock.unlock() }
-        response.close()
+private class OrosMcpResponse <: McpHttpExchangeResponse {
+    private let exchange: OrosExchange
+    private let head: Http1ResponseHead
+    init(exchange: OrosExchange, head: Http1ResponseHead) {
+        this.exchange = exchange
+        this.head = head
     }
+    public prop status: Int64 { get() { Int64(head.status) } }
+    public prop contentType: String { get() { singleMcpContentType(head.headers) } }
+    public prop bodySize: ?Int64 {
+        get() {
+            match (head.framing) {
+                case Http1BodyFraming.Empty => Some(0)
+                case Http1BodyFraming.ContentLength(length) => Some(length)
+                case _ => None
+            }
+        }
+    }
+    public prop body: InputStream { get() { exchange } }
+    public func close(): Unit { exchange.close() }
 }
 
-class StdXMcpTlsFailure <: Exception {
+class McpTlsFailure <: Exception {
     let code: String
-    init(code: String, message: String) {
-        super(message)
-        this.code = code
-    }
+    init(code: String, message: String) { super(message); this.code = code }
 }
 
-class StdXMcpHttpExchange <: McpHttpExchange {
-    private let client: Client
-    private let request: HttpRequest
-    private let isHttps: Bool
-    private let lock = Mutex()
-    private var started = false
-    private var closed = false
-    private var response: ?McpHttpExchangeResponse = None
-    init(client: Client, request: HttpRequest, isHttps: Bool) {
-        this.client = client
-        this.request = request
-        this.isHttps = isHttps
-    }
+private class OrosMcpExchange <: McpHttpExchange {
+    private let exchange: OrosExchange
+    init(exchange: OrosExchange) { this.exchange = exchange }
 
     public func send(): McpHttpExchangeResponse {
-        lock.lock()
         try {
-            if (closed || started) { throw IllegalStateException("HTTP exchange is closed or already sent") }
-            started = true
-        } finally { lock.unlock() }
-        // Never hold lock across network I/O; close must be able to interrupt it.
-        let rawResponse = try {
-            client.send(request)
-        } catch (error: Exception) {
-            if (isHttps) {
-                let detail = (error.toString() + " " + error.message).toAsciiLower()
-                if (detail.contains("tls must be configured")) {
-                    throw StdXMcpTlsFailure("mcp.http_tls_unconfigured", "MCP HTTPS TLS configuration is missing")
-                }
-                if (detail.contains("certificate") || detail.contains("x509") ||
-                    detail.contains("tls") || detail.contains("handshake") || detail.contains("ssl")) {
-                    throw StdXMcpTlsFailure(
-                        "mcp.http_tls_verification_failed",
-                        "MCP HTTPS TLS certificate verification failed"
-                    )
-                }
-            }
-            throw error
+            OrosMcpResponse(exchange, exchange.send())
+        } catch (_: TlsException) {
+            throw McpTlsFailure("mcp.http_tls_verification_failed", "MCP HTTPS TLS certificate verification failed")
+        } catch (_: TlsContextException) {
+            throw McpTlsFailure("mcp.http_tls_unconfigured", "MCP HTTPS TLS trust configuration is invalid")
         }
-        let received = StdXMcpHttpResponse(rawResponse)
-        var wasClosed = false
-        lock.lock()
-        try {
-            wasClosed = closed
-            if (!wasClosed) { response = Some(received) }
-        } finally { lock.unlock() }
-        if (wasClosed) {
-            received.close()
-            throw IllegalStateException("HTTP exchange closed before response handoff")
-        }
-        received
     }
-
-    public func close(): Unit {
-        var captured: ?McpHttpExchangeResponse = None
-        lock.lock()
-        try {
-            if (closed) { return }
-            closed = true
-            captured = response
-        } finally { lock.unlock() }
-        try { match (captured) { case Some(value) => value.close(); case None => () } }
-        finally { client.close() }
-    }
+    public func close(): Unit { exchange.close() }
 }
 
-// Compatibility backend only. A plugin must inject a broker implementation;
-// this adapter does not claim to be a host capability or a credential vault.
-class StdXMcpHttpExchangePort <: McpHttpExchangePort {
+// Direct library callers only. Installed plugins inject the authorized broker port.
+class OrosMcpHttpExchangePort <: McpHttpExchangePort {
     private let proxyUrl: String
     init(proxyUrl: String) { this.proxyUrl = proxyUrl }
     public func prepare(request: McpHttpExchangeRequest): McpHttpExchange {
-        let writeTimeout = Duration.millisecond * request.writeTimeoutMillis
-        let readTimeout = match (request.readTimeoutMillis) {
-            case Some(value) => Duration.millisecond * value
-            case None => Duration.Max
-        }
-        let clientBuilder = ClientBuilder().autoRedirect(false)
-            .readTimeout(readTimeout).writeTimeout(writeTimeout).logger(NoopLogger())
-        if (proxyUrl == "") {
-            clientBuilder.noProxy()
-        } else {
-            clientBuilder.httpProxy(proxyUrl).httpsProxy(proxyUrl)
-        }
-        let isHttps = request.url.startsWith("https://")
-        if (isHttps) { clientBuilder.tlsConfig(TlsClientConfig()) }
-        let client = clientBuilder.build()
-        try {
-            let builder = HttpRequestBuilder().url(request.url).post()
-                .readTimeout(readTimeout).writeTimeout(writeTimeout).body(request.body)
-            for (header in request.headers) { builder.header(header.name, header.value) }
-            StdXMcpHttpExchange(client, builder.build(), isHttps)
-        } catch (error: Exception) {
-            try { client.close() } catch (_: Exception) {}
-            throw error
-        }
+        let fields = HttpHeaders.builder()
+        for (header in request.headers) { fields.add(header.name, header.value) }
+        // An SSE subscription may outlive any one frame; its reader bounds each event.
+        OrosMcpExchange(OrosExchange(request.url, request.method, fields.build(), Some(ByteView(request.body)),
+            proxyUrl: proxyUrl, timeoutMillis: request.readTimeoutMillis ?? 0,
+            writeMillis: request.writeTimeoutMillis, maxBodyBytes: Int64.Max))
     }
 }

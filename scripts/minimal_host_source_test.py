@@ -189,5 +189,47 @@ class MinimalHostSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(SourceBoundaryError,"forbidden host dependency"):
             materialize(self.root,self.base / "minimal")
 
+    def test_http_worker_inputs_materialize_without_entering_minimal_closure(self):
+        worker_files = {
+            "tools/http_worker/cjpm.toml": '[package]\nname = "http_worker"\n',
+            "tools/http_worker/src/main.cj": "package http_worker\n",
+            "libs/http_transport/cjpm.toml": '[package]\nname = "http_transport"\n',
+            "libs/http_transport/src/http.cj": "package http_transport\n",
+            "vendor/oros/src/platforms/linux/build_native.sh": "#!/bin/sh\n",
+            "vendor/oros/src/providers/tls/build_native.sh": "#!/bin/sh\n",
+            "vendor/oros/tests/consumer/native/tls_provider_abi.c": "int main(void){return 0;}\n",
+            "vendor/oros/LICENSE": "license\n",
+            "vendor/oros/THIRD_PARTY_NOTICES.md": "notices\n",
+            "vendor/oros/third_party/public_suffix/LICENSE.MPL-2.0": "mpl\n",
+            "vendor/oros/third_party/rfc7541/LICENSE": "apache\n",
+            "scripts/prepare_oros_native.sh": "#!/bin/sh\n",
+            "scripts/prepare_http_worker.sh": "#!/bin/sh\n",
+        }
+        for rel, content in worker_files.items():
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        # Cache, compiled archives, and ELF binaries inside worker roots are excluded.
+        (self.root / "tools/http_worker/target").mkdir(parents=True)
+        (self.root / "tools/http_worker/target/stale.o").write_bytes(b"stale")
+        (self.root / "libs/http_transport/libold.a").write_bytes(b"!<arch>x")
+        (self.root / "tools/http_worker/stale-bin").write_bytes(b"\x7fELF" + b"x" * 16)
+
+        out = self.base / "minimal-worker"
+        report = materialize(self.root, out)
+        self.assertEqual(set(report["packages"]), {"agent_minimal", "core"})
+        for rel in worker_files:
+            self.assertTrue((out / rel).is_file(), rel)
+        self.assertFalse((out / "tools/http_worker/target").exists())
+        self.assertFalse((out / "libs/http_transport/libold.a").exists())
+        self.assertFalse((out / "tools/http_worker/stale-bin").exists())
+
+        # Symlinks inside worker roots must be rejected before creating output.
+        (self.root / "libs/http_transport/link.cj").symlink_to(self.root / "core/src/main.cj")
+        bad_out = self.base / "minimal-symlink"
+        with self.assertRaisesRegex(SourceBoundaryError, "symbolic link"):
+            materialize(self.root, bad_out)
+        self.assertFalse(bad_out.exists())
+
 if __name__ == "__main__":
     unittest.main()

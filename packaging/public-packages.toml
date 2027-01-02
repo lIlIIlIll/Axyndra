@@ -3,6 +3,7 @@ generic = [
   "libs/json_support",
   "libs/jsonrpc4cj",
   "libs/process4cj",
+  "libs/http_transport",
   "libs/mcp4cj",
   "libs/sandbox4cj",
   "libs/lsp4cj",
@@ -55,7 +56,8 @@ packages = [
 json_support = ["vendored oros", "vendored oros_json_algorithms"]
 jsonrpc4cj = []
 process4cj = ["linux-x86_64", "glibc"]
-mcp4cj = ["Cangjie stdx", "process executable for stdio transport"]
+http_transport = ["linux-x86_64", "liboros_linux_native.a", "liboros_tls_awslc.a"]
+mcp4cj = ["vendored oros_linux", "http_transport", "process executable for stdio transport"]
 sandbox4cj = ["Linux", "bubblewrap for enforcement", "timeout/prlimit when configured"]
 lsp4cj = ["language server executable supplied by host"]
 dap4cj = ["debug adapter executable supplied by host"]
@@ -66,6 +68,7 @@ axyndra_agent_testkit = []
 json_support = "pre-1.0 Axyndra JSON integration helpers"
 jsonrpc4cj = "pre-1.0 public generic"
 process4cj = "pre-1.0 public generic; Linux x86_64 implementation"
+http_transport = "pre-1.0 public generic; Linux x86_64 HTTP/1.1 transport with Oros and AWS-LC"
 mcp4cj = "pre-1.0 public generic"
 sandbox4cj = "stable public generic; Linux implementation"
 lsp4cj = "stable public generic"

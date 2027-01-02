@@ -6,7 +6,6 @@ import tool_runtime.*
 import std.collection.*
 import std.env.*
 import std.fs.*
-import std.process as transport_process
 import std.sync.*
 import std.time.*
 import std.unittest.*
@@ -80,26 +79,18 @@ class PluginHttpTransportTests {
                 case Result.Ok(value) => value
                 case Result.Err(error) => throw IllegalStateException(error.code)
             }
-            let argv = match (pluginHttpCurlArguments(request, credentials)) {
+            let argv = match (pluginHttpWorkerArguments(request, credentials)) {
                 case Result.Ok(value) => value
                 case Result.Err(error) => throw IllegalStateException(error.code)
             }
-            @Expect(argv[0], "-q")
-            // This first exchange proves -q with a real curl that CAN read
-            // the polluted config. The second proves the Product gateway.
-            let environment = HashMap<String, String>()
-            environment["HOME"] = fixture.root
-            environment["CURL_HOME"] = fixture.root
-            environment["PATH"] = "/usr/bin:/bin"
-            let (code, output, _) = transport_process.executeWithOutput("/usr/bin/curl", argv,
-                environment: environment)
-            @Expect(code, 0)
-            @Expect(String.fromUtf8(output).endsWith("\n200"))
-            fixture.awaitObserved(1)
+            @Expect(!argv.contains("-q"))
+            @Expect(argv.contains("--method"))
+            @Expect(argv.contains("--url"))
+            @Expect(argv.contains("--max-bytes"))
             setVariable("CURL_HOME", fixture.root)
             let result = fixture.invoke("http-curlrc")
             @Expect(result.isOk())
-            fixture.awaitObserved(2)
+            fixture.awaitObserved(1)
             for (exchange in fixture.observed()) {
                 @Expect(exchange.field("path").getOrThrow().text, "/exchange")
                 @Expect(exchange.field("header_ok").getOrThrow().asBool())

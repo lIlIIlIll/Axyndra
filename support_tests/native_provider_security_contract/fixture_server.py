@@ -2,13 +2,31 @@
 import argparse
 import json
 import ssl
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+LOG_LOCK = threading.Lock()
+
+
+def append_line(path, line):
+    if not path:
+        return
+    with LOG_LOCK:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        append_line(
+            getattr(self.server, "request_log", None),
+            json.dumps({"method": "GET", "path": self.path}, separators=(",", ":")),
+        )
+        self.respond(200, b'{"redirected":true}', "application/json")
 
     def do_POST(self):
         length = int(self.headers.get("content-length", "0"))
@@ -16,6 +34,20 @@ class Handler(BaseHTTPRequestHandler):
         authorization = self.headers.get("authorization", "")
         secret = authorization.removeprefix("Bearer ")
         case = request.get("case", "")
+        append_line(
+            getattr(self.server, "request_log", None),
+            json.dumps(
+                {"method": "POST", "path": self.path, "case": case},
+                separators=(",", ":"),
+            ),
+        )
+        if case == "redirect-no-follow":
+            self.send_response(302)
+            self.send_header("location", "/redirect-target")
+            self.send_header("content-length", "0")
+            self.send_header("connection", "close")
+            self.end_headers()
+            return
         if case == "echo-error":
             self.respond(
                 500,
@@ -120,13 +152,20 @@ def main():
     parser.add_argument("--ready-file", required=True)
     parser.add_argument("--tls-cert")
     parser.add_argument("--tls-key")
+    parser.add_argument("--sni-log")
+    parser.add_argument("--request-log")
     args = parser.parse_args()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.request_log = args.request_log
     if args.tls_cert or args.tls_key:
         if not args.tls_cert or not args.tls_key:
             parser.error("--tls-cert and --tls-key must be used together")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(args.tls_cert, args.tls_key)
+        if args.sni_log:
+            def on_sni(_ssl_socket, server_name, _ssl_context):
+                append_line(args.sni_log, "" if server_name is None else server_name)
+            context.sni_callback = on_sni
         server.socket = context.wrap_socket(server.socket, server_side=True)
     Path(args.ready_file).write_text(str(server.server_address[1]), encoding="utf-8")
     server.serve_forever()

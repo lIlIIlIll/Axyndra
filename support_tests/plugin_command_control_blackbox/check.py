@@ -55,7 +55,7 @@ class Fixture:
         keep = {"PATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL", "HOME", "TMPDIR", "XDG_RUNTIME_DIR",
                 "CANGJIE_HOME", "CANGJIE_ROOT", "CANGJIE_PATH", "CANGJIE_SDK_ROOT", "CANGJIE_STDX_PATH",
                 "AXYNDRA_SDK_ROOT", "AXYNDRA_STDX_ROOT", "AXYNDRA_NATIVE_ROOT", "AXYNDRA_NETWORK_BRIDGE",
-                "AXYNDRA_CLANG_RUNTIME_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+                "AXYNDRA_HTTP_WORKER", "AXYNDRA_CLANG_RUNTIME_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"}
         self.env = {k: v for k, v in os.environ.items() if k in keep}
         self.env.update(AXYNDRA_HOME=str(self.settings), NO_COLOR="1")
         self.log = args.evidence / label
