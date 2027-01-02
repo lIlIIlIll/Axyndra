@@ -27,6 +27,7 @@
   "libs/mcp4cj": [
     "libs/mcp4cj/src/http_exchange_test.cj",
     "libs/mcp4cj/src/http_prepared_test.cj",
+    "libs/mcp4cj/src/http_server_test.cj",
     "libs/mcp4cj/src/mcp_test.cj",
     "libs/mcp4cj/src/prepared_test.cj",
     "libs/mcp4cj/src/protocol_2026_test.cj",

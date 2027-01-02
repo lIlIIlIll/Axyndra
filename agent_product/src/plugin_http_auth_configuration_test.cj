@@ -28,7 +28,7 @@ class PluginHttpAuthConfigurationTests {
             @Expect(credentials[0].secret, secret)
             @Expect(credentials[0].headerValue(), "Bearer " + secret)
             @Expect(credentials[0].redactedValues(), [secret, "Bearer " + secret])
-            @Expect(pluginHttpCurlArguments(request, credentials).value().getOrThrow().contains("authorization: Bearer " + secret))
+            @Expect(pluginHttpWorkerArguments(request, credentials).value().getOrThrow().contains("authorization: Bearer " + secret))
             @Expect(!stringifyUnifiedJson(grant).contains(secret))
             @Expect(!stringifyUnifiedJson(configuration.configuration).contains(secret))
             writePluginHttpConfigTest(root, pluginHttpConfigTestDocument())

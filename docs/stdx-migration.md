@@ -1,20 +1,20 @@
 # stdx 迁移执行规格
 
-> 尚未切换。当前源码与候选 API 的形状匹配，不是运行验收通过。
+> HTTP/1.1 使用 Oros，TCP 使用 Oros Linux 后端，TLS 握手与证书验证使用 Oros AWS-LC Provider。
 
 ## 当前实施状态
 
 - `process4cj.fillSecureRandom` 已在 `libs/process4cj` 实现为 Linux getrandom C ABI；包内 20 个测试全部通过，并以独立 entropy smoke contract 验证了 ProductIds 32 字符十六进制、retry jitter 边界和 broker token 64 字符十六进制合同。
-- ProductIds、retry jitter、broker token 和产品 Base64 已迁移到产品自有实现；provider/MCP HTTP transport 仍保持当前 stdx 实现，尚未切换。
-- Wirestack 的 redirect raw-response、x-api-key never-indexed 和独立 write/read I/O budget 补丁只在 detached 本地 checkout 中验证；审计到的远程 SHA 尚未包含固定提交。因此按本规格停止在依赖准入之前，不修改 provider/MCP manifest，也不宣称 stdx-free closure 或运行验收通过。
+- Provider、MCP 客户端和沙箱 HTTP worker 共用 `http_transport.OrosExchange`。MCP 服务端使用 Oros HTTP/1.1 监听和处理连接。插件的请求仍必须经过宿主授权和受控网关。
+- MCP 使用 Oros 解码 SSE，模型事件语义由 llm4cj 处理。普通响应和宿主配置文件使用 `oros.io` 有界读取。源码版本与限制见 [依赖与 stdx 审计](dependencies.md)。
 
-MCP 事件流已使用 `oros.http.sse`，普通响应和宿主配置文件使用 `oros.io` 有界读取。HTTP 连接、TLS 和 LLM 流的处理方式不变。下文的 Wirestack 和 sse4cj 指历史候选方案，不是当前依赖。源码版本与限制见 [依赖与 stdx 审计](dependencies.md)。
+以下是历史候选方案和验收要求，Wirestack 和 sse4cj 不是当前依赖。
 
 ## 前置条件
 
 迁移开始前必须同时满足以下条件：
 
-- 选定并记录一组 Cangjie SDK、stdx 和 native 物料。`scripts/check_sdk.sh` 的最低版本检查、`scripts/sdk_paths.sh` 对 `libstdx.net.http.so` 的检查、`scripts/prepare_native_deps.sh` 对 C11/Linux compiler capability 的检查都保持不变；只有 release gate 启用精确版本复现。
+- 选定并记录一组 Cangjie SDK、stdx 和 native 物料。`scripts/check_sdk.sh` 的最低版本检查、`scripts/sdk_paths.sh` 对 `libstdx.crypto.digest.so` 的检查、`scripts/prepare_native_deps.sh` 对 C11/Linux compiler capability 的检查都保持不变；只有 release gate 启用精确版本复现。
 - Oros 与 llm4cj 使用仓内锁定源码，详见 [依赖来源](dependencies.md)。
 - Schema、JSON Pointer、JSON Path 和 JSON Patch 使用 `oros_json_algorithms`。
 - HTTP、SSE、JSON 的行为合同先有可执行 fixture 或现有合同入口，再提交适配。候选库的 API 可见不等于 TLS、取消、EOF、预算、错误分类或 native 物料已经验收。

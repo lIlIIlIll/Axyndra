@@ -11,7 +11,6 @@ import std.convert.*
 import std.env.*
 import std.fs.*
 import std.io.*
-import std.process.*
 import std.sync.*
 import std.time.*
 
@@ -320,220 +319,6 @@ func cancelledCredentialResolution(requestId: String): domain.Result<String> {
     ))
 }
 
-// Production transport. Credentials are written to a mode-0600 curl config
-// file and never appear in the child-process argument list.
-public class CurlProviderTransport <: ProviderTransport {
-    private let active = ArrayList<ActiveCurl>()
-    private let activeLock = Mutex()
-    private let credentials: ProviderCredentialResolver
-
-    public init(credentials!: ProviderCredentialResolver = EnvironmentFileCredentialResolver()) {
-        this.credentials = credentials
-    }
-
-    public func post(
-        provider: ProviderSpec,
-        payload: String,
-        streaming: Bool,
-        requestId: String,
-        chunks: (String) -> Unit
-    ): domain.Result<String> {
-        match (provider.networkPolicy.mode) {
-            case domain.NetworkPolicyMode.Denied =>
-                return domain.Result.Err(domain.networkAddressDeniedError(
-                    provider.baseUrl,
-                    reason: "provider network access is denied by the frozen request policy"
-                ))
-            case domain.NetworkPolicyMode.Mediated =>
-                return domain.Result.Err(domain.networkGatewayUnavailableError())
-            case domain.NetworkPolicyMode.HostNetwork => ()
-        }
-        try {
-            let apiKey = match (credentials.resolve(provider, requestId)) {
-                case domain.Result.Ok(value) => value
-                case domain.Result.Err(error) => return domain.Result.Err(error)
-            }
-            if (apiKey.contains("\n") || apiKey.contains("\r") || apiKey.contains("\"")) {
-                return domain.Result.Err(
-                    domain.AgentError(
-                        domain.AgentErrorKind.Configuration,
-                        "model.invalid_api_key",
-                        "provider API key contains unsafe header characters",
-                        fields: [
-                            domain.ErrorField(
-                                "environment",
-                                provider.apiKeyEnv
-                            )
-                        ]
-                    )
-                )
-            }
-            if (!exists(Path("target"))) {
-                Directory.create("target", recursive: true)
-            }
-            let root = Directory.createTemp("target").toString()
-            let requestPath = root + "/request.json"
-            let configPath = root + "/curl.conf"
-            let responseHeaderPath = root + "/response.headers"
-            File.writeTo(requestPath, payload.toArray())
-            File.writeTo(
-                configPath,
-                curlConfig(provider, apiKey, streaming).toArray()
-            )
-            let (chmodCode, _, _) = executeWithOutput(
-                "chmod",
-                ["600", configPath]
-            )
-            if (chmodCode != 0) {
-                removeFile(configPath)
-                return domain.Result.Err(
-                    domain.AgentError(
-                        domain.AgentErrorKind.PermissionDenied,
-                        "model.credential_file_permissions",
-                        "cannot protect temporary provider credential file"
-                    )
-                )
-            }
-            try {
-                let arguments = ArrayList<String>()
-                arguments.add("--silent")
-                arguments.add("--show-error")
-                arguments.add("--fail-with-body")
-                appendCurlResponseCaptureArguments(arguments, responseHeaderPath)
-                if (provider.timeoutMillis > 0) {
-                    arguments.add("--max-time")
-                    arguments.add(curlSeconds(provider.timeoutMillis))
-                }
-                arguments.add("--config")
-                arguments.add(configPath)
-                arguments.add("--data-binary")
-                arguments.add("@" + requestPath)
-                if (streaming) {
-                    arguments.add("--no-buffer")
-                }
-                arguments.add(provider.endpoint())
-                // Both streaming and captured requests must expose the same
-                // cancellable SubProcess handle. The old executeWithOutput
-                // path made non-streaming approval reviews impossible to stop.
-                let (code, out, err) = executeStreaming(
-                    arguments.toArray(),
-                    if (streaming) { chunks } else { {_ => ()} },
-                    {process => register(requestId, process)}
-                )
-                if (finish(requestId)) {
-                    return domain.Result.Err(
-                        domain.AgentError(
-                            domain.AgentErrorKind.Cancelled,
-                            "model.cancelled",
-                            "model request was cancelled",
-                            fields: [
-                                domain.ErrorField(
-                                    "request_id",
-                                    requestId
-                                )
-                            ]
-                        )
-                    )
-                }
-                let body = String.fromUtf8(out)
-                let responseHeaders = if (exists(Path(responseHeaderPath))) {
-                    try {
-                        String.fromUtf8(File.readFrom(responseHeaderPath))
-                    } catch (_: Exception) {
-                        ""
-                    }
-                } else {
-                    ""
-                }
-                let processHttp = extractHttpStatus(String.fromUtf8(err))
-                let http = HttpDiagnostic(
-                    processHttp.status,
-                    processHttp.diagnostic,
-                    retryAfterMillis: max(processHttp.retryAfterMillis, extractRetryAfterHeader(responseHeaders))
-                )
-                if (code != 0) {
-                    let diagnostic = (body + http.diagnostic).trimAscii()
-                    return domain.Result.Err(
-                        providerFailure(
-                            code,
-                            http.status,
-                            diagnostic,
-                            provider.id,
-                            retryAfterMillis: http.retryAfterMillis
-                        )
-                    )
-                }
-                domain.Result.Ok(body)
-            } finally {
-                let _ = finish(requestId)
-                let _ = removeIfExists(root, recursive: true)
-            }
-        } catch (error: Exception) {
-            domain.Result.Err(
-                domain.AgentError(
-                    domain.AgentErrorKind.Transport,
-                    "model.transport_internal",
-                    error.message,
-                    retryable: true,
-                    fallbackAllowed: true
-                )
-            )
-        } finally { credentials.complete(requestId) }
-    }
-
-    public func cancel(requestId: String): domain.Result<Unit> {
-        let credentialCancellation = credentials.cancel(requestId)
-        activeLock.lock()
-        try {
-            for (item in active where item.requestId == requestId) {
-                item.cancelled = true
-                try {
-                    item.process.terminate(force: true)
-                } catch (_: Exception) {}
-                return domain.Result.Ok(())
-            }
-            credentialCancellation
-        } finally {
-            activeLock.unlock()
-        }
-    }
-
-    private func register(requestId: String, process: SubProcess): Unit {
-        activeLock.lock()
-        try {
-            active.add(ActiveCurl(requestId, process))
-        } finally {
-            activeLock.unlock()
-        }
-    }
-
-    private func finish(requestId: String): Bool {
-        activeLock.lock()
-        try {
-            for (index in 0..active.size) {
-                if (active[index].requestId == requestId) {
-                    let cancelled = active[index].cancelled
-                    active.remove(at: index)
-                    return cancelled
-                }
-            }
-            false
-        } finally {
-            activeLock.unlock()
-        }
-    }
-}
-
-func appendCurlResponseCaptureArguments(arguments: ArrayList<String>, responseHeaderPath: String): Unit {
-    arguments.add("--write-out")
-    arguments.add("%{stderr}__AXYNDRA_HTTP_STATUS__:%{http_code}\\n")
-    arguments.add("--dump-header")
-    // Keep protocol headers out of stdout. Non-streaming model replies are
-    // decoded directly as JSON; writing headers to stdout made successful
-    // replies begin with `HTTP/...` and fail at JSON byte zero.
-    arguments.add(responseHeaderPath)
-}
-
 func providerFailure(
     processCode: Int64,
     httpStatus: Int64,
@@ -557,6 +342,10 @@ func providerFailure(
         ]
     } else {
         [domain.ErrorField("provider_id", providerId)]
+    }
+    if (httpStatus >= 300 && httpStatus < 400) {
+        return domain.AgentError(domain.AgentErrorKind.Provider, "model.provider_error",
+            "provider redirect was not followed", fields: fields, retryable: false, fallbackAllowed: false)
     }
     if (httpStatus == 401 || httpStatus == 403) {
         return domain.AgentError(
@@ -644,45 +433,6 @@ func providerFailure(
     )
 }
 
-class HttpDiagnostic {
-    let status: Int64
-    let diagnostic: String
-    let retryAfterMillis: Int64
-
-    init(status: Int64, diagnostic: String, retryAfterMillis!: Int64 = 0) {
-        this.status = status
-        this.diagnostic = diagnostic
-        this.retryAfterMillis = retryAfterMillis
-    }
-}
-
-func extractHttpStatus(stderr: String): HttpDiagnostic {
-    let marker = "__AXYNDRA_HTTP_STATUS__:"
-    var status: Int64 = 0
-    var diagnostic = ""
-    var retryAfter: Int64 = 0
-    for (line in stderr.split("\n")) {
-        let trimmed = line.trimAscii()
-        if (trimmed.startsWith(marker)) {
-            let authored = trimmed[marker.size..].trimAscii()
-            try {
-                status = Int64.parse(authored)
-            } catch (_: Exception) {
-                status = 0
-            }
-        } else if (trimmed.toAsciiLower().startsWith("retry-after:")) {
-            let value = trimmed[12..].trimAscii()
-            retryAfter = parseRetryAfter(value)
-        } else if (trimmed != "") {
-            if (diagnostic != "") {
-                diagnostic += "\n"
-            }
-            diagnostic += line
-        }
-    }
-    HttpDiagnostic(status, diagnostic, retryAfterMillis: retryAfter)
-}
-
 // Retry backoff parameters matching OMP's provider retry policy:
 // 0.5s * 2^n exponential backoff, capped at 8s, with up to 25% jitter.
 const BASE_RETRY_DELAY_MILLIS: Int64 = 500
@@ -710,73 +460,6 @@ func clampRetryDelay(value: ?Int64): Int64 {
         }
         case None => 0
     }
-}
-
-func curlSeconds(milliseconds: Int64): String {
-    let seconds = milliseconds / 1000
-    let remainder = milliseconds % 1000
-    var fraction = remainder.toString()
-    while (fraction.size < 3) {
-        fraction = "0" + fraction
-    }
-    seconds.toString() + "." + fraction
-}
-
-class ActiveCurl {
-    let requestId: String
-    let process: SubProcess
-    var cancelled: Bool = false
-
-    init(requestId: String, process: SubProcess) {
-        this.requestId = requestId
-        this.process = process
-    }
-}
-
-func executeStreaming(
-    arguments: Array<String>,
-    chunks: (String) -> Unit,
-    started: (SubProcess) -> Unit
-): (Int64, Array<Byte>, Array<Byte>) {
-    let process = launch(
-        "curl",
-        arguments,
-        stdOut: ProcessRedirect.Pipe,
-        stdErr: ProcessRedirect.Pipe
-    )
-    started(process)
-    let budget = BoundedOutputBudget(67108864)
-    let errorFuture = spawn { readBounded(process.stdErrPipe, budget) }
-    let output = ArrayList<Byte>()
-    let line = ArrayList<Byte>()
-    let buffer = Array<Byte>(8192, repeat: 0)
-    while (true) {
-        let count = process.stdOutPipe.read(buffer)
-        if (count <= 0) {
-            break
-        }
-        let accepted = budget.claim(count)
-        for (index in 0..accepted) {
-            let byte = buffer[index]
-            output.add(byte)
-            line.add(byte)
-            if (byte == b'\n') {
-                chunks(String.fromUtf8(line.toArray()))
-                line.clear()
-            }
-        }
-        if (accepted < count) {
-            try { process.terminate(force: true) } catch (_: Exception) {}
-            break
-        }
-    }
-    if (!line.isEmpty()) {
-        chunks(String.fromUtf8(line.toArray()))
-    }
-    let code = process.wait()
-    let errors = errorFuture.get()
-    if (budget.wasTruncated()) { throw IllegalStateException("provider response exceeds 64 MiB") }
-    (code, output.toArray(), errors)
 }
 
 func providerProtocolName(protocol: ProviderProtocol): String {
@@ -3075,23 +2758,7 @@ func validateModelRequestContent(request: domain.ModelRequest): domain.Result<Un
 }
 
 
-func curlConfig(provider: ProviderSpec, apiKey: String, streaming: Bool): String {
-    var result = ""
-    for (header in effectiveProviderHeaders(provider, streaming)) {
-        result += "header = \"" + header.name + ": " + header.value + "\"\n"
-    }
-    match (provider.protocol) {
-        case ProviderProtocol.Messages =>
-            result += "header = \"x-api-key: " + apiKey + "\"\n"
-        case ProviderProtocol.Responses => result += "header = \"authorization: Bearer " + apiKey + "\"\n"
-        case ProviderProtocol.Completions => result += "header = \"authorization: Bearer " + apiKey + "\"\n"
-    }
-    result
-}
-
-// Expose the non-secret protocol headers as a contract boundary so transports
-// other than curl, and focused adapter tests, cannot silently diverge from the
-// Messages fast-mode wire contract.
+// Keep every transport on the same Messages fast-mode wire contract.
 public func providerBetaHeaders(provider: ProviderSpec): Array<String> {
     match (provider.protocol) {
         case ProviderProtocol.Messages => if (provider.messagesFastMode) {
@@ -3147,10 +2814,3 @@ func defaultProviderCredential(provider: ProviderSpec): domain.Result<String> {
     configurationError(provider.apiKeyEnv)
 }
 
-func removeFile(path: String): Unit {
-    try {
-        let (_, _, _) = executeWithOutput("rm", ["-f", path])
-    } catch (_: Exception) {
-        ()
-    }
-}

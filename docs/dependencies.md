@@ -6,7 +6,7 @@
 
 | 依赖 | 上游提交 | 交付范围 |
 | --- | --- | --- |
-| [Oros](https://github.com/lIlIIlIll/oros) | `b83a23a23bf33bdbe11d359d63d920e284afa21f` | `vendor/oros`：纯仓颉 JSON、同步 I/O、SSE 解码器及 `oros_json_algorithms`，不包含原生加速或网络后端。 |
+| [Oros](https://github.com/lIlIIlIll/oros) | `b83a23a23bf33bdbe11d359d63d920e284afa21f` | `vendor/oros`：JSON、I/O、URL、HTTP、SSE、Linux 网络后端、AWS-LC Provider 和 `oros_json_algorithms`。 |
 | [llm4cj](https://github.com/lIlIIlIll/llm4cj) | `fd83641c4f39fc5c299298187028e581e7a8616c` | `vendor/llm4cj`：v0.2.0 生产源码，清单与 JSON 导入改用同一 Oros；不是上游发布的 Oros 版本。 |
 
 Oros 上游在空行提交事件 ID。仓内 `oros.http.sse` 对 `model.cj` 和 `decoder.cj` 的调整包括按需增长缓冲、支持大于 1 MiB 的单行、拒绝无效 UTF-8 数据字段并在每行结束时检查累计 JSON 字节数。独立的 SSE 资源上限为每块 16 MiB、65,536 个非空行、64 KiB ID，连续 64 MiB 未派发即停止。订阅回执与后续事件共享同一个解码器，不自动重连。
@@ -15,9 +15,15 @@ MCP HTTP 客户端和字符串解码入口为 SSE 字段及结束空行预留 `7
 
 配置和凭据文件仍由宿主检查路径、打开和关闭；`oros.io.readStreamToEnd` 在限额处多探测一个字节，文件增长不会被当成成功的截断读取。
 
+Provider 在读取凭据前用 Oros `HttpOrigin` 校验最终请求地址。`http_transport` 每次请求独占一个 HTTP/1.1 连接，不自动重试或跟随重定向。仓内 Oros 客户端也接受 HTTP/1.0 响应，保留版本且不复用连接；服务端仍要求 HTTP/1.1。HTTPS 使用 Oros AWS-LC 校验证书链和目标身份；DNS 主机发送 SNI，IP 字面量按 IP 校验。信任源优先使用 `SSL_CERT_FILE`、其次 `SSL_CERT_DIR`，未指定时读取系统 CA 包。Provider 响应上限为 64 MiB，模型事件由 llm4cj 解码。
+
+Linux x86_64 构建需要 CMake、Ninja 和 patchelf。`scripts/prepare_oros_native.sh` 获取 AWS-LC `991e67ff4cf04df4dd89e407f8b920c6936cb56a`，校验源码树后构建静态库。离线构建可设置 `OROS_AWS_LC_OFFLINE=1` 和 `OROS_AWS_LC_ARCHIVE` 指向对应源码归档。使用 `scripts/pinned_cangjie` 构建时自动配置原生库路径。
+
+MCP 使用 Oros `HttpHeaders.hasMediaType` 选择 JSON 或 SSE 解码器；类型必须完整匹配，允许合法参数，不接受 `application/jsonp`、`text/event-streaming` 或多个 Content-Type。
+
 ## Workspace 包清单
 
-下表从根 workspace 和每个成员的生产 manifest 计算。`[path]` 表示仓内 path dependency，`[vendor path]` 表示仓内固定第三方源码。发布分类与 `packaging/public-packages.toml` 一致；实际执行 `python3 scripts/package_readiness.py audit` 得到 9 个 public、1 个 held、29 个 internal。`libs/logical_json_payload`、`agent_host_runtime` 和 `model_fixture_runtime` 属于 internal，不新增公开包或发布兼容性承诺。
+下表从根 workspace 和每个成员的生产 manifest 计算。`[path]` 表示仓内 path dependency，`[vendor path]` 表示仓内固定第三方源码。发布分类与 `packaging/public-packages.toml` 一致；实际执行 `python3 scripts/package_readiness.py audit` 得到 10 个 public、1 个 held、29 个 internal。`libs/logical_json_payload`、`agent_host_runtime` 和 `model_fixture_runtime` 属于 internal，不新增公开包或发布兼容性承诺。
 
 | 包目录 | 发布分类 | 直接依赖（来源类型） | native/link 要求 |
 | --- | --- | --- | --- |
@@ -27,7 +33,8 @@ MCP HTTP 客户端和字符串解码入口为 SSE 字段及结束空行预留 `7
 | `libs/json_support` | generic | `oros` [vendor path]；`oros_json_algorithms` [vendor path] | — |
 | `libs/logical_json_payload` | internal/packages | `oros` [vendor path]；`json_support` [path] | `target.x86_64-unknown-linux-gnu.bin-dependencies.path-option = ["${CANGJIE_STDX_PATH}"]` |
 | `libs/jsonrpc4cj` | generic | `oros` [vendor path]；`json_support` [path] | — |
-| `libs/mcp4cj` | generic | `oros` [vendor path]；`json_support` [path]；`jsonrpc4cj` [path]；`process4cj` [path] | `target.x86_64-unknown-linux-gnu.bin-dependencies.path-option = ["${CANGJIE_STDX_PATH}"]` |
+| `libs/http_transport` | generic | `oros`、`oros_linux`、`oros_awslc` [vendor path] | `liboros_linux_native.a`、`liboros_tls_awslc.a` |
+| `libs/mcp4cj` | generic | `http_transport` [path]；`oros_linux`、`oros` [vendor path]；`json_support` [path]；`jsonrpc4cj` [path]；`process4cj` [path] | `target.x86_64-unknown-linux-gnu.bin-dependencies.path-option = ["${CANGJIE_STDX_PATH}"]` |
 | `libs/process4cj` | generic | — | C FFI `process4cj_native` [path=`native`]；`target.x86_64-unknown-linux-gnu.bin-dependencies.path-option = ["native"]` |
 | `libs/sandbox4cj` | generic | `process4cj` [path] | — |
 | `libs/skill_runtime` | hold/experimental | `oros` [vendor path]；`json_support` [path] | — |
@@ -48,7 +55,7 @@ MCP HTTP 客户端和字符串解码入口为 SSE 字段及结束空行预留 `7
 | `task_runtime` | internal/packages | `agent_domain` [path] | — |
 | `agent_client` | internal/packages | `agent_core` [path]；`agent_runtime` [path]；`agent_domain` [path]；`run_control` [path] | — |
 | `agent_cli` | internal/packages | `json_support` [path]；`oros` [vendor path]；`agent_domain` [path] | — |
-| `model_adapters` | internal/packages | `agent_domain` [path]；`agent_ports` [path]；`oros` [vendor path]；`json_support` [path]；`llm4cj` [vendor path]；`process4cj` [path] | `target.x86_64-unknown-linux-gnu.bin-dependencies.path-option = ["${CANGJIE_STDX_PATH}"]` |
+| `model_adapters` | internal/packages | `http_transport` [path]；`agent_domain` [path]；`agent_ports` [path]；`oros` [vendor path]；`json_support` [path]；`llm4cj` [vendor path]；`process4cj` [path] | `target.x86_64-unknown-linux-gnu.bin-dependencies.path-option = ["${CANGJIE_STDX_PATH}"]` |
 | `model_provider_runtime` | internal/packages | `agent_domain` [path]；`agent_ports` [path]；`oros` [vendor path]；`json_support` [path] | — |
 | `agent_embed` | internal/packages | `oros` [vendor path]；`json_support` [path]；`agent_domain` [path]；`agent_ports` [path]；`agent_runtime` [path]；`agent_core` [path]；`tool_runtime` [path] | `target.x86_64-unknown-linux-gnu.bin-dependencies.path-option = ["${CANGJIE_STDX_PATH}"]` |
 | `agent_sdk` | ecosystem | `oros` [vendor path]；`json_support` [path] | — |
@@ -106,36 +113,11 @@ MCP HTTP 客户端和字符串解码入口为 SSE 字段及结束空行预留 `7
 
 ### 源码 import
 
-当前直接 import stdx 的生产源码只有 2 个文件，分布在 2 个直接源码消费者中：
-
-| 源文件 | stdx API | 当前职责 |
-| --- | --- | --- |
-| `model_adapters/src/native_transport.cj` | `stdx.log.NoopLogger`、`stdx.net.http.*`、`stdx.net.tls.*` | `NativeProviderTransport` 的 provider HTTP、TLS、body 读取、取消、凭据阶段和错误映射 |
-| `libs/mcp4cj/src/http.cj` | `stdx.log.NoopLogger`、`stdx.net.http.*`、`stdx.net.tls.*` | `StreamableHttpMcpTransport` 的 request-scoped HTTP、SSE response、取消和 MCP header 处理 |
-
-安全随机数消费者 `model_adapters/src/adapters.cj`、`agent_product/src/product.cj` 和 `agent_product/src/process_broker.cj` 已统一使用 `process4cj.fillSecureRandom`；它们不再依赖 `stdx.crypto`。
-
-直接 stdx import 的测试文件是 `libs/mcp4cj/src/mcp_test.cj` 和 `support_tests/mcp_contract/src/main.cj`。历史适配层已删除，不计入当前源码使用数。
-
-对应 manifest 中明确设置 `${CANGJIE_STDX_PATH}` 的所列 workspace 包是 `libs/mcp4cj`、`model_adapters` 和 `agent_product`。`libs/process4cj` 的 target path 是 `native`，它是 C shim 的本地物料，不应误计为 stdx path。
-
-### 传递闭包
-从两个直接 stdx 源码消费者沿 workspace manifest 的反向依赖闭包计算，受 stdx 影响的 8 个 workspace 包是：
-
-```text
-agent_app
-agent_product
-agent_rpc
-libs/mcp4cj
-model_adapters
-persistence_runtime
-```
-
-`agent_domain` 虽然直接依赖 `process4cj`，并通过 `process4cj as process` 使用取消相关类型，但它没有直接 import stdx。反过来，四个直接 target 配置、SDK 路径解析和打包脚本仍使 stdx 成为全局构建/发布前置；因此“源码 import 清零”不等于“构建和发行包不再需要 stdx”。
+应用仍使用 `stdx.crypto.digest` 计算摘要。HTTP/TLS 不再使用 stdx；这不代表整个产品已移除 stdx。`process4cj.fillSecureRandom` 使用 Linux getrandom C ABI。
 
 ### SDK、CI 和打包硬要求
 
-- `scripts/sdk_paths.sh` 只有在目标 stdx 目录存在 `libstdx.net.http.so` 时才接受它。`CANGJIE_STDX_PATH` 是 fallback，匹配选定 SDK 的相邻 stdx 时优先使用相邻目录。
+- `scripts/sdk_paths.sh` 只有在目标 stdx 目录存在 `libstdx.crypto.digest.so` 时才接受它。`CANGJIE_STDX_PATH` 是 fallback，匹配选定 SDK 的相邻 stdx 时优先使用相邻目录。
 - `scripts/pinned_cangjie` 先通过 `scripts/check_sdk.sh` 校验 SDK，再解析 stdx，设置 `CANGJIE_STDX_PATH`，并无条件调用 `scripts/prepare_native_deps.sh`。
 - `scripts/check_native_compiler.sh` 是 native compiler validation 的单一入口：它使用 `AXYNDRA_NATIVE_CC` 或 `PATH` 中的 `clang`，要求 LLVM/Clang >= 15，并执行 C11/Linux capability probe。开发构建和 source-package staging 都在编译 `process4cj_native.c` 前调用该检查；LLVM 15 是 reference/release baseline，而非唯一兼容版本。
 - `scripts/package_candidate.sh` 先验证 SDK、完整 stdx、构建出的产品 executable 和 `patchelf`，再以 `ldd` 递归收集 process-native、SDK、tools 和 stdx 动态库，并检查最终诊断中没有 `not found`。
@@ -154,7 +136,7 @@ persistence_runtime
 | bubblewrap | `sandbox4cj` / `agent_product` 的 workspace sandbox | `libs/sandbox4cj/src/sandbox.cj` 默认使用 `/usr/bin/bwrap`，要求其支持 `--disable-userns` 并验证 namespace 隔离；缺少可用 bubblewrap 或该选项时拒绝沙箱执行，不回退到裸执行。 |
 | `timeout` | sandbox command 的 deadline wrapper | 默认 executable 为 `/usr/bin/timeout`；缺失时 sandbox availability 失败。 |
 | `prlimit` | 仅当 `SandboxResourceLimits` 启用 address-space、file-size、open-files、processes 或 CPU limit | sandbox command 会在配置了 process limits 时加入 `/usr/bin/prlimit`；默认不因未配置资源上限而要求它。 |
-| `curl` | 通用插件 `network.http` 受控服务 | 固定 `/usr/bin/curl`，首参数 `-q`，通过只读隔离 ProcessPort 和 Mediated gateway 执行已批准意图，无自动重定向/重试；秘密只在宿主按 operator grant 注入。Brave/Tavily/SearxNG 算法属于独立 `plugins/web_search`，宿主不选择 provider，默认目录没有网页搜索工具。 |
+| `axyndra-http-worker` | 通用插件 `network.http` 受控服务 | 宿主只读挂载独立 worker 目录，必须通过 Mediated gateway 访问目标。无直连、重定向、重试或 curl 回退；秘密只在宿主按 operator grant 注入。 |
 | `git`、`gh` | GitHub tool 的 repo/file/PR/Actions 操作，及 worktree runtime | `ProductGithubRuntime` 默认解析 `/usr/bin/gh`、`/usr/local/bin/gh`、`/usr/bin/git`、`/usr/local/bin/git`；`gh api` 读文件，`gh pr` 做 checkout，`git push` 走显式批准的写操作。缺失只影响这些功能，不是基础 Agent loop 的所有用户前置。 |
 | ripgrep (`rg`) | `grep` 和 `glob` 产品工具 | `agent_product/src/tools.cj` 以 `rg` argv 执行 workspace search/file listing，带只读 sandbox、超时和输出限制；产品未把它写成固定 `/usr/bin/rg`，由宿主 PATH 提供。 |
 | `ast-grep` | 独立 `plugins/ast` 查询与编辑提案 | 插件随包携带固定摘要的 engine，经通用 `process.readonly` 执行；默认产品没有 AST 工具或系统 ast-grep 依赖。编辑只产生只读提案，交由通用 `file.plan.propose` 存储，实际变更另走既有 `apply_file_plan` 审批。 |

@@ -25,10 +25,10 @@ class CiEvidenceTest(unittest.TestCase):
                 sdk = root / "sdk"
                 selected = sdk / "linux_x86_64_cjnative/dynamic/stdx"
                 selected.mkdir(parents=True)
-                (selected / "libstdx.net.http.so").write_bytes(b"sdk selected library")
+                (selected / "libstdx.crypto.digest.so").write_bytes(b"sdk selected library")
                 archive = root / "fixture.zip"
                 with zipfile.ZipFile(archive, "w") as output:
-                    output.writestr("linux_x86_64_cjnative/dynamic/stdx/libstdx.net.http.so", b"downloaded library")
+                    output.writestr("linux_x86_64_cjnative/dynamic/stdx/libstdx.crypto.digest.so", b"downloaded library")
                 fakebin = root / "bin"
                 fakebin.mkdir()
                 curl = fakebin / "curl"

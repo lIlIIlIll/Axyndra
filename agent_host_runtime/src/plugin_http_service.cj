@@ -124,7 +124,11 @@ class HostPluginHttpServiceExecutor <: ToolExecutor {
                 case Result.Ok(value) => value
                 case Result.Err(error) => return Result.Err(error)
             }
-            let argv = match (hostPluginHttpCurlArguments(request, credentials)) {
+            let (workerExecutable, workerDir) = match (hostResolveHttpWorker()) {
+                case Result.Ok(value) => value
+                case Result.Err(error) => return Result.Err(error)
+            }
+            let argv = match (hostPluginHttpWorkerArguments(request, credentials)) {
                 case Result.Ok(value) => value
                 case Result.Err(error) => return Result.Err(error)
             }
@@ -140,11 +144,11 @@ class HostPluginHttpServiceExecutor <: ToolExecutor {
             let boundedTimeout = timeout
             let scoped = hostPluginProcessCancellationContext(context, cancellation.token)
             let result = match (hostProcessOperations(processes, "plugin-http").execute(scoped, prepared, { _ =>
-                processes.execute(ProcessRequest("/usr/bin/env", operationId: prepared.operationId,
-                    arguments: hostPluginHttpSandboxArguments(argv), workingDirectory: descriptor.root, timeoutMillis: boundedTimeout,
+                processes.executeHttpWorker(ProcessRequest("/usr/bin/env", operationId: prepared.operationId,
+                    arguments: hostPluginHttpSandboxArguments(workerExecutable, argv), workingDirectory: descriptor.root, timeoutMillis: boundedTimeout,
                     sandboxMode: ProcessSandboxMode.IsolatedReadOnly, filesystemRoot: descriptor.root,
                     networkPolicy: Some(prepared.operationPlan.networkPolicy), redactedValues: secrets.toArray(),
-                    processLimits: hostPluginHttpProcessLimits(context.budget.budget().processLimits)))
+                    processLimits: hostPluginHttpProcessLimits(context.budget.budget().processLimits)), workerDir)
             })) {
                 case Result.Ok(value) => value
                 case Result.Err(error) =>
@@ -198,11 +202,8 @@ class HostPluginHttpServiceExecutor <: ToolExecutor {
     }
 }
 
-public func hostPluginHttpCurlArguments(request: AgentValue, credentials: Array<HostPluginHttpCredentialValue>): Result<Array<String>> {
-    let args = ArrayList<String>(["-q", "--silent", "--show-error", "--globoff", "--path-as-is",
-        "--proto", "=http,https", "--proto-redir", "=http,https", "--max-redirs", "0",
-        "--connect-timeout", "10", "--max-filesize", HOST_HTTP_RESPONSE_MAX_BYTES.toString(),
-        "--write-out", "\n%{http_code}", "--request", httpIntentText(request, "method")])
+public func hostPluginHttpWorkerArguments(request: AgentValue, credentials: Array<HostPluginHttpCredentialValue>): Result<Array<String>> {
+    let args = ArrayList<String>(["--method", httpIntentText(request, "method")])
     var url = httpIntentText(request, "url")
     var separator = "?"
     for (field in request.field("query").getOrThrow().fields) {
@@ -212,10 +213,17 @@ public func hostPluginHttpCurlArguments(request: AgentValue, credentials: Array<
     if (url.size > 16384) { return hostPluginResourceError("http.url_limit", "encoded HTTP URL exceeds 16 KiB") }
     args.add("--url")
     args.add(url)
+    args.add("--max-bytes")
+    args.add(HOST_HTTP_RESPONSE_MAX_BYTES.toString())
+    let timeoutMillis = Int64.parse(request.field("timeout_ms").getOrThrow().asNumberText())
+    if (timeoutMillis > 0) {
+        args.add("--timeout-ms")
+        args.add(timeoutMillis.toString())
+    }
     let headers = request.field("headers").getOrThrow()
     for (field in headers.fields) {
         args.add("--header")
-        args.add(field.name + ": " + field.value.text)
+        args.add(field.name + if (field.value.text == "") { ":" } else { ": " + field.value.text })
     }
     let body = request.field("json_body").getOrThrow()
     let bodyFields = ArrayList<ValueField>()
@@ -249,7 +257,7 @@ public func hostPluginHttpCurlArguments(request: AgentValue, credentials: Array<
         if (encoded.size > HOST_HTTP_REQUEST_MAX_BYTES) {
             return hostPluginResourceError("http.body_limit", "credential-bound HTTP body exceeds 64 KiB")
         }
-        args.add("--data-binary")
+        args.add("--body")
         args.add(encoded)
     }
     Result.Ok(args.toArray())

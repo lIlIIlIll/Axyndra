@@ -12,7 +12,7 @@
 | Provider auth、headers 与 usage 证据 | `agent_product`, `model_adapters`, `agent_domain`, `agent_store` | profile/model/request header 按类型化优先级合并且认证头保留；取消覆盖凭据解析与网络；usage 记录 final/stream-final 来源及 terminal evidence 并向后兼容持久化 | `model_adapters_contract`, `product_contract`, `agent_domain_contract`, `agent_store_contract` |
 | Output-limited recovery | `agent_core`, `agent_domain` | 未形成 accepted Decision 时创建有界 child Attempt，持久化降低后的 recovery ceiling；截断工具块不进入 canonical Decision 或执行 | `agent_core_contract`, `agent_domain_contract`, `model_adapters_contract` |
 | 图像、结构化输出与缓存 | `agent_domain`, `model_adapters`, `agent_core`, `agent_sdk` | typed Image/Schema/Result；宿主二次 schema 校验；StablePrefix 映射 Provider 缓存参数；能力或 cache key 缺失时请求前失败 | `model_adapters_contract`, `sdk_contract`, `v3_domain_contract` |
-| 原生 HTTP 与 SSE | `model_adapters/src/native_transport.cj` | `stdx.net.http`、每请求独立 client、request-ID cancel、64 MiB 响应上限；生产默认不依赖 curl | `model_adapters_contract` |
+| 原生 HTTP 与 SSE | `model_adapters/src/native_transport.cj` | Oros HTTP/1.1 + AWS-LC、每请求独立 client、request-ID cancel、64 MiB 响应上限；生产默认不依赖 curl | `model_adapters_contract` |
 | 类型化事件与状态机 | `agent_domain/src/v3_control.cj`, `agent_core/src/runtime_control.cj` | 强 ID 关联、合法状态转换、父子取消、deadline、累计预算 | `v3_domain_contract`, `agent_core_contract` |
 | Prompt 与 Project Context | `agent_core/src/prompt_v3.cj` | 确定性 stable prefix；不可信外部/工具内容被分隔和转义；预加载有文件/字节预算 | `prompt_memory_v3_contract` |
 | Context 与 Compaction | `agent_core/src/context.cj`, `agent_product` | token 高/低水位；切点保持 tool-call/result 边界；请求窗口不删除 Session 事实 | `agent_core_contract`, `product_contract` |

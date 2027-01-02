@@ -7,6 +7,8 @@
   output-type = "static"
 
 [dependencies]
+  "http_transport" = { path = "../http_transport", output-type = "static" }
+  "oros_linux" = { path = "../../vendor/oros/src/platforms/linux", output-type = "static" }
   "oros" = { path = "../../vendor/oros/src/core", output-type = "static" }
   "json_support" = { path = "../json_support", output-type = "static" }
   "jsonrpc4cj" = { path = "../jsonrpc4cj", output-type = "static" }

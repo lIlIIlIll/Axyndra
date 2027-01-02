@@ -2,7 +2,7 @@
 
 # Resolve the dynamic stdx tree that belongs to the selected SDK. Some SDK
 # bundles place `cangjie/` and the complete stdx installation next to each
-# other, while installed SDKs keep stdx inside the SDK root. Native HTTP is a
+# other, while installed SDKs keep stdx inside the SDK root. SHA-256 is a
 # required product dependency, so a partial directory is not a valid match.
 resolve_cangjie_stdx_path() {
   local sdk_root=$1
@@ -17,12 +17,12 @@ resolve_cangjie_stdx_path() {
   )
   for candidate in "${candidates[@]}"; do
     [[ -n "$candidate" && -d "$candidate" ]] || continue
-    if [[ -f "$candidate/libstdx.net.http.so" ]]; then
+    if [[ -f "$candidate/libstdx.crypto.digest.so" ]]; then
       readlink -f -- "$candidate"
       return 0
     fi
   done
-  printf 'axyndra: complete dynamic stdx with libstdx.net.http.so was not found for %s\n' \
+  printf 'axyndra: complete dynamic stdx with libstdx.crypto.digest.so was not found for %s\n' \
     "$sdk_root" >&2
   return 1
 }

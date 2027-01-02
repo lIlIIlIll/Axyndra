@@ -2,6 +2,7 @@
   compile-option = "-O2"
   override-compile-option = "-O2"
   members = [
+    "libs/http_transport",
     "agent_plugin_registry",
     "agent_history",
     "agent_minimal",
@@ -43,6 +44,7 @@
     "agent_app"
   ]
   build-members = [
+    "libs/http_transport",
     "agent_plugin_registry",
     "agent_history",
     "agent_minimal",
@@ -85,6 +87,7 @@
     "agent_app"
   ]
   test-members = [
+    "libs/http_transport",
     "agent_plugin_registry",
     "agent_history",
     "agent_minimal",

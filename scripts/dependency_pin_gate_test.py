@@ -15,7 +15,13 @@ class DependencyPinGateTest(unittest.TestCase):
             'vendor/oros/src/core': {},
             'vendor/oros/src/json/json_algorithms': {'oros': '../../core'},
             'vendor/llm4cj': {'oros': '../oros/src/core'},
-            'model_adapters': {'llm4cj': '../vendor/llm4cj'},
+            'model_adapters': {'llm4cj': '../vendor/llm4cj', 'http_transport': '../libs/http_transport'},
+            'vendor/oros/src/platforms/linux': {'oros': '../../core'},
+            'vendor/oros/src/providers/tls': {'oros': '../../core'},
+            'libs/http_transport': {'oros_linux': '../../vendor/oros/src/platforms/linux',
+                                    'oros_awslc': '../../vendor/oros/src/providers/tls'},
+            'libs/mcp4cj': {'http_transport': '../http_transport'},
+            'tools/http_worker': {'http_transport': '../../libs/http_transport'},
             'libs/json_support': {'oros': '../../vendor/oros/src/core',
                                   'oros_json_algorithms': '../../vendor/oros/src/json/json_algorithms'},
         }.items():
@@ -40,7 +46,7 @@ class DependencyPinGateTest(unittest.TestCase):
 
     def test_removed_pin(self):
         (self.root / 'model_adapters/cjpm.toml').write_text('[dependencies]')
-        self.assertIn('missing llm4cj', check_root(self.root)[0])
+        self.assertTrue(any('missing llm4cj' in e for e in check_root(self.root)))
 
     def test_retired_dependencies_and_stale_remote_locks(self):
         for key in ('yjson', 'yjson_macros', 'yjson_support'):
@@ -59,6 +65,11 @@ class DependencyPinGateTest(unittest.TestCase):
             self.assertIn('retired import', check_root(self.root)[0])
         source.write_text('package consumer\n// import yjson.*\nimport oros.json.*')
         self.assertEqual(check_root(self.root), [])
+
+    def test_transport_cannot_reintroduce_the_old_engine(self):
+        for module in ('stdx.net.http', 'stdx.net.tls'):
+            (self.root / 'consumer.cj').write_text(f'package consumer\nimport {module}.*\n')
+            self.assertIn('retired HTTP/TLS engine', check_root(self.root)[0])
 
     def test_unknown_lock_format(self):
         for version in ('true', '2', '"1"'):

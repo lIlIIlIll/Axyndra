@@ -1,0 +1,23 @@
+[package]
+  cjc-version = "1.3.0"
+  name = "oros_awslc"
+  organization = ""
+  description = "Explicitly selected AWS-LC TLS provider for Oros (oros.tls execution SPI)"
+  version = "0.1.0"
+  target-dir = ""
+  script-dir = ""
+  src-dir = "src"
+  output-type = "static"
+  compile-option = "-O2"
+  override-compile-option = ""
+  link-option = ""
+  package-configuration = {}
+
+[dependencies]
+  oros = { path = "../../core" }
+
+[target.x86_64-unknown-linux-gnu]
+  link-option = "-lstdc++ -lpthread -ldl -lm"
+
+# The application selects liboros_tls_awslc.a through its own [ffi.c] entry.
+# See examples/https_loopback; the plaintext consumer has no such dependency.

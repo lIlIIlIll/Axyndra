@@ -7,6 +7,7 @@
   link-option = "--whole-archive -L${AXYNDRA_CLANG_RUNTIME_PATH} -lclang_rt.profile-x86_64 --no-whole-archive"
 
 [dependencies]
+  "http_transport" = { path = "../../libs/http_transport", output-type = "static" }
   "json_support" = { path = "../../libs/json_support", output-type = "static" }
   "oros" = { path = "../../vendor/oros/src/core", output-type = "static" }
   "agent_domain" = { path = "../../agent_domain", output-type = "static" }

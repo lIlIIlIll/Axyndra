@@ -258,15 +258,16 @@ class HostManagedHttpInvocation <: HostManagedServiceInvocation {
             case Result.Ok(_) =>
                 // Cleanup ACK and ingress accounting discharge obligations, not
                 // authority. Revalidate immediately before the canonical child
-                // can publish its successful terminal Receipt.
+                // can publish its successful terminal Receipt. After handoff,
+                // lost authority cannot prove the remote effect did not occur.
                 match (validate()) {
-                    case Result.Err(error) => exchange.fail(error); return Result.Err(error)
+                    case Result.Err(error) => exchange.fail(error); return hostManagedChannelUnknown()
                     case Result.Ok(_) => ()
                 }
                 // The request clock governed completed I/O, not its separate
                 // cleanup grace. Current authority and the actual owner remain live.
                 match (validateExchangeOwner(exchange)) {
-                    case Result.Err(error) => exchange.fail(error); return Result.Err(error)
+                    case Result.Err(error) => exchange.fail(error); return hostManagedChannelUnknown()
                     case Result.Ok(_) => ()
                 }
                 if (!exchange.closeRequested.load() || !exchange.cleanupAcknowledged.load()) {
@@ -278,7 +279,7 @@ class HostManagedHttpInvocation <: HostManagedServiceInvocation {
                         if (reason.kind != CancellationReasonKind.Deadline || requestDeadline <= 0 || requestDeadline >= until ||
                             reason.cancelledAtMillis < requestDeadline) {
                             let error = exchange.source.token.check().error().getOrThrow()
-                            exchange.fail(error); return Result.Err(error)
+                            exchange.fail(error); return hostManagedChannelUnknown()
                         }
                     case None => ()
                 }

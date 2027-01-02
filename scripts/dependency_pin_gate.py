@@ -11,13 +11,16 @@ import tomllib
 PACKAGES = {
     'oros': 'vendor/oros/src/core',
     'oros_json_algorithms': 'vendor/oros/src/json/json_algorithms',
+    'oros_linux': 'vendor/oros/src/platforms/linux',
+    'oros_awslc': 'vendor/oros/src/providers/tls',
+    'http_transport': 'libs/http_transport',
     'llm4cj': 'vendor/llm4cj',
     'json_support': 'libs/json_support',
 }
 # SHA-256 of sorted sha256sum records, with paths relative to the vendor root.
 PINS = {
-    # lIlIIlIll/oros b83a23a23bf33bdbe11d359d63d920e284afa21f + local SSE profile (docs/dependencies.md).
-    'oros': '90fe0bad2758c89719e08954d58a9bd2e2855f4a269e4a995184d62f59af285c',
+    # lIlIIlIll/oros b83a23a23bf33bdbe11d359d63d920e284afa21f, Linux, AWS-LC, SSE and HTTP/1.0 responses.
+    'oros': '31781ea61ebfd0c571c07966fafc3694fa3cf33ec9272d014ac5826f268d84d7',
     # lIlIIlIll/llm4cj fd83641c4f39fc5c299298187028e581e7a8616c, Oros imports and manifest.
     'llm4cj': '48a063a4787a76c9e6dbfd7e75e94b3c6f725d0096933b0c2a1de8e011943d3f',
 }
@@ -35,7 +38,8 @@ def files(root: Path):
 def fingerprint(root: Path) -> str:
     digest = hashlib.sha256()
     for name in sorted(p.relative_to(root).as_posix() for p in files(root)
-                       if p.suffix == '.cj' or p.name in {'cjpm.toml', 'LICENSE', 'THIRD_PARTY_NOTICES.md'}):
+                       if p.suffix in {'.cj', '.toml', '.c', '.h', '.sh', '.py', '.dat'}
+                       or p.name.startswith('LICENSE') or p.name in {'THIRD_PARTY_NOTICES.md', 'source.json'}):
         sha = hashlib.sha256((root / name).read_bytes()).hexdigest()
         digest.update(f'{sha}  {name}\n'.encode())
     return digest.hexdigest()
@@ -55,10 +59,17 @@ def check_root(root: Path) -> list[str]:
         if fingerprint(root / 'vendor' / name) != expected:
             errors.append(f'vendor/{name}: source tree differs from reviewed pin')
     required = {('model_adapters', 'llm4cj'), ('vendor/llm4cj', 'oros'),
+                ('model_adapters', 'http_transport'), ('libs/mcp4cj', 'http_transport'),
+                ('libs/http_transport', 'oros_linux'), ('libs/http_transport', 'oros_awslc'),
+                ('tools/http_worker', 'http_transport'),
                 ('libs/json_support', 'oros'), ('libs/json_support', 'oros_json_algorithms')}
     for path in files(root):
         if path.suffix == '.cj':
-            for name in RETIRED.intersection(IMPORT.findall(path.read_text(encoding='utf-8'))):
+            text = path.read_text(encoding='utf-8')
+            if not path.name.endswith('_test.cj') and re.search(
+                    r'^\s*(?:public\s+)?import\s+stdx\.net\.(?:http|tls)\b', text, re.MULTILINE):
+                errors.append(f'{path.relative_to(root)}: retired HTTP/TLS engine')
+            for name in RETIRED.intersection(IMPORT.findall(text)):
                 errors.append(f'{path.relative_to(root)}: retired import {name}')
             continue
         if path.name not in {'cjpm.toml', 'cjpm.lock'}:

@@ -29,7 +29,7 @@ jobs:
       - name: Install native compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo apt-get install --yes clang-15 cmake ninja-build patchelf ripgrep unzip python3-yaml bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Load pinned Cangjie toolchain
         id: cangjie-toolchain
@@ -62,6 +62,13 @@ jobs:
           echo "AXYNDRA_CI_EXPECTED_CJC_VERSION=${{ steps.cangjie-toolchain.outputs.version }}" >> "$GITHUB_ENV"
           AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
             AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
+      - name: Cache verified Oros native archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/axyndra/oros-native
+          key: oros-native-v1-${{ runner.os }}-${{ hashFiles('vendor/oros/src/platforms/linux/build_native.sh', 'vendor/oros/src/platforms/linux/native/**', 'vendor/oros/src/providers/tls/**', 'vendor/oros/tests/consumer/native/tls_provider_abi.c', 'vendor/oros/LICENSE', 'vendor/oros/THIRD_PARTY_NOTICES.md') }}
+      - name: Prepare verified Oros native archives
+        run: bash scripts/prepare_oros_native.sh --github-env
       - name: Cache verified bundled plugin fixtures
         id: fixtures-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -118,7 +125,7 @@ jobs:
       - name: Install native compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo apt-get install --yes clang-15 cmake ninja-build patchelf ripgrep unzip python3-yaml bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Load pinned Cangjie toolchain
         id: cangjie-toolchain
@@ -201,7 +208,7 @@ jobs:
       - name: Install native compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo apt-get install --yes clang-15 cmake ninja-build patchelf ripgrep unzip python3-yaml bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Load pinned Cangjie toolchain
         id: cangjie-toolchain
@@ -247,15 +254,26 @@ jobs:
           python3 scripts/fixture_budget_test.py
           python3 scripts/setup_ci_sdk_test.py
           python3 scripts/prepare_native_deps_test.py
+          python3 scripts/prepare_oros_native_test.py
+          python3 scripts/package_host_licenses_test.py
           python3 scripts/pinned_cangjie_test.py
           scripts/architecture_gate.sh
+      - name: Cache verified Oros native archives
+        if: matrix.group == 'contracts-0'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/axyndra/oros-native
+          key: oros-native-v1-${{ runner.os }}-${{ hashFiles('vendor/oros/src/platforms/linux/build_native.sh', 'vendor/oros/src/platforms/linux/native/**', 'vendor/oros/src/providers/tls/**', 'vendor/oros/tests/consumer/native/tls_provider_abi.c', 'vendor/oros/LICENSE', 'vendor/oros/THIRD_PARTY_NOTICES.md') }}
+      - name: Prepare verified Oros native archives
+        if: matrix.group == 'contracts-0'
+        run: bash scripts/prepare_oros_native.sh --github-env
       - name: Clean Cangjie check
         if: matrix.group == 'contracts-0'
         run: |
           scripts/pinned_cangjie cjpm clean
           scripts/pinned_cangjie cjpm check
       - name: Download bundled plugin fixtures
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build-plugin-fixtures.outputs.artifact_name }}
           path: ${{ runner.temp }}/plugin-fixtures-bundle
@@ -315,7 +333,7 @@ jobs:
       - name: Install native compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo apt-get install --yes clang-15 cmake ninja-build patchelf ripgrep unzip python3-yaml bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Load pinned Cangjie toolchain
         id: cangjie-toolchain
@@ -409,7 +427,7 @@ jobs:
       - name: Install native compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo apt-get install --yes clang-15 cmake ninja-build patchelf ripgrep unzip python3-yaml bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Load pinned Cangjie toolchain
         id: cangjie-toolchain
@@ -443,7 +461,7 @@ jobs:
           AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
             AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
       - name: Download bundled plugin fixtures
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build-plugin-fixtures.outputs.artifact_name }}
           path: ${{ runner.temp }}/plugin-fixtures-bundle
@@ -451,7 +469,7 @@ jobs:
         run: |
           tar -xf "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-contract-fixtures.tar" -C "$GITHUB_WORKSPACE"
       - name: Download prebuilt agent_product tests
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build-product-tests.outputs.artifact_name }}
           path: ${{ runner.temp }}/product-tests-bundle
@@ -510,7 +528,7 @@ jobs:
       - name: Install native compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo apt-get install --yes clang-15 cmake ninja-build patchelf ripgrep unzip python3-yaml bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Load pinned Cangjie toolchain
         id: cangjie-toolchain
@@ -572,7 +590,7 @@ jobs:
       - name: Install native compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo apt-get install --yes clang-15 cmake ninja-build patchelf ripgrep unzip python3-yaml bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Load pinned Cangjie toolchain
         id: cangjie-toolchain
@@ -606,7 +624,7 @@ jobs:
           AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
             AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
       - name: Download bundled plugin fixtures
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build-plugin-fixtures.outputs.artifact_name }}
           path: ${{ runner.temp }}/plugin-fixtures-bundle
@@ -614,7 +632,7 @@ jobs:
         run: |
           tar -xf "$RUNNER_TEMP/plugin-fixtures-bundle/plugin-contract-fixtures.tar" -C "$GITHUB_WORKSPACE"
       - name: Download product executable
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build-app.outputs.artifact_name }}
           path: ${{ runner.temp }}/app-bundle

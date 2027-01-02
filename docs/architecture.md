@@ -106,7 +106,7 @@ Runtime 或其他本地执行包时仍然失败。共享数据校验不授予执
 - Model generation 与 Operation execution 使用独立的 durable state machine；
   provider terminal、validated Decision、atomic canonical projection 与 execution
   handoff 的边界见 [Model Attempt Runtime](model-attempt-runtime.md)。
-- `NativeProviderTransport` 是生产默认传输：使用 `stdx.net.http`，逐行发送 SSE，
+- `NativeProviderTransport` 使用 Oros HTTP/1.1 和 AWS-LC，逐行交付 SSE，
   每请求独立 client，按 request ID 取消（包括凭据解析阶段），并限制响应体。它不依赖
   shell 或 curl。Profile/model header 使用类型化、分层覆盖的配置，认证头始终由凭据
   边界单独拥有。

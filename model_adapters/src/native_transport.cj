@@ -1,42 +1,31 @@
 package model_adapters
 
 import agent_domain as domain
+import oros.bytes.ByteBuffer as ResponseBuffer
+import oros.bytes.ByteView
+import http_transport.OrosExchange
+import oros.http.{HttpOrigin, HttpHeaders, HttpAssemblyException}
+import oros.io.{readStreamToEnd, IOErrorKind}
+import oros.io.IOException as OrosIOException
+import oros.tls.{TlsException, TlsContextException}
 import std.collection.*
 import std.io.*
 import std.sync.*
 import std.time.*
-import stdx.log.NoopLogger
-import stdx.net.http.*
-import stdx.net.tls.*
 
 private let NATIVE_PROVIDER_BODY_LIMIT: Int64 = 67108864
 
 private class ActiveNativeRequest {
     let requestId: String
-    let client: Client
-    var response: ?HttpResponse = None
+    let credentialLock = Mutex()
+    var resolving = true
+    var client: ?OrosExchange = None
     var cancelled: Bool = false
-    var resourcesClaimed: Bool = false
-    var closeByFinisher: Bool = false
 
-    init(requestId: String, client: Client) {
-        this.requestId = requestId
-        this.client = client
-    }
+    init(requestId: String) { this.requestId = requestId }
 }
 
-private class NativeBodyRead {
-    let bytes: Array<Byte>
-    let emitted: Bool
-
-    init(bytes: Array<Byte>, emitted: Bool) {
-        this.bytes = bytes
-        this.emitted = emitted
-    }
-}
-
-// Native stdx HTTP transport.  Each request owns one Client so cancellation
-// can close the underlying connection without aborting unrelated model calls.
+// Register before sending. Cancelling a request retires only its Oros exchange.
 public class NativeProviderTransport <: ProviderTransport {
     private let active = ArrayList<ActiveNativeRequest>()
     private let activeLock = Mutex()
@@ -63,10 +52,8 @@ public class NativeProviderTransport <: ProviderTransport {
                 return domain.Result.Err(domain.networkGatewayUnavailableError())
             case domain.NetworkPolicyMode.HostNetwork => ()
         }
-        if (!secureNativeProviderUrl(
-            provider.baseUrl,
-            allowInsecureHttp: provider.allowInsecureHttp
-        )) {
+        let endpoint = provider.endpoint()
+        if (nativeProviderOrigin(endpoint, allowInsecureHttp: provider.allowInsecureHttp).isNone()) {
             return domain.Result.Err(domain.AgentError(
                 domain.AgentErrorKind.Configuration,
                 "model.insecure_provider_url",
@@ -75,14 +62,35 @@ public class NativeProviderTransport <: ProviderTransport {
                 fields: [domain.ErrorField("provider_id", provider.id)]
             ))
         }
+        let entry = ActiveNativeRequest(requestId)
+        match (registerNative(entry)) {
+            case domain.Result.Err(error) => return domain.Result.Err(error)
+            case domain.Result.Ok(_) => ()
+        }
+        try {
+            postRegistered(entry, provider, endpoint, payload, streaming, chunks)
+        } finally {
+            // Finish any concurrent resolver cancellation before making the ID reusable.
+            try {
+                entry.credentialLock.lock()
+                try {
+                    entry.resolving = false
+                    credentials.complete(requestId)
+                } finally { entry.credentialLock.unlock() }
+            } finally { finishNative(requestId) }
+        }
+    }
+
+    private func postRegistered(entry: ActiveNativeRequest, provider: ProviderSpec, endpoint: String,
+        payload: String, streaming: Bool, chunks: (String) -> Unit): domain.Result<String> {
+        let requestId = entry.requestId
         let apiKey = match (credentials.resolve(provider, requestId)) {
             case domain.Result.Ok(value) => value
-            case domain.Result.Err(error) =>
-                credentials.complete(requestId)
-                return domain.Result.Err(error)
+            case domain.Result.Err(error) => return domain.Result.Err(error)
         }
+        entry.credentialLock.lock()
+        try { entry.resolving = false } finally { entry.credentialLock.unlock() }
         if (apiKey.contains("\n") || apiKey.contains("\r")) {
-            credentials.complete(requestId)
             return domain.Result.Err(domain.AgentError(
                 domain.AgentErrorKind.Configuration,
                 "model.invalid_api_key",
@@ -90,66 +98,44 @@ public class NativeProviderTransport <: ProviderTransport {
                 fields: [domain.ErrorField("environment", provider.apiKeyEnv)]
             ))
         }
-        let timeout = Duration.millisecond * provider.timeoutMillis
-        let client = nativeProviderClient(provider.baseUrl, provider.timeoutMillis)
-        match (registerNative(requestId, client)) {
-            case domain.Result.Err(error) =>
-                try { client.close() } catch (_: Exception) {}
-                credentials.complete(requestId)
-                return domain.Result.Err(error)
-            case domain.Result.Ok(_) => ()
+        let client = try {
+            let fields = HttpHeaders.builder()
+            for (header in effectiveProviderHeaders(provider, streaming)) { fields.add(header.name, header.value) }
+            match (provider.protocol) {
+                case ProviderProtocol.Messages => fields.add("x-api-key", apiKey)
+                case ProviderProtocol.Responses | ProviderProtocol.Completions => fields.add("authorization", "Bearer " + apiKey)
+            }
+            OrosExchange(endpoint, "POST", fields.build(), Some(ByteView(payload)),
+                timeoutMillis: provider.timeoutMillis, maxBodyBytes: NATIVE_PROVIDER_BODY_LIMIT)
+        } catch (_: Exception) {
+            return domain.Result.Err(domain.AgentError(domain.AgentErrorKind.Configuration,
+                "model.invalid_provider_request", "invalid provider request headers or limits"))
         }
+        activeLock.lock()
+        try { entry.client = Some(client) } finally { activeLock.unlock() }
         let startedAt = MonoTime.now()
         let emitted = AtomicBool(false)
         try {
-            let builder = HttpRequestBuilder()
-                .url(provider.endpoint())
-                .post()
-                .body(payload)
-            for (header in effectiveProviderHeaders(provider, streaming)) {
-                builder.header(header.name, header.value)
-            }
-            if (provider.timeoutMillis > 0) {
-                builder.readTimeout(timeout).writeTimeout(timeout)
-            } else {
-                // ClientBuilder defaults response reads to 15 seconds. Core
-                // streaming requests use zero to delegate liveness entirely
-                // to the semantic-progress idle watchdog, so zero must be
-                // lowered to an explicit unlimited request read timeout.
-                builder.readTimeout(Duration.Max)
-            }
-            match (provider.protocol) {
-                case ProviderProtocol.Messages =>
-                    builder.header("x-api-key", apiKey)
-                case ProviderProtocol.Responses | ProviderProtocol.Completions =>
-                    builder.header("authorization", "Bearer " + apiKey)
-            }
-            let response = client.send(builder.build())
-            attachNativeResponse(requestId, response)
+            if (nativeCancelled(requestId)) { return cancelledNative(requestId) }
+            let response = client.send()
             if (nativeCancelled(requestId)) {
                 return cancelledNative(requestId)
             }
-            let read = readNativeBody(response.body, streaming, { chunk =>
+            let bytes = readNativeBody(client, streaming, { chunk =>
                 // Mark before invoking user callbacks: a throwing callback may
                 // have delivered partial output that must not be retried.
                 emitted.store(true)
                 chunks(redactNativeProviderText(chunk, apiKey))
             })
-            emitted.store(read.emitted)
             if (nativeCancelled(requestId)) {
                 return cancelledNative(requestId)
             }
             let body = redactNativeProviderText(
-                String.fromUtf8(read.bytes),
+                String.fromUtf8(bytes),
                 apiKey
             )
             let elapsedMillis = (MonoTime.now() - startedAt).toMilliseconds()
-            // ProviderSpec.timeoutMillis is the whole-request limit (the curl
-            // transport maps it to --max-time), not merely an idle-read hint.
-            // stdx HTTP may surface an expired read by ending the body without
-            // throwing, including after one or more partial SSE frames. Once
-            // the request limit has elapsed, timeout is therefore authoritative
-            // over a later missing-terminal wire diagnosis.
+            // The deadline includes projection and callbacks, not just socket I/O.
             if (provider.timeoutMillis > 0 && elapsedMillis >= provider.timeoutMillis) {
                 return domain.Result.Err(domain.AgentError(
                     domain.AgentErrorKind.Timeout,
@@ -183,9 +169,15 @@ public class NativeProviderTransport <: ProviderTransport {
             if (nativeCancelled(requestId)) {
                 cancelledNative(requestId)
             } else {
-                let message = redactNativeProviderText(error.message, apiKey)
                 let elapsedMillis = (MonoTime.now() - startedAt).toMilliseconds()
-                if (provider.timeoutMillis > 0 && elapsedMillis >= provider.timeoutMillis) {
+                let expired = match (error as OrosIOException) {
+                    case Some(io) => io.kind == IOErrorKind.TimedOut
+                    case None => false
+                }
+                let message = if (error is TlsException || error is TlsContextException) {
+                    "TLS certificate verification or handshake failed"
+                } else { redactNativeProviderText(error.message, apiKey) }
+                if (expired || (provider.timeoutMillis > 0 && elapsedMillis >= provider.timeoutMillis)) {
                     domain.Result.Err(domain.AgentError(
                         domain.AgentErrorKind.Timeout,
                         "model.timeout",
@@ -217,62 +209,36 @@ public class NativeProviderTransport <: ProviderTransport {
                 }
             }
         } finally {
-            credentials.complete(requestId)
-            let item = finishNative(requestId)
-            match (item) {
-                case Some(value) =>
-                    if (value.closeByFinisher) {
-                        match (value.response) {
-                            case Some(response) => try { response.close() } catch (_: Exception) {}
-                            case None => ()
-                        }
-                        try { value.client.close() } catch (_: Exception) {}
-                    }
-                case None => try { client.close() } catch (_: Exception) {}
-            }
+            client.close()
         }
-
     }
+
     public func cancel(requestId: String): domain.Result<Unit> {
-        let credentialCancellation = credentials.cancel(requestId)
         var selected: ?ActiveNativeRequest = None
-        var responseToClose: ?HttpResponse = None
-        var clientToClose: ?Client = None
+        var client: ?OrosExchange = None
         activeLock.lock()
         try {
             for (item in active where item.requestId == requestId) {
+                if (item.cancelled) { return domain.Result.Ok(()) }
                 item.cancelled = true
                 selected = Some(item)
-                if (!item.resourcesClaimed) {
-                    item.resourcesClaimed = true
-                    responseToClose = item.response
-                    item.response = None
-                    clientToClose = Some(item.client)
-                }
+                client = item.client
                 break
             }
-        } finally {
-            activeLock.unlock()
+        } finally { activeLock.unlock() }
+        if (let Some(exchange) <- client) {
+            exchange.close()
+        } else if (let Some(entry) <- selected) {
+            entry.credentialLock.lock()
+            try {
+                if (entry.resolving) { return credentials.cancel(requestId) }
+            } finally { entry.credentialLock.unlock() }
         }
-        match (selected) {
-            case Some(_) =>
-                match (responseToClose) {
-                    case Some(response) => try { response.close() } catch (_: Exception) {}
-                    case None => ()
-                }
-                match (clientToClose) {
-                    case Some(client) => try { client.close() } catch (_: Exception) {}
-                    case None => ()
-                }
-                domain.Result.Ok(())
-            case None => credentialCancellation
-        }
+        domain.Result.Ok(())
     }
 
-    private func registerNative(
-        requestId: String,
-        client: Client
-    ): domain.Result<Unit> {
+    private func registerNative(entry: ActiveNativeRequest): domain.Result<Unit> {
+        let requestId = entry.requestId
         activeLock.lock()
         try {
             for (item in active where item.requestId == requestId) {
@@ -283,47 +249,10 @@ public class NativeProviderTransport <: ProviderTransport {
                     fields: [domain.ErrorField("request_id", requestId)]
                 ))
             }
-            active.add(ActiveNativeRequest(requestId, client))
+            active.add(entry)
             domain.Result.Ok(())
         } finally {
             activeLock.unlock()
-        }
-    }
-
-    private func attachNativeResponse(requestId: String, response: HttpResponse): Unit {
-        var responseToClose: ?HttpResponse = None
-        var clientToClose: ?Client = None
-        activeLock.lock()
-        try {
-            var found = false
-            for (item in active where item.requestId == requestId) {
-                found = true
-                if (item.resourcesClaimed) {
-                    responseToClose = Some(response)
-                } else {
-                    item.response = Some(response)
-                    if (item.cancelled) {
-                        item.resourcesClaimed = true
-                        item.response = None
-                        responseToClose = Some(response)
-                        clientToClose = Some(item.client)
-                    }
-                }
-                break
-            }
-            if (!found) {
-                responseToClose = Some(response)
-            }
-        } finally {
-            activeLock.unlock()
-        }
-        match (responseToClose) {
-            case Some(value) => try { value.close() } catch (_: Exception) {}
-            case None => ()
-        }
-        match (clientToClose) {
-            case Some(value) => try { value.close() } catch (_: Exception) {}
-            case None => ()
         }
     }
 
@@ -339,143 +268,65 @@ public class NativeProviderTransport <: ProviderTransport {
         }
     }
 
-    private func finishNative(requestId: String): ?ActiveNativeRequest {
+    private func finishNative(requestId: String): Unit {
         activeLock.lock()
         try {
             for (index in 0..active.size) {
                 if (active[index].requestId == requestId) {
-                    let value = active[index]
-                    if (!value.resourcesClaimed) {
-                        value.resourcesClaimed = true
-                        value.closeByFinisher = true
-                    }
                     active.remove(at: index)
-                    return Some(value)
+                    return
                 }
             }
-            None
         } finally {
             activeLock.unlock()
         }
     }
 }
 
-// stdx HTTP deliberately has no implicit TLS configuration.  Bind the default
-// TLS client configuration only for HTTPS; its default verification mode uses
-// the system trust store and keeps certificate and host verification enabled.
-func nativeProviderClient(baseUrl: String, timeoutMillis: Int64): Client {
-    let builder = ClientBuilder()
-        .autoRedirect(false)
-        .logger(NoopLogger())
-    if (timeoutMillis > 0) {
-        let timeout = Duration.millisecond * timeoutMillis
-        builder.readTimeout(timeout).writeTimeout(timeout)
-    } else {
-        // Omitting readTimeout would restore stdx HTTP's 15-second client
-        // default, which is not the zero/no-hard-timeout contract.
-        builder.readTimeout(Duration.Max)
+func nativeProviderOrigin(value: String, allowInsecureHttp!: Bool = false): ?HttpOrigin {
+    // Do not widen the accepted schemes or the explicit loopback allowlist.
+    if (!value.startsWith("https://") && !value.startsWith("http://")) { return None }
+    let origin = try { HttpOrigin.parse(value) } catch (_: HttpAssemblyException) { return None }
+    if (origin.isSecure || allowInsecureHttp || ["localhost", "127.0.0.1", "[::1]"].contains(origin.host)) {
+        return Some(origin)
     }
-    if (nativeProviderRequiresTls(baseUrl)) {
-        builder.tlsConfig(TlsClientConfig())
-    }
-    builder.build()
-}
-
-func nativeProviderRequiresTls(value: String): Bool {
-    value.startsWith("https://")
-}
-
-func secureNativeProviderUrl(
-    value: String,
-    allowInsecureHttp!: Bool = false
-): Bool {
-    if (value.startsWith("https://")) {
-        let authority = nativeProviderUrlAuthority(value, "https://")
-        return authority != "" && authority.trimAscii() == authority &&
-            authority.indexOf("@").isNone()
-    }
-    if (!value.startsWith("http://")) { return false }
-    let authority = nativeProviderUrlAuthority(value, "http://")
-    if (nativeProviderLoopbackAuthority(authority)) {
-        return true
-    }
-    if (!allowInsecureHttp) { return false }
-    authority != "" && authority.trimAscii() == authority && authority.indexOf("@").isNone()
-
-}
-private func nativeProviderUrlAuthority(value: String, prefix: String): String {
-    let remainder = value[prefix.size..]
-    var end = remainder.size
-    for (separator in ["/", "?", "#"]) {
-        match (remainder.indexOf(separator)) {
-            case Some(index) => end = min(end, index)
-            case None => ()
-        }
-    }
-    remainder[..end]
-}
-
-private func nativeProviderLoopbackAuthority(authority: String): Bool {
-    if (authority == "127.0.0.1" || authority == "localhost" || authority == "[::1]") {
-        return true
-    }
-    for (host in ["127.0.0.1", "localhost", "[::1]"]) {
-        let prefix = host + ":"
-        if (authority.startsWith(prefix) &&
-            nativeProviderAsciiDecimal(authority[prefix.size..])) {
-            return true
-        }
-    }
-    false
-}
-
-private func nativeProviderAsciiDecimal(value: String): Bool {
-    if (value == "") { return false }
-    for (byte in unsafe { value.rawData() }) {
-        if (byte < b'0' || byte > b'9') { return false }
-    }
-    true
+    None
 }
 
 private func redactNativeProviderText(value: String, apiKey: String): String {
     if (apiKey == "") { value } else { value.replace(apiKey, "[REDACTED]") }
 }
 
-private func readNativeBody(
-    stream: InputStream,
-    streaming: Bool,
-    chunks: (String) -> Unit
-): NativeBodyRead {
-    let output = ArrayList<Byte>()
-    let line = ArrayList<Byte>()
-    let buffer = Array<Byte>(8192, repeat: 0)
-    var emitted = false
-    while (true) {
-        let count = stream.read(buffer)
-        if (count <= 0) {
-            break
-        }
-        if (Int64(output.size) + count > NATIVE_PROVIDER_BODY_LIMIT) {
+func readNativeBody(stream: InputStream, streaming: Bool, chunks: (String) -> Unit): Array<Byte> {
+    if (!streaming) {
+        try {
+            return readStreamToEnd(stream, maxBytes: NATIVE_PROVIDER_BODY_LIMIT)
+        } catch (error: OrosIOException) {
+            if (error.kind != IOErrorKind.LimitExceeded) { throw error }
             throw IllegalStateException("provider response exceeds 64 MiB")
         }
-        for (index in 0..count) {
-            let byte = buffer[index]
-            output.add(byte)
-            if (streaming) {
-                line.add(byte)
-                if (byte == b'\n') {
-                    chunks(String.fromUtf8(line.toArray()))
-                    line.clear()
-                    emitted = true
-                }
-            }
+    }
+
+    // llm4cj owns SSE semantics. Keep the exact bytes for replay, without a second growing line buffer.
+    let output = ResponseBuffer()
+    let buffer = Array<Byte>(8192, repeat: 0)
+    var lineStart: Int64 = 0
+    while (true) {
+        let remaining = NATIVE_PROVIDER_BODY_LIMIT - output.length
+        let count = stream.read(buffer[..min(buffer.size, remaining + 1)])
+        if (count == 0) { break }
+        if (count > remaining) { throw IllegalStateException("provider response exceeds 64 MiB") }
+        let start = output.length
+        output.append(ByteView(buffer).slice(0, count))
+        for (index in 0..count where buffer[index] == b'\n') {
+            let end = start + index + 1
+            chunks(String.fromUtf8(output.view(start: lineStart, length: end - lineStart).toArray()))
+            lineStart = end
         }
     }
-    if (streaming && !line.isEmpty()) {
-        chunks(String.fromUtf8(line.toArray()))
-        emitted = true
-    }
-    NativeBodyRead(output.toArray(), emitted)
+    let bytes = output.takeArray()
+    if (lineStart < bytes.size) { chunks(String.fromUtf8(bytes[lineStart..])) }
+    bytes
 }
 
 private func cancelledNative<T>(requestId: String): domain.Result<T> {

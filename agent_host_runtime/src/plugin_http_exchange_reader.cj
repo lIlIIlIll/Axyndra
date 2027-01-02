@@ -144,8 +144,8 @@ public class HostHttpExchangeReader {
 
     private func confirmBodyEnd(): Result<Unit> {
         if (!pipeEof || bodyEof) { return Result.Ok(()) }
-        // A truncated chunked/HTTP2 response can have stdout EOF while curl
-        // exits unsuccessfully. Pipe EOF alone is never HTTP framing proof.
+        // A truncated chunked/HTTP2 response can have stdout EOF while the HTTP
+        // worker exits unsuccessfully. Pipe EOF alone is never HTTP framing proof.
         let status = match (channel.terminalStatus()) {
             case Result.Err(error) => return fail(); case Result.Ok(value) => value
         }
@@ -166,7 +166,7 @@ public class HostHttpExchangeReader {
 
     private func discardDiagnostics(): Result<Unit> {
         // The channel's cumulative stdout+stderr quota is charged at ingress.
-        // Consume a bounded amount without reflecting private curl diagnostics.
+        // Consume a bounded amount without reflecting private worker diagnostics.
         if (stderrEof) { return Result.Ok(()) }
         match (channel.read(ProcessChannelStream.Stderr, 8192, 0)) {
             case Result.Err(error) => fail()

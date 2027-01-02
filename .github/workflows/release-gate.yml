@@ -21,7 +21,7 @@ jobs:
       - name: Install native compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --yes clang-15 ripgrep unzip python3-yaml bubblewrap
+          sudo apt-get install --yes clang-15 cmake ninja-build patchelf ripgrep unzip python3-yaml bubblewrap
           # The workspace sandbox executes every tool through bubblewrap;
           # ubuntu-24.04 images restrict unprivileged user namespaces by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -48,6 +48,13 @@ jobs:
           echo "AXYNDRA_CI_EXPECTED_CJC_VERSION=${{ steps.cangjie-toolchain.outputs.version }}" >> "$GITHUB_ENV"
           AXYNDRA_CI_EXPECTED_CJC_VERSION="${{ steps.cangjie-toolchain.outputs.version }}" \
             AXYNDRA_SDK_ROOT="$sdk_root" scripts/check_sdk.sh
+      - name: Cache verified Oros native archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/axyndra/oros-native
+          key: oros-native-v1-${{ runner.os }}-${{ hashFiles('vendor/oros/src/platforms/linux/build_native.sh', 'vendor/oros/src/platforms/linux/native/**', 'vendor/oros/src/providers/tls/**', 'vendor/oros/tests/consumer/native/tls_provider_abi.c', 'vendor/oros/LICENSE', 'vendor/oros/THIRD_PARTY_NOTICES.md') }}
+      - name: Prepare verified Oros native archives
+        run: bash scripts/prepare_oros_native.sh --github-env
       - name: Release gate with real provider smoke
         env:
           AXYNDRA_GATE_KIND: release

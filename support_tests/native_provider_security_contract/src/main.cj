@@ -6,6 +6,7 @@ import model_adapters.*
 import mcp4cj.*
 import std.collection.*
 import std.env.*
+import std.fs.*
 import std.sync.*
 import std.time.*
 
@@ -14,10 +15,6 @@ let TEST_API_KEY_ENV = "AXYNDRA_NATIVE_PROVIDER_SECURITY_KEY"
 
 main(): Int64 {
     let arguments = getCommandLine()
-    if (arguments.size != 3) {
-        println("usage: native_provider_security_contract <loopback-port> <invalid-tls-port>")
-        return 2
-    }
     expect(
         match (getVariable(TEST_API_KEY_ENV)) {
             case Some(value) => value == TEST_API_KEY
@@ -25,6 +22,25 @@ main(): Int64 {
         },
         "security contract receives its scoped fixture credential"
     )
+    if (arguments.size == 5 && arguments[1] == "--trusted-tls") {
+        let transport = NativeProviderTransport()
+        let trustedPort = arguments[2]
+        let sniLog = arguments[3]
+        let requestLog = arguments[4]
+        expectTrustedTlsLocalhostAndSni(transport, "https://localhost:" + trustedPort, sniLog)
+        expectTlsHostnameMismatchRejected(transport, "https://127.0.0.1:" + trustedPort)
+        expectTrustedTlsTimeout(transport, "https://localhost:" + trustedPort)
+        expectRedirectNotFollowedNoRetry(transport, "https://localhost:" + trustedPort, requestLog)
+        println(
+            "native provider trusted TLS contract passed: localhost CA trust, SNI observed, " +
+            "IP SAN mismatch rejected, timeout enforced, redirect not followed without second request"
+        )
+        return 0
+    }
+    if (arguments.size != 3) {
+        println("usage: native_provider_security_contract <loopback-port> <invalid-tls-port> | --trusted-tls <port> <sni-log> <request-log>")
+        return 2
+    }
     let loopbackBase = "http://127.0.0.1:" + arguments[1]
     expectProductProfileUrlPolicy(loopbackBase)
 
@@ -406,4 +422,112 @@ func expectMcpTlsVerification(baseUrl: String): Unit {
             case _ => throw IllegalStateException("MCP accepted an untrusted TLS certificate")
         }
     } finally { let _ = client.close() }
+}
+
+func readNonEmptyLines(path: String): Array<String> {
+    let text = String.fromUtf8(File.readFrom(Path(path)))
+    let lines = ArrayList<String>()
+    for (line in text.split("\n")) {
+        let trimmed = line.trimAscii()
+        if (trimmed != "") { lines.add(trimmed) }
+    }
+    lines.toArray()
+}
+
+func expectTrustedTlsLocalhostAndSni(
+    transport: NativeProviderTransport,
+    baseUrl: String,
+    sniLog: String
+): Unit {
+    match (transport.post(
+        provider("trusted-tls-localhost", baseUrl),
+        "{\"case\":\"success\"}",
+        false,
+        "native-security-trusted-tls-localhost",
+        {_ => ()}
+    )) {
+        case domain.Result.Ok(body) => expect(
+            body.contains("\"ok\":true"),
+            "NativeProviderTransport trusts localhost with scoped SSL_CERT_FILE CA"
+        )
+        case domain.Result.Err(error) => throw IllegalStateException(
+            "trusted TLS localhost failed: " + error.code + ": " + error.message
+        )
+    }
+    let sniEntries = readNonEmptyLines(sniLog)
+    var sawLocalhost = false
+    for (entry in sniEntries where entry == "localhost") { sawLocalhost = true }
+    expect(sawLocalhost, "TLS server observed SNI 'localhost' for trusted localhost request")
+}
+
+func expectTlsHostnameMismatchRejected(
+    transport: NativeProviderTransport,
+    ipBaseUrl: String
+): Unit {
+    match (transport.post(
+        provider("tls-ip-mismatch", ipBaseUrl),
+        "{\"case\":\"success\"}",
+        false,
+        "native-security-tls-ip-mismatch",
+        {_ => ()}
+    )) {
+        case domain.Result.Err(error) => expectInvalidCertificateError(error)
+        case domain.Result.Ok(_) => throw IllegalStateException(
+            "NativeProviderTransport accepted DNS:localhost certificate for IP 127.0.0.1"
+        )
+    }
+}
+
+func expectTrustedTlsTimeout(
+    transport: NativeProviderTransport,
+    baseUrl: String
+): Unit {
+    match (transport.post(
+        provider("trusted-tls-timeout", baseUrl, timeoutMillis: 250),
+        "{\"case\":\"delayed-headers\"}",
+        false,
+        "native-security-trusted-tls-timeout",
+        {_ => ()}
+    )) {
+        case domain.Result.Err(error) => match (error.kind) {
+            case domain.AgentErrorKind.Timeout => expect(
+                error.code == "model.timeout" && error.retryable && error.fallbackAllowed &&
+                    error.field("partial_stream") == Some("false"),
+                "before first output, TLS timeout preserves the provider retry decision"
+            )
+            case _ => throw IllegalStateException(
+                "trusted TLS timeout was misclassified as " + error.code
+            )
+        }
+        case domain.Result.Ok(_) => throw IllegalStateException(
+            "trusted TLS delayed-headers unexpectedly succeeded"
+        )
+    }
+}
+
+func expectRedirectNotFollowedNoRetry(
+    transport: NativeProviderTransport,
+    baseUrl: String,
+    requestLog: String
+): Unit {
+    let before = readNonEmptyLines(requestLog).size
+    match (transport.post(
+        provider("trusted-tls-redirect", baseUrl),
+        "{\"case\":\"redirect-no-follow\"}",
+        false,
+        "native-security-trusted-tls-redirect",
+        {_ => ()}
+    )) {
+        case domain.Result.Ok(body) => throw IllegalStateException(
+            "redirect unexpectedly succeeded with body: " + body
+        )
+        case domain.Result.Err(error) =>
+            expect(!error.retryable && !error.fallbackAllowed,
+                "302 redirect response is non-retryable")
+    }
+    let after = readNonEmptyLines(requestLog)
+    expect(after.size == before + 1,
+        "redirect request was sent exactly once with no follow-up or retry")
+    expect(!after[after.size - 1].contains("/redirect-target"),
+        "server did not receive a request to /redirect-target")
 }

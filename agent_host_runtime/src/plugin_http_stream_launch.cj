@@ -6,7 +6,7 @@ import std.convert.*
 import oros.json.*
 import json_support.*
 
-// Private fixed-curl preparation; never an executable/argv contribution point.
+// Private fixed HTTP worker preparation; never an executable/argv contribution point.
 // Only an admitted executor may resolve and supply credential values. The
 // returned argv and secrets have no wire/durable representation.
 public class HostHttpStreamLaunch {
@@ -36,27 +36,24 @@ public func prepareHostHttpStreamLaunch(raw: AgentValue, credentials: Array<Host
     if (credentials.size != refs.size) {
         return hostPluginHttpConfigError("http.stream_credentials_invalid", "HTTP credentials do not match the bound references")
     }
-    let args = ArrayList<String>(["-q", "--silent", "--show-error", "--globoff", "--path-as-is",
-        "--proto", "=http,https", "--proto-redir", "=http,https", "--max-redirs", "0",
-        "--connect-timeout", "10", "--include", "--no-buffer", "--suppress-connect-headers",
-        "--max-filesize", request.field("max_response_bytes").getOrThrow().asNumberText(),
-        "--request", httpIntentText(request, "method"), "--url", httpIntentText(request, "url")])
+    let args = ArrayList<String>([
+        "--method", httpIntentText(request, "method"),
+        "--url", httpIntentText(request, "url"),
+        "--max-bytes", request.field("max_response_bytes").getOrThrow().asNumberText(),
+        "--stream"
+    ])
     let timeoutMillis = Int64.parse(request.field("timeout_ms").getOrThrow().asNumberText())
     if (timeoutMillis > 0) {
-        // The frozen request's whole-stream deadline also bounds curl itself.
-        let fraction = (timeoutMillis % 1000).toString()
-        let seconds = (timeoutMillis / 1000).toString() + "." +
-            (if (fraction.size == 1) { "00" } else if (fraction.size == 2) { "0" } else { "" }) + fraction
-        args.add("--max-time"); args.add(seconds)
+        // The frozen request's whole-stream deadline also bounds the worker itself.
+        args.add("--timeout-ms"); args.add(timeoutMillis.toString())
     }
     let headers = request.field("headers").getOrThrow()
     let targets = HashSet<String>()
     for (field in headers.fields) {
         targets.add(field.name.toAsciiLower())
         args.add("--header")
-        // curl's semicolon syntax sends an explicitly empty value instead of
-        // suppressing the header. Names are validated tokens without ';'.
-        args.add(field.name + if (field.value.text == "") { ";" } else { ": " + field.value.text })
+        // Send explicitly empty values as "Name:" instead of suppressing them.
+        args.add(field.name + if (field.value.text == "") { ":" } else { ": " + field.value.text })
     }
     let secrets = ArrayList<String>()
     for (index in 0..credentials.size) {
@@ -74,12 +71,8 @@ public func prepareHostHttpStreamLaunch(raw: AgentValue, credentials: Array<Host
         targets.add(header); for (value in credential.redactedValues()) { secrets.add(value) }
         args.add("--header"); args.add(header + ": " + credential.headerValue())
     }
-    // Disable curl's conditional Expect generation; the exact body is fed as
-    // binary stdin and then half-closed. No shell, temp body file or JSON rewrite.
-    args.add("--header"); args.add("Expect:")
-    if (httpIntentText(request, "method") == "POST") {
-        args.add("--data-binary"); args.add("@-")
-    }
+    // Streaming POST bodies are fed as raw stdin bytes and then half-closed.
+    // No shell, temp body file or JSON rewrite.
     let body = match (request.field("body_payload")) {
         case Some(reference) =>
             let count = servicePayloadReferenceBytes(reference, maximum).value().getOrThrow()

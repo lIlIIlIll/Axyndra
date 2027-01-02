@@ -1,5 +1,6 @@
 package mcp4cj
 
+import oros.http.HttpHeadersBuilder as OrosHeadersBuilder
 import oros.http.sse.SseDecoder
 import oros.json.*
 import json_support.*
@@ -9,7 +10,6 @@ import std.collection.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
-import stdx.net.http.*
 
 @Test
 class Mcp4CjTests {
@@ -1159,8 +1159,9 @@ class Mcp4CjTests {
 
     @TestCase
     func rejectsUndeclaredAndArrayItemParameterHeaders() {
-        let headers = HttpHeaders()
-        headers.add("Mcp-Param-Tenant", encodeMcpHeader("other"))
+        let headers = OrosHeadersBuilder()
+            .add("Mcp-Param-Tenant", encodeMcpHeader("other"))
+            .build()
         @Expect(validateDeclaredMcpParameterHeaders(headers, [
             McpHttpHeader("Mcp-Param-Region", encodeMcpHeader("cn"))
         ]).isOk(), false)

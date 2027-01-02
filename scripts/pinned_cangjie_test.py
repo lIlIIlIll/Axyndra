@@ -22,7 +22,7 @@ class PinnedCangjieTest(unittest.TestCase):
         (sdk / "tools" / "bin").mkdir(parents=True)
         stdx = sdk / "linux_x86_64_cjnative" / "dynamic" / "stdx"
         stdx.mkdir(parents=True)
-        (stdx / "libstdx.net.http.so").touch()
+        (stdx / "libstdx.crypto.digest.so").touch()
         cjc = sdk / "bin" / "cjc"
         cjc.write_text(f"#!/bin/sh\necho 'Cangjie Compiler: {version}'\n", encoding="utf-8")
         cjpm = sdk / "tools" / "bin" / "cjpm"
@@ -43,6 +43,12 @@ class PinnedCangjieTest(unittest.TestCase):
         selected_compiler = str(compiler) if compiler is not None else shutil.which("clang")
         if selected_compiler is None:
             self.skipTest("clang is unavailable")
+        fake_oros_linux = root / "fake-oros-linux"
+        fake_oros_tls = root / "fake-oros-tls" / "lib"
+        fake_oros_linux.mkdir(parents=True, exist_ok=True)
+        fake_oros_tls.mkdir(parents=True, exist_ok=True)
+        (fake_oros_linux / "liboros_linux_native.a").write_bytes(b"stub")
+        (fake_oros_tls / "liboros_tls_awslc.a").write_bytes(b"stub")
         environment = {
             **{key: value for key, value in os.environ.items() if key not in (
                 "AXYNDRA_REQUIRE_EXACT_TOOLCHAIN", "AXYNDRA_MIN_CJC_VERSION", "AXYNDRA_MIN_CJPM_VERSION",
@@ -53,6 +59,8 @@ class PinnedCangjieTest(unittest.TestCase):
             "AXYNDRA_NATIVE_OUTPUT": str(root / "libprocess4cj_native.so"),
             "AXYNDRA_NETWORK_BRIDGE_OUTPUT": str(root / "sandbox-net-bridge"),
             "AXYNDRA_CANONICAL_TARGET_ROOT": str(root / "targets"),
+            "OROS_NATIVE_DIR": str(fake_oros_linux),
+            "OROS_TLS_NATIVE_DIR": str(fake_oros_tls),
         }
         result = subprocess.run(
             [str(WRAPPER), *command],

@@ -99,6 +99,10 @@ class ThreeProfileProvenanceTests(unittest.TestCase):
         (root / 'bin').mkdir(); (root / 'lib').mkdir()
         # Metadata fixtures are regular bytes, explicitly no executable claim.
         (root / 'bin/axyndra').write_bytes(b'relocated test binary bytes')
+        worker = root / 'bin/http-worker'
+        (worker / 'lib').mkdir(parents=True)
+        for name in ('axyndra-http-worker', 'lib/libcangjie-runtime.so', 'lib/libboundscheck.so'):
+            (worker / name).write_bytes(name.encode())
         source = root / 'source-input'; source.write_bytes(b'original test binary bytes')
         return source
 
@@ -114,10 +118,29 @@ class ThreeProfileProvenanceTests(unittest.TestCase):
             self.assertFalse(result['proves_actual_build'])
             self.assertNotEqual(result['source_binary_sha256'], result['packaged_binary_sha256'])
             self.assertEqual(result['host_files']['bin/axyndra'], provenance.digest(root / 'bin/axyndra'))
+            for path in (root / 'bin/http-worker').rglob('*'):
+                if path.is_file():
+                    self.assertEqual(result['host_files'][path.relative_to(root).as_posix()], provenance.digest(path))
             original = (root / 'package-provenance.json').read_bytes()
             with self.assertRaises(FileExistsError):
                 provenance.publish(root, source, ROOT / 'packaging/distributions.json', 'minimal', provenance.digest(source))
             self.assertEqual((root / 'package-provenance.json').read_bytes(), original)
+
+    def test_worker_rejects_extra_files_and_symlinked_runtime_directory(self):
+        provenance = self.provenance_module()
+        for fault in ('extra', 'symlink'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = self.stage_minimal(root)
+                libs = root / 'bin/http-worker/lib'
+                if fault == 'extra':
+                    (libs / 'other.so').write_bytes(b'unexpected')
+                else:
+                    libs.rename(root / 'outside')
+                    libs.symlink_to(root / 'outside')
+                with self.assertRaises(ValueError):
+                    provenance.publish(root, source, ROOT / 'packaging/distributions.json', 'minimal', provenance.digest(source))
+                self.assertFalse((root / 'package-provenance.json').exists())
 
     def test_changed_source_and_unexpected_defaults_never_publish_provenance(self):
         provenance = self.provenance_module()

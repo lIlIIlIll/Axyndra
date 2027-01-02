@@ -72,6 +72,61 @@ export CANGJIE_ROOT="$sdk_root"
 export CANGJIE_PATH="$sdk_root"
 export CANGJIE_STDX_PATH="$stdx_root"
 export PATH="$sdk_root/bin:$sdk_root/tools/bin:$PATH"
+# Prepare vendored Oros Linux/AWS-LC native archives before exporting
+# LD_LIBRARY_PATH: upstream tls/build_native.sh rejects dirty loader envs.
+# Skip unrelated workspaces, standalone JSON/minimal packages, and non-build
+# commands such as --print-cjpm-target or cjpm clean.
+should_prepare_oros_native() {
+  local cwd_real member="" i=0
+  [[ -f "$root/scripts/prepare_oros_native.sh" &&
+     -f "$root/vendor/oros/src/platforms/linux/build_native.sh" &&
+     -f "$root/vendor/oros/src/providers/tls/build_native.sh" ]] || return 1
+  if [[ -s "${OROS_NATIVE_DIR:-}/liboros_linux_native.a" &&
+        -s "${OROS_TLS_NATIVE_DIR:-}/liboros_tls_awslc.a" ]]; then
+    if [[ -z "${OROS_TLS_PACKAGE_DIR:-}" && -s "${OROS_TLS_NATIVE_DIR%/}/../licenses/aws-lc/LICENSE" ]]; then
+      export OROS_TLS_PACKAGE_DIR="$(dirname -- "${OROS_TLS_NATIVE_DIR%/}")"
+    fi
+    return 1
+  fi
+  [[ "${1:-}" != "--print-cjpm-target" ]] || return 1
+  [[ "${1:-}" == "cjpm" || "${1:-}" == */cjpm ]] || return 1
+  [[ "${2:-}" =~ ^(bench|build|check|run|test)$ ]] || return 1
+  cwd_real=$(pwd -P)
+  if [[ "$cwd_real" != "$root" ]]; then
+    [[ -f "$cwd_real/cjpm.toml" ]] || return 1
+    grep -Eq '(http_transport|http_worker|oros_linux|oros_awslc|OROS_NATIVE_DIR|OROS_TLS_NATIVE_DIR|model_adapters|mcp4cj|agent_product|agent_app|"oros")' "$cwd_real/cjpm.toml" || return 1
+  fi
+  local args=("$@")
+  while ((i < ${#args[@]})); do
+    case "${args[$i]}" in
+      -m|--member)
+        member="${args[$((i + 1))]:-}"
+        ;;
+      --member=*)
+        member="${args[$i]#--member=}"
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  case "${member#./}" in
+    libs/json_support|json_support|vendor/oros/third_party/yjson|yjson|agent_minimal)
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+if should_prepare_oros_native "$@"; then
+  oros_env=$("$root/scripts/prepare_oros_native.sh" --root "$root")
+  while IFS='=' read -r oros_key oros_val; do
+    case "$oros_key" in
+      OROS_NATIVE_DIR|OROS_TLS_NATIVE_DIR|OROS_TLS_PACKAGE_DIR)
+        export "$oros_key=$oros_val"
+        ;;
+    esac
+  done <<< "$oros_env"
+fi
+
 export LD_LIBRARY_PATH="$AXYNDRA_NATIVE_ROOT:$stdx_root:$sdk_root/runtime/lib/linux_x86_64_cjnative:$sdk_root/tools/lib"
 
 "$root/scripts/prepare_native_deps.sh"
@@ -82,7 +137,26 @@ terminal_native="$root/vendor/cj_tui/packages/core/native/build.sh"
 if [[ -f "$terminal_native" ]]; then
   bash "$terminal_native"
 fi
-export AXYNDRA_NETWORK_BRIDGE="$(prepare_network_bridge)"
+AXYNDRA_NETWORK_BRIDGE=$(prepare_network_bridge)
+export AXYNDRA_NETWORK_BRIDGE
+# Only host execution needs the separate, gateway-only helper. Compilation of
+# libraries and standalone plugin tools must not launch a nested worker build.
+if [[ -x "$root/scripts/prepare_http_worker.sh" && -f "$root/tools/http_worker/cjpm.toml" ]]; then
+  prepare_worker=false
+  case "${1##*/}" in
+    cjpm)
+      if [[ ${2:-} == run || ${2:-} == test && " $* " != *" --no-run "* && " $* " != *" --dry-run "* ]]; then
+        case " $* $PWD " in
+          *" agent_product "*|*" agent_app "*|*" agent_rpc "*|*" agent_host_runtime "*|*/support_tests/*|*/agent_product\ *) prepare_worker=true ;;
+        esac
+      fi ;;
+    agent_app|agent_minimal|main|agent_product|agent_host_runtime|agent_rpc) prepare_worker=true ;;
+  esac
+  if [[ $prepare_worker == true ]]; then
+    worker_dir=$("$root/scripts/prepare_http_worker.sh")
+    export AXYNDRA_HTTP_WORKER="$worker_dir/axyndra-http-worker"
+  fi
+fi
 native_compiler=${AXYNDRA_NATIVE_CC:-$(command -v clang || true)}
 if [[ -n "$native_compiler" ]]; then
   clang_resource_dir=$("$native_compiler" --print-resource-dir 2>/dev/null || true)

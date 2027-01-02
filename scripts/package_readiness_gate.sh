@@ -51,7 +51,7 @@ python3 "$root/scripts/package_readiness.py" materialize-consumers "$work_root/p
 python3 "$root/scripts/package_readiness.py" materialize-validation "$work_root/packages" "$work_root/validation"
 
 public_packages=(
-  json_support jsonrpc4cj process4cj mcp4cj sandbox4cj
+  json_support jsonrpc4cj process4cj http_transport mcp4cj sandbox4cj
   lsp4cj dap4cj agent_sdk axyndra_agent_testkit
 )
 for package in "${public_packages[@]}"; do

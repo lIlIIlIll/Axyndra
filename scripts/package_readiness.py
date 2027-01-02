@@ -27,6 +27,8 @@ VENDOR_OROS_ROOT = Path("vendor/oros")
 VENDOR_PACKAGES: dict[str, Path] = {
     "oros": VENDOR_OROS_ROOT / "src" / "core",
     "oros_json_algorithms": VENDOR_OROS_ROOT / "src" / "json" / "json_algorithms",
+    "oros_linux": VENDOR_OROS_ROOT / "src" / "platforms" / "linux",
+    "oros_awslc": VENDOR_OROS_ROOT / "src" / "providers" / "tls",
 }
 IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 PATH_DEPENDENCY = re.compile(
@@ -147,7 +149,7 @@ def vendor_records(root: Path = ROOT) -> dict[str, dict[str, object]]:
 def vendor_legal_files(root: Path = ROOT) -> list[Path]:
     vendor_root = root / VENDOR_OROS_ROOT
     files: list[Path] = []
-    for pattern in ("LICENSE*", "NOTICE*", "THIRD_PARTY_NOTICES.md", "third_party/*/LICENSE"):
+    for pattern in ("LICENSE*", "NOTICE*", "THIRD_PARTY_NOTICES.md", "third_party/*/LICENSE*"):
         for path in sorted(candidate for candidate in vendor_root.glob(pattern) if candidate.is_file()):
             if path.stat().st_size == 0:
                 raise ValueError(f"empty vendored legal metadata: {path.relative_to(root).as_posix()}")
@@ -172,7 +174,7 @@ def materialize_vendor(destination: Path, root: Path = ROOT) -> tuple[dict[str, 
     records = vendor_records(root)
     vendor_paths: dict[str, Path] = {}
     vendor_versions: dict[str, str] = {}
-    ignore = shutil.ignore_patterns("target", ".cache", "cjpm.lock")
+    ignore = shutil.ignore_patterns("target", ".cache", "cjpm.lock", "__pycache__", "*.pyc")
     for name, record in records.items():
         relative_path = record["path"]
         assert isinstance(relative_path, Path)
@@ -489,6 +491,20 @@ func verify(): Unit {
 @Test class ConsumerTests { @TestCase func packageWorks() { verify() } }
 main(): Int64 { verify(); println("json_support external consumer passed"); 0 }
 ''',
+    "http_transport": '''package http_transport_consumer
+
+import http_transport.*
+import oros.http.*
+import std.unittest.*
+import std.unittest.testmacro.*
+
+func verify(): Unit {
+    let exchange = OrosExchange("http://127.0.0.1:1/", "GET", HttpHeaders.builder().build(), None, timeoutMillis: 1000, proxyUrl: "", maxBodyBytes: 1024, connectMillis: 1000)
+    exchange.close()
+}
+@Test class ConsumerTests { @TestCase func packageWorks() { verify() } }
+main(): Int64 { verify(); println("http_transport external consumer passed"); 0 }
+''',
     "jsonrpc4cj": '''package jsonrpc4cj_consumer
 
 import jsonrpc4cj.*
@@ -645,7 +661,9 @@ def materialize_consumers(stage_root: Path, destination: Path, source_repo: Path
         (root / "src" / "main.cj").write_text(source, encoding="utf-8")
         (root / "README.md").write_text(f"# {name} package readiness consumer\n", encoding="utf-8")
         (root / "cjpm.toml").write_text(
-            consumer_manifest(name, versions[name], stage_root, [name], vendor_paths, vendor_versions),
+            consumer_manifest(name, versions[name], stage_root,
+                              [name, "oros"] if name == "http_transport" else [name],
+                              vendor_paths, vendor_versions),
             encoding="utf-8",
         )
 
@@ -804,6 +822,14 @@ def self_test_oros_packaging() -> None:
             (pkg_dir / "src" / "lib.cj").write_text(f"package {pkg_name}\n", encoding="utf-8")
         (repo / VENDOR_OROS_ROOT / "LICENSE").write_text("oros license\n", encoding="utf-8")
         (repo / VENDOR_OROS_ROOT / "NOTICE").write_text("oros notice\n", encoding="utf-8")
+        for rel_license in (
+            "third_party/public_suffix/LICENSE.MPL-2.0",
+            "third_party/rfc7541/LICENSE",
+            "third_party/yjson/LICENSE",
+        ):
+            license_path = repo / VENDOR_OROS_ROOT / rel_license
+            license_path.parent.mkdir(parents=True, exist_ok=True)
+            license_path.write_text("license\n", encoding="utf-8")
 
         (stage_root / "json_support-0.1.0").mkdir(parents=True)
         (stage_root / "json_support-0.1.0" / "cjpm.toml").write_text(
@@ -813,9 +839,16 @@ def self_test_oros_packaging() -> None:
 
         dest.mkdir(parents=True)
         vendor_paths, vendor_versions = materialize_vendor(dest, repo)
-        assert vendor_versions == {"oros": "0.1.0", "oros_json_algorithms": "0.1.0"}
-        assert (dest / "_vendor" / VENDOR_OROS_ROOT.relative_to("vendor") / "LICENSE").is_file()
-        assert (dest / "_vendor" / VENDOR_OROS_ROOT.relative_to("vendor") / "NOTICE").is_file()
+        assert vendor_versions == {name: "0.1.0" for name in VENDOR_PACKAGES}
+        vendor_dst = dest / "_vendor" / VENDOR_OROS_ROOT.relative_to("vendor")
+        for rel_legal in (
+            "LICENSE",
+            "NOTICE",
+            "third_party/public_suffix/LICENSE.MPL-2.0",
+            "third_party/rfc7541/LICENSE",
+            "third_party/yjson/LICENSE",
+        ):
+            assert (vendor_dst / rel_legal).is_file(), rel_legal
         assert not (dest / "_vendor" / VENDOR_PACKAGES["oros"].relative_to("vendor") / "target").exists()
 
         manifest = consumer_manifest(
@@ -824,12 +857,11 @@ def self_test_oros_packaging() -> None:
         assert "yjson" not in manifest
         assert "../vendor/" not in manifest
         assert '"oros" = { version = "0.1.0", output-type = "static" }' in manifest
-        assert '"oros" = { path = "../_vendor/oros/src/core" }' in manifest
-        assert '"oros_json_algorithms" = { path = "../_vendor/oros/src/json/json_algorithms" }' in manifest
-
         replace = replace_table(stage_root, Path("../../packages"), exclude="json_support", vendor_paths=vendor_paths)
-        assert '"oros" = { path = "../_vendor/oros/src/core" }' in replace
-        assert '"oros_json_algorithms" = { path = "../_vendor/oros/src/json/json_algorithms" }' in replace
+        for pkg_name, pkg_rel in VENDOR_PACKAGES.items():
+            expected = f'"{pkg_name}" = {{ path = "../_vendor/{pkg_rel.relative_to("vendor").as_posix()}" }}'
+            assert expected in manifest, expected
+            assert expected in replace, expected
 
         (repo / VENDOR_PACKAGES["oros"] / "src" / "leak.cj").write_text(
             f"// {Path.home()}/secret\n", encoding="utf-8"

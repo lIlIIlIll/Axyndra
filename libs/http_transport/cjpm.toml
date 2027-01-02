@@ -1,0 +1,17 @@
+[package]
+name = "http_transport"
+version = "0.1.0"
+cjc-version = "1.3.0"
+description = "Single-exchange Linux HTTP/1.1 transport with Oros and AWS-LC"
+output-type = "static"
+compile-option = "-O2"
+link-option = "-lpthread -ldl -lm"
+
+[dependencies]
+oros = { path = "../../vendor/oros/src/core", output-type = "static" }
+oros_linux = { path = "../../vendor/oros/src/platforms/linux", output-type = "static" }
+oros_awslc = { path = "../../vendor/oros/src/providers/tls", output-type = "static" }
+
+[ffi.c]
+oros_linux_native = { path = "${OROS_NATIVE_DIR}" }
+oros_tls_awslc = { path = "${OROS_TLS_NATIVE_DIR}" }
