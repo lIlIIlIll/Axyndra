@@ -57,6 +57,21 @@ func pluginHttpConfigTestIntents(request: AgentValue): AgentValue {
 @Test
 class PluginHttpConfigurationTests {
     @TestCase
+    func boundedOperatorFileUsesUtf8ByteLimitsAndClosesAfterFailure(): Unit {
+        let root = Directory.createTemp(getVariable("TMPDIR") ?? "/tmp")
+        let path = root.join("operator").toString()
+        try {
+            File.writeTo(path, Array<Byte>())
+            @Expect(readPluginHttpBoundedText(path, 0).value().getOrThrow(), "")
+            File.writeTo(path, "a雪".toArray())
+            @Expect(readPluginHttpBoundedText(path, 3).error().getOrThrow().code, "plugin.http_configuration_limit")
+            @Expect(readPluginHttpBoundedText(path, 4).value().getOrThrow(), "a雪")
+            File.writeTo(path, [UInt8(255)])
+            @Expect(readPluginHttpBoundedText(path, 1).error().getOrThrow().code, "plugin.http_configuration_invalid")
+        } finally { remove(root, recursive: true) }
+    }
+
+    @TestCase
     func fakeIpRequiresAnExactOperatorGrant(): Unit {
         let root = pluginContractTemp("http-fake-ip")
         let document = pluginHttpConfigTestDocument()

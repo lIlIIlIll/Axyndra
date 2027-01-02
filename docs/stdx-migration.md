@@ -8,7 +8,7 @@
 - ProductIds、retry jitter、broker token 和产品 Base64 已迁移到产品自有实现；provider/MCP HTTP transport 仍保持当前 stdx 实现，尚未切换。
 - Wirestack 的 redirect raw-response、x-api-key never-indexed 和独立 write/read I/O budget 补丁只在 detached 本地 checkout 中验证；审计到的远程 SHA 尚未包含固定提交。因此按本规格停止在依赖准入之前，不修改 provider/MCP manifest，也不宣称 stdx-free closure 或运行验收通过。
 
-本规格定义把 Axyndra 当前 stdx HTTP、SSE 和 JSON 使用迁移到 Wirestack、sse4cj 和 oros.json 时的适配归属、迁移顺序和准入合同。依赖、pin、workspace 闭包、宿主 executable 和 SDK/native 前置见 [依赖与 stdx 审计](dependencies.md)。
+MCP 事件流已使用 `oros.http.sse`，普通响应和宿主配置文件使用 `oros.io` 有界读取。HTTP 连接、TLS 和 LLM 流的处理方式不变。下文的 Wirestack 和 sse4cj 指历史候选方案，不是当前依赖。源码版本与限制见 [依赖与 stdx 审计](dependencies.md)。
 
 ## 前置条件
 
@@ -82,10 +82,10 @@ Wirestack 的 `HttpClientBuilder` 还会选择系统 resolver，并要求 resolv
 | 当前调用 | 候选公开 interface | 适配与所有者 | 准入状态和证据 | 源码证据 |
 | --- | --- | --- | --- | --- |
 | provider 的 llm stream | llm4cj `LlmWireStreamDecoder.push(chunk: String/Array<Byte>)`、`finish()`、`cancel()` | `model_adapters` 保持当前 provider transport seam，llm4cj 负责从事件到 text/reasoning/tool-call/usage/terminal 的状态机。 | 上层可适配（仅源码证据）。已读源码显示 llm4cj 自己持有 `SseDecoder` 和 semantic stream decoder；锁定 commit 与候选工作树的 JSON/SSE API 仍须一起核对。 | 当前：`model_adapters/src/native_transport.cj`；候选：`../llm4cj/src/stream.cj` `LlmWireStreamDecoder`。 |
-| 通用 framing | sse4cj `SseDecoder.feed(bytes, sink)`、`finish(sink)`；`SseDecodeSink.onEvent(SseEvent)`、`onRetryChanged`、`onLastEventIdChanged` | sse4cj 只产生通用 `eventType/data/lastEventId` 事件。mcp4cj 把它们转成 JSON-RPC envelope；llm4cj 自己把它们交给 provider codec。 | 上层可适配（仅源码证据），但只使用 decoder 仍带 stdx HTTP/server 的包级构建依赖。若目标是彻底消除 sse4cj 的 stdx 要求，必须先完成包级解耦这一通用能力。 | 当前：`libs/mcp4cj/src/http.cj`；候选：`../sse4cj/src/decoder.cj` `SseDecoder`、`../sse4cj/src/wire_models.cj` `SseEvent`。 |
-| BOM、分块、CRLF、retry | `feed` 可在任意 byte boundary 分块；`finish` 处理 pending CR 和 BOM | 上层需要覆盖 BOM 在独立 chunk、UTF-8 中文在独立 chunk、CRLF 在独立 chunk、`retry` 与空格处理。事件映射预期 `data` 字段以单个换行拼接，缺省 event type 为 `message`。 | 未验证。候选 decoder 的非法 UTF-8 会替换，锁定 llm4cj 当前合同对非法 UTF-8 返回 `llm.sse_utf8_invalid`；不能只看正常 ASCII fixture。 | 当前：`libs/mcp4cj/src/http.cj`、`model_adapters/src/native_transport.cj`；候选：`../sse4cj/src/decoder.cj`、`../llm4cj/src/transport.cj`。 |
-| EOF 未完成 event | sse4cj `finish` 会丢弃没有空行结束的 incomplete block；当前 mcp4cj reader 会处理 EOF 时已累积的 data | MCP 的 EOF 行为是上层协议合同，不能由通用 decoder 默认值静默改变。llm4cj 的 terminal missing/error context 也必须保留。 | 行为差异阻塞。必须分别记录 sse4cj 替换/丢弃和 llm4cj/MCP 当前拒绝或完成行为。 | 当前：`libs/mcp4cj/src/http.cj`；候选：`../sse4cj/src/decoder.cj` `finish`、`../llm4cj/src/stream.cj` `finish`。 |
-| 预算 | llm4cj SSE defaults：line 1 MiB、event 8 MiB、buffer 16 MiB、每 push 1024 events、每 push output 16 MiB；sse4cj defaults：line/field 64 KiB、data 1 MiB、event 2 MiB、buffer 4 MiB | 不照搬候选较小 default 以悄悄缩小产品输入范围。llm4cj 保留 semantic、text、reasoning、tool argument、retained state 和 event budgets；mcp4cj 保留 MCP framing/request limits。 | 通用能力前置 + 未验证。必须明确每个限制是当前字节计量、parser retention 还是消费端 semantic/output budget。 | 当前：`model_adapters/src/native_transport.cj`、`libs/mcp4cj/src/http.cj`；候选：`../llm4cj/src/stream.cj`、`../llm4cj/src/transport.cj`、`../sse4cj/src/decoder.cj`。 |
+| MCP 事件边界 | Oros `SseDecoder.decode`、`finish` | 一个响应使用一个解码器，订阅确认与后续通知共享未消费的字节。 | MCP 负责 JSON-RPC 解析、ID 匹配和取消；解码器不发起重连。 | `libs/mcp4cj/src/http.cj` |
+| BOM、分块与换行 | Oros 接受跨块 BOM、UTF-8、CRLF、CR 和 LF | 多个 `data` 字段按 LF 拼接，默认事件类型为 `message`。 | MCP 拒绝非法 UTF-8 数据字段，不用替换字符改写 RPC 内容。 | `libs/mcp4cj/src/mcp_test.cj` |
+| EOF 未完成 event | MCP 使用 `oros.http.sse.SseDecoder` | 流式与字符串入口均只派发空行结束的事件。若连接关闭时尚未收到完整的匹配响应，返回 `mcp.http_sse_response_missing`。 | EOF 丢弃未完成的数据和 ID，不影响已完成通知；LLM 的 terminal 语义仍由 llm4cj 管理。 | `libs/mcp4cj/src/http.cj`、`libs/mcp4cj/src/mcp_test.cj` |
+| MCP 预算 | `maxFrameBytes` 限制解码后的 JSON 字节数 | 每个数据行结束时检查累计字节，包含拼接的 LF，不包含最后移除的 LF。 | SSE 块和无进展输入另有限额，不影响 stdio。 | [限额与源码来源](dependencies.md) |
 
 ### JSON
 
@@ -112,7 +112,7 @@ JSON-RPC 数字 ID 还必须保留现有合同：`1e3` 和 `1000` 的编码文�
 1. **候选来源、native 和 toolchain 证据**：锁定候选 revision；确认 Wirestack resolver/TLS-provider 输入、Cangjie/stdx 组合、`process4cj` C shim 和发布动态库闭包。没有这些物料时停在未验证，不修改产品依赖。
 2. **provider HTTP**：在 `model_adapters` 适配 Wirestack client/body/cancellation/TLS，并先通过 provider timeout/cancel/security/redirect 合同。Retry/fallback 仍属于 provider。
 3. **MCP HTTP**：在 `libs/mcp4cj` 适配 client/server body 与 graceful shutdown；`agent_mcp` 只更新产品配置和错误映射。provider HTTP 和 MCP HTTP 的实现互不依赖，可以分别准入。
-4. **SSE 复用**：先解决 sse4cj package-level stdx dependency 和非法 UTF-8/EOF 行为差异，再让 llm4cj 吸收 framing；不在 Axyndra 增加重复编解码。
+4. **SSE 复用**：MCP 的字符串和流式入口共用 Oros 解码器。LLM 流仍由 llm4cj 处理。
 5. **JSON 独立迁移线**：先确认 schema 来源、live alias、number/duplicate/depth/size 语义，再选择相容 oros.json/llm4cj pins，统一受影响 package lock。JSON 不因 HTTP/SSE 替换而同步升级。
 6. **最终 stdx 闭包复核**：重算源码 import、8 个 workspace 传递包、support-test target、SDK path、native/link 和 candidate package 动态库。安全随机数由 `process4cj.fillSecureRandom` 提供，仍需把 C shim 和 native 物料纳入最终发布闭包。
 

@@ -1,5 +1,6 @@
 package mcp4cj
 
+import oros.http.sse.{SseDecoder, SseLimits, SseException, SseErrorCode}
 import oros.json.*
 import json_support.*
 import jsonrpc4cj.*
@@ -22,6 +23,12 @@ public class McpHttpHeader {
     }
 }
 
+// Allow a full JSON frame plus "data: " and a terminator for each field,
+// and a final blank line. This restriction is specific to HTTP SSE, not stdio.
+private const SSE_MAX_FIELDS: Int64 = 65536
+private const SSE_FRAMING_BYTES: Int64 = 7 * SSE_MAX_FIELDS + 1
+private const SSE_MAX_JSON_BYTES: Int64 = 16 * 1024 * 1024 - SSE_FRAMING_BYTES
+
 public class McpStreamableHttpClientConfig {
     public let url: String
     public let bearerToken: String
@@ -39,6 +46,9 @@ public class McpStreamableHttpClientConfig {
         proxyUrl!: String = "",
         framing!: McpFramingConfig = McpFramingConfig()
     ) {
+        if (framing.maxFrameBytes > SSE_MAX_JSON_BYTES) {
+            throw IllegalArgumentException("MCP HTTP frame limit exceeds SSE capacity")
+        }
         if (!secureMcpHttpUrl(url) || !validHttpValue(bearerToken) ||
             (origin != "" && !secureMcpHttpOrigin(origin)) ||
             (proxyUrl != "" && !loopbackMcpProxy(proxyUrl))) {
@@ -233,7 +243,8 @@ public class StreamableHttpMcpTransport <: McpTransport {
                     retrySafe: true
                 )
             }
-            let first = match (readMcpSseEnvelope(McpClientResponseInput(response.body), config.framing.maxFrameBytes)) {
+            let stream = McpSseReader(McpClientResponseInput(response.body), config.framing.maxFrameBytes)
+            let first = match (stream.nextEnvelope()) {
                 case McpResult.Ok(Some(value)) => value
                 case McpResult.Ok(None) =>
                     try { response.close() } catch (_: Exception) {}; try { client.close() } catch (_: Exception) {}
@@ -269,8 +280,7 @@ public class StreamableHttpMcpTransport <: McpTransport {
                     return invalidMcp<McpSubscriptionHandle>("mcp.subscription_ack_missing", "first subscription event must be an acknowledgement notification")
             }
             McpResult.Ok(HttpMcpSubscriptionHandle(
-                request.id, acknowledgement, response, client,
-                config.framing.maxFrameBytes,
+                request.id, acknowledgement, response, client, stream,
                 { => removeActive(activeRequest) },
                 { => let _ = closeHttpSubscription(request) }
             ))
@@ -563,9 +573,8 @@ class HttpMcpSubscriptionHandle <: McpSubscriptionHandle {
     private let id: JsonRpcId
     private let accepted: McpSubscriptionFilter
     private let response: McpHttpExchangeResponse
-    private let input: InputStream
+    private let input: McpSseReader
     private let client: McpHttpExchange
-    private let maxEventBytes: Int64
     private let onDone: () -> Unit
     private let closeAction: () -> Unit
     private let lock = Mutex()
@@ -578,12 +587,12 @@ class HttpMcpSubscriptionHandle <: McpSubscriptionHandle {
 
     init(
         id: JsonRpcId, accepted: McpSubscriptionFilter,
-        response: McpHttpExchangeResponse, client: McpHttpExchange, maxEventBytes: Int64,
+        response: McpHttpExchangeResponse, client: McpHttpExchange, input: McpSseReader,
         onDone: () -> Unit, closeAction: () -> Unit
     ) {
         this.id = id; this.accepted = accepted; this.response = response
-        this.input = McpClientResponseInput(response.body)
-        this.client = client; this.maxEventBytes = maxEventBytes; this.onDone = onDone
+        this.input = input
+        this.client = client; this.onDone = onDone
         this.closeAction = closeAction
         reader = Some(spawn { pump() })
     }
@@ -616,7 +625,7 @@ class HttpMcpSubscriptionHandle <: McpSubscriptionHandle {
 
     private func pump(): Unit {
         while (true) {
-            let envelope = match (readMcpSseEnvelope(input, maxEventBytes)) {
+            let envelope = match (input.nextEnvelope()) {
                 case McpResult.Ok(Some(value)) => value
                 case McpResult.Ok(None) => finish(None); return
                 case McpResult.Err(error) => finish(Some(error)); return
@@ -675,6 +684,7 @@ class HttpMcpSubscriptionHandle <: McpSubscriptionHandle {
         } finally { lock.unlock() }
         if (notify) { onDone() }
         if (cleanup) {
+            input.close()
             try { response.close() } catch (_: Exception) {}
             try { client.close() } catch (_: Exception) {}
         }
@@ -700,47 +710,58 @@ public func attachStreamableHttpMcpTransport(
     }
 }
 
-func readMcpSseEnvelope(stream: InputStream, maxEventBytes: Int64): McpResult<?JsonRpcEnvelope> {
-    var data = ""
-    while (true) {
-        let line = try {
-            match (readLineBounded(stream, maxEventBytes, allowPartialAtEof: true)) {
-                case Some(value) => value
-                case None => if (data == "") { return McpResult.Ok(None) } else { "" }
+// One decoder per response: acknowledgement and subsequent events may share a read.
+class McpSseReader {
+    private let input: InputStream
+    private let decoder: SseDecoder
+    private let maximum: Int64
+    private let buffer = Array<Byte>(8192, repeat: 0)
+    private var offset: Int64 = 0
+    private var end: Int64 = 0
+    private var eof = false
+
+    init(input: InputStream, maximum: Int64) {
+        this.input = input
+        this.maximum = maximum
+        // Frame quota applies to JSON, not the SSE field prefix or separators.
+        decoder = SseDecoder(strictUtf8: true, maximumDataBytes: Some(maximum), limits: SseLimits(
+            maximumLineBytes: maximum + 6, maximumEventBytes: maximum + SSE_FRAMING_BYTES,
+            maximumFieldsPerEvent: SSE_MAX_FIELDS, maximumBytesWithoutEvent: 64 * 1024 * 1024,
+            maximumIdBytes: 65536))
+    }
+
+    func close(): Unit { decoder.close() }
+
+    func nextEnvelope(): McpResult<?JsonRpcEnvelope> {
+        if (eof) { return McpResult.Ok(None) }
+        while (true) {
+            if (offset == end) {
+                end = try { input.read(buffer) } catch (error: Exception) {
+                    return McpResult.Err(McpError(McpErrorKind.Transport, "mcp.http_sse_read_failed", error.message))
+                }
+                offset = 0
+                if (end == 0) { eof = true; decoder.finish(); return McpResult.Ok(None) }
             }
-        } catch (error: Exception) {
-            return McpResult.Err(McpError(McpErrorKind.Transport, "mcp.http_sse_read_failed", error.message))
-        }
-        if (line == "") {
-            if (data == "") { continue }
-            return match (decodeJsonRpc(data, maxBytes: maxEventBytes)) {
-                case JsonRpcResult.Ok(value) => McpResult.Ok(Some(value))
-                case JsonRpcResult.Err(error) => McpResult.Err(McpError(
-                    McpErrorKind.Protocol, error.code, error.message, rpcCode: Some(error.rpcCode)
-                ))
+            let step = try {
+                decoder.decode(buffer, offset: offset, length: Some(end - offset))
+            } catch (error: SseException) {
+                if (error.code == SseErrorCode.InvalidMetadata || error.code == SseErrorCode.Closed) {
+                    return McpResult.Err(McpError(McpErrorKind.Transport, "mcp.http_sse_read_failed", error.message))
+                }
+                return invalidMcp<?JsonRpcEnvelope>("mcp.http_sse_event_too_large", error.message)
             }
-        }
-        if (line.startsWith(":")) { continue }
-        if (line == "data") {
-            if (data != "") {
-                data += "\n"
-                if (utf8ByteSize(data) > maxEventBytes) {
-                    return invalidMcp<?JsonRpcEnvelope>(
-                        "mcp.http_sse_event_too_large", "MCP SSE event exceeds configured limit"
-                    )
+            offset += step.consumed
+            if (let Some(event) <- step.event) {
+                return match (decodeJsonRpc(event.data, maxBytes: maximum)) {
+                    case JsonRpcResult.Ok(value) => McpResult.Ok(Some(value))
+                    case JsonRpcResult.Err(error) => McpResult.Err(McpError(
+                        McpErrorKind.Protocol, error.code, error.message, rpcCode: Some(error.rpcCode)
+                    ))
                 }
             }
-            continue
         }
-        if (line.startsWith("data:")) {
-            var value = line[5..]; if (value.startsWith(" ")) { value = value[1..] }
-            if (data != "") { data += "\n" }; data += value
-            if (utf8ByteSize(data) > maxEventBytes) {
-                return invalidMcp<?JsonRpcEnvelope>("mcp.http_sse_event_too_large", "MCP SSE event exceeds configured limit")
-            }
-        }
+        McpResult.Ok(None)
     }
-    McpResult.Ok(None)
 }
 
 func readMcpSseResponse(
@@ -749,13 +770,14 @@ func readMcpSseResponse(
     maxEventBytes: Int64,
     notificationSink!: (JsonRpcNotification) -> Unit = { _ => }
 ): McpResult<JsonRpcResponse> {
-    if (maxEventBytes < 1) {
+    if (maxEventBytes < 1 || maxEventBytes > SSE_MAX_JSON_BYTES) {
         return invalidMcp<JsonRpcResponse>(
-            "mcp.http_sse_limit_invalid", "MCP SSE event limit must be positive"
+            "mcp.http_sse_limit_invalid", "MCP SSE event limit is outside the supported range"
         )
     }
+    let events = McpSseReader(stream, maxEventBytes)
     while (true) {
-        match (readMcpSseEnvelope(stream, maxEventBytes)) {
+        match (events.nextEnvelope()) {
             case McpResult.Err(error) => return McpResult.Err(error)
             case McpResult.Ok(None) => return invalidMcp<JsonRpcResponse>(
                 "mcp.http_sse_response_missing",

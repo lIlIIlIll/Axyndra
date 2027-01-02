@@ -6,8 +6,14 @@
 
 | 依赖 | 上游提交 | 交付范围 |
 | --- | --- | --- |
-| [Oros](https://github.com/lIlIIlIll/oros) | `80f3672163febec4314ac1713a42d0351e4343a3` | `vendor/oros`：纯仓颉 JSON 所需核心包和 `oros_json_algorithms`，不包含原生加速或网络后端。 |
+| [Oros](https://github.com/lIlIIlIll/oros) | `b83a23a23bf33bdbe11d359d63d920e284afa21f` | `vendor/oros`：纯仓颉 JSON、同步 I/O、SSE 解码器及 `oros_json_algorithms`，不包含原生加速或网络后端。 |
 | [llm4cj](https://github.com/lIlIIlIll/llm4cj) | `fd83641c4f39fc5c299298187028e581e7a8616c` | `vendor/llm4cj`：v0.2.0 生产源码，清单与 JSON 导入改用同一 Oros；不是上游发布的 Oros 版本。 |
+
+Oros 上游在空行提交事件 ID。仓内 `oros.http.sse` 对 `model.cj` 和 `decoder.cj` 的调整包括按需增长缓冲、支持大于 1 MiB 的单行、拒绝无效 UTF-8 数据字段并在每行结束时检查累计 JSON 字节数。独立的 SSE 资源上限为每块 16 MiB、65,536 个非空行、64 KiB ID，连续 64 MiB 未派发即停止。订阅回执与后续事件共享同一个解码器，不自动重连。
+
+MCP HTTP 客户端和字符串解码入口为 SSE 字段及结束空行预留 `7 × 65536 + 1` 字节，因此 `maxFrameBytes` 最高为 `16 MiB - 458753`。超过此范围会显式拒绝，不会静默缩减配置。默认 8 MiB 及 MCP 插件支持的配置不受影响。空 `data:` 事件不是 EOF；其内容不是合法 JSON-RPC，返回解析错误。
+
+配置和凭据文件仍由宿主检查路径、打开和关闭；`oros.io.readStreamToEnd` 在限额处多探测一个字节，文件增长不会被当成成功的截断读取。
 
 ## Workspace 包清单
 

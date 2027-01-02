@@ -1,5 +1,6 @@
 package mcp4cj
 
+import oros.http.sse.SseDecoder
 import oros.json.*
 import json_support.*
 import jsonrpc4cj.*
@@ -461,11 +462,102 @@ class Mcp4CjTests {
 
         let emptyDataFields = ByteBuffer()
         emptyDataFields.write("data: {}\ndata\ndata\ndata\n\n".toArray())
-        @Expect(readMcpSseEnvelope(emptyDataFields, 4).isOk(), false)
+        expectHttpExchangeError(McpSseReader(emptyDataFields, 4).nextEnvelope(), "mcp.http_sse_event_too_large")
+        // Reject over-budget input when the field ends, without waiting for a blank line.
+        let oversized = ByteBuffer()
+        oversized.write("data: 雪\ndata: 雪\n".toArray())
+        expectHttpExchangeError(McpSseReader(oversized, 6).nextEnvelope(), "mcp.http_sse_event_too_large")
 
         let body = ByteBuffer()
         body.write("12345".toArray())
         @Expect(readMcpHttpBody(body, Some(5), 4).isOk(), false)
+    }
+
+    @TestCase
+    func onlyBlankLinesCommitEventsAndResumeIds(): Unit {
+        for ((wire, expected) in [
+            ("data: hello\n\n", ["hello"]), ("data: hello\n", Array<String>()),
+            ("data: hello", Array<String>()), ("data: a\ndata: b\n\n", ["a\nb"]),
+            ("data: a\n\ndata: b\n", ["a"]), ("data:\n\n", [""]), (": heartbeat\n\n", Array<String>()),
+            ("\u{feff}data: 雪\r\n\r\ndata: b\r\r", ["雪", "b"])
+        ]) {
+            let decoder = SseDecoder()
+            let data = ArrayList<String>()
+            for (byte in wire.toArray()) {
+                if (let Some(event) <- decoder.decode([byte]).event) { data.add(event.data) }
+            }
+            decoder.finish()
+            @Expect(data.toArray(), expected)
+        }
+        for ((wire, expected) in [("id: 8\ndata: partial\n", "7"), ("id: 8\n", "7"),
+            ("id: 8\n\n", "8"), ("id:\n", "7"), ("id:\n\n", "")]) {
+            let decoder = SseDecoder(lastEventId: "7")
+            @Expect(decoder.decode(wire.toArray()).event.isNone())
+            decoder.finish()
+            @Expect(decoder.lastEventId, expected)
+        }
+    }
+
+    @TestCase
+    func bothResponsePathsDropIncompleteJsonEvenWhenParseable(): Unit {
+        let id = jsonRpcNumberId(7)
+        let body = #"{"jsonrpc":"2.0","id":7,"result":"雪"}"#
+        for (ending in ["", "\n", "\r\n", "\r"]) {
+            let wire = "data: " + body + ending
+            expectHttpExchangeError(decodeMcpSseResponse(wire, id, 1024), "mcp.http_sse_response_missing")
+            let source = ByteBuffer()
+            source.write(wire.toArray())
+            expectHttpExchangeError(readMcpSseResponse(source, id, 1024), "mcp.http_sse_response_missing")
+        }
+        let wire = "data: " + body + "\r\n\r\n"
+        @Expect(decodeMcpSseResponse(wire, id, body.size).isOk())
+        expectHttpExchangeError(decodeMcpSseResponse(wire, id, body.size - 1), "mcp.http_sse_event_too_large")
+        let large = body.replace("雪", "x" * 1048577)
+        @Expect(decodeMcpSseResponse("data: " + large + "\n\n", id, large.size).isOk())
+        let invalid = ByteBuffer()
+        invalid.write("data: ".toArray()); invalid.write([UInt8(255)]); invalid.write("\n\n".toArray())
+        expectHttpExchangeError(readMcpSseResponse(invalid, id, 1024), "mcp.http_sse_read_failed")
+    }
+
+    @TestCase
+    func sseLimitsReserveFramingAndRejectUnsupportedHttpProfiles(): Unit {
+        let bound: Int64 = 16 * 1024 * 1024 - 7 * 65536 - 1
+        let id = jsonRpcNumberId(7)
+        let wire = "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":true}\n\n"
+        @Expect(decodeMcpSseResponse(wire, id, bound).isOk())
+        expectHttpExchangeError(decodeMcpSseResponse(wire, id, bound + 1), "mcp.http_sse_limit_invalid")
+        let larger = McpFramingConfig(maxFrameBytes: bound + 1)
+        var refused = false
+        try {
+            let _ = McpStreamableHttpClientConfig("https://example.test/mcp", framing: larger)
+        } catch (_: IllegalArgumentException) { refused = true }
+        @Expect(refused)
+        expectHttpExchangeError(decodeMcpSseResponse("data:\n\n" + wire, id, 1024), "json_rpc.parse_error")
+        let input = ByteBuffer()
+        input.write("data: partial\n".toArray())
+        let reader = McpSseReader(input, 1024)
+        for (_ in 0..2) {
+            match (reader.nextEnvelope()) {
+                case McpResult.Ok(None) => ()
+                case _ => @Fail("unfinished SSE block must stay at EOF")
+            }
+        }
+    }
+
+    @TestCase
+    func boundedBodyProbesExactlyOneByteBeyondLimit(): Unit {
+        let input = ByteBuffer()
+        input.write("a雪".toArray())
+        match (readMcpHttpBody(input, None, 4)) {
+            case McpResult.Ok(value) => @Expect(value, "a雪")
+            case McpResult.Err(error) => @Fail(error.message)
+        }
+        let longer = ByteBuffer()
+        longer.write("123456".toArray())
+        expectHttpExchangeError(readMcpHttpBody(longer, Some(4), 4), "mcp.http_body_too_large")
+        let last = Array<Byte>(1, repeat: 0)
+        @Expect(longer.read(last), 1)
+        @Expect(last[0], b'6')
     }
 
     @TestCase
