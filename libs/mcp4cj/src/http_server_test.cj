@@ -114,6 +114,35 @@ class McpOrosHttpServerTests {
     }
 
     @TestCase
+    func idleConnectionBurstIsBoundedBeforeAnyRequestArrives() {
+        let server = match (openStreamableHttpMcpServer(
+            McpStreamableHttpServerConfig(port: 0, maxConcurrentRequests: 1), McpServerBuilder().build()
+        )) {
+            case McpResult.Ok(value) => value
+            case McpResult.Err(error) => throw error
+        }
+        let serving = spawn { server.serve() }
+        let sockets = ArrayList<TcpSocket>()
+        try {
+            awaitServerReady(server)
+            for (_ in 0..33) {
+                let socket = TcpSocket("127.0.0.1", UInt16(server.port()))
+                sockets.add(socket)
+                socket.readTimeout = Some(Duration.second * 3)
+                socket.connect(timeout: Duration.second * 3)
+            }
+            let buffer = Array<Byte>(256, repeat: 0)
+            @Expect(sockets[32].read(buffer), 0)
+            sockets[31].write("GET /missing HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".toArray())
+            @Expect(sockets[31].read(buffer) > 0)
+        } finally {
+            for (socket in sockets) { socket.close() }
+            @Expect(server.close().isOk())
+            @Expect(serving.get().isOk())
+        }
+    }
+
+    @TestCase
     func closeBeforeServeReleasesPreBoundServer() {
         let server = match (openStreamableHttpMcpServer(
             McpStreamableHttpServerConfig(port: 0),

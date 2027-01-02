@@ -7,7 +7,7 @@ import oros.http.{Http1BodyFraming, Http1ChunkException, Http1ConnectionOwnershi
     HttpDuplex, HttpHeader as OrosHeader, HttpHeaders as OrosHeaders, HttpHeadersBuilder as OrosHeadersBuilder,
     HttpLimits}
 import oros.http.sse.{SseDecoder, SseLimits, SseException, SseErrorCode}
-import oros.io.{DirectReader, IOErrorKind, IOException as OrosIOException, IOOptions}
+import oros.io.{DirectReader, EngineLimits, IOErrorKind, IOException as OrosIOException, IOOptions}
 import oros.json.*
 import oros.net.TcpConnection
 import oros.time.{Clock, WakeToken}
@@ -963,7 +963,8 @@ public class StreamableHttpMcpServer {
         mcp: McpServer,
         streams: LinuxStreamEngine,
         net: LinuxNetworkEngine,
-        listener: LinuxTcpListener
+        listener: LinuxTcpListener,
+        maxActiveConnections: Int64
     ) {
         this.config = config
         this.mcp = mcp
@@ -971,7 +972,7 @@ public class StreamableHttpMcpServer {
         this.net = net
         this.listener = listener
         this.httpLimits = HttpLimits()
-        this.maxActiveConnections = max(32, config.maxConcurrentRequests * 4 + 16)
+        this.maxActiveConnections = maxActiveConnections
     }
 
     public func state(): McpLifecycleState { lifecycle.state() }
@@ -1060,21 +1061,21 @@ public class StreamableHttpMcpServer {
                 }
                 continue
             }
-            if (!canAcceptConnection()) {
-                try { incoming.views.direct.close() } catch (_: Exception) {}
-                continue
+            let connection = acceptedConnection(incoming)
+            var handedOff = false
+            try {
+                if (!registerConnection(connection)) { continue }
+                let task = spawnScoped<Unit> { serveConnection(connection) }
+                handedOff = true
+                connectionLock.lock()
+                try { connectionTasks.add(task) }
+                finally { connectionLock.unlock() }
+            } finally {
+                if (!handedOff) {
+                    try { connection.abort() } finally { unregisterConnection(connection) }
+                }
             }
-            let task = spawnScoped<Unit> { serveConnection(incoming) }
-            connectionLock.lock()
-            try { connectionTasks.add(task) }
-            finally { connectionLock.unlock() }
         }
-    }
-
-    private func canAcceptConnection(): Bool {
-        connectionLock.lock()
-        try { activeConnections.size < maxActiveConnections }
-        finally { connectionLock.unlock() }
     }
 
     private func pruneFinishedTasks(): Unit {
@@ -1108,7 +1109,9 @@ public class StreamableHttpMcpServer {
     private func registerConnection(connection: Http1ServerConnection): Bool {
         connectionLock.lock()
         try {
-            if (stopSource.token.isCancellationRequested) { return false }
+            if (stopSource.token.isCancellationRequested || activeConnections.size >= maxActiveConnections) {
+                return false
+            }
             activeConnections.add(connection)
             true
         } finally { connectionLock.unlock() }
@@ -1148,24 +1151,23 @@ public class StreamableHttpMcpServer {
         for (stream in operations) { try { stream.close() } catch (_: Exception) {} }
     }
 
-    private func serveConnection(incoming: TcpConnection): Unit {
-        let duplex = HttpDuplex(
-            incoming.views.direct.reader.getOrThrow(),
-            incoming.views.direct.writer.getOrThrow(),
-            incoming.views.direct
-        )
-        let connection = Http1ServerConnection(
-            duplex,
-            ownership: Http1ConnectionOwnership.Owned,
-            limits: httpLimits,
-            readSize: 8192
-        )
-        if (!registerConnection(connection)) {
-            connection.abort()
-            return
-        }
-        let options = IOOptions(token: stopSource.token)
+    private func acceptedConnection(incoming: TcpConnection): Http1ServerConnection {
+        let direct = incoming.views.direct
+        var owned = false
         try {
+            let duplex = HttpDuplex(direct.reader.getOrThrow(), direct.writer.getOrThrow(), direct)
+            let connection = Http1ServerConnection(duplex, ownership: Http1ConnectionOwnership.Owned,
+                limits: httpLimits, readSize: 8192)
+            owned = true
+            connection
+        } finally {
+            if (!owned) { direct.close() }
+        }
+    }
+
+    private func serveConnection(connection: Http1ServerConnection): Unit {
+        try {
+            let options = IOOptions(token: stopSource.token)
             while (!stopSource.token.isCancellationRequested) {
                 let next = connection.nextRequest(options: options)
                 match (next) {
@@ -1193,13 +1195,12 @@ public class StreamableHttpMcpServer {
                 return
             }
         } finally {
-            unregisterConnection(connection)
             try {
                 if (stopSource.token.isCancellationRequested) { connection.abort() }
                 else { connection.close(options: IOOptions()) }
             } catch (_: Exception) {
                 try { connection.abort() } catch (_: Exception) {}
-            }
+            } finally { unregisterConnection(connection) }
         }
     }
 
@@ -1770,15 +1771,19 @@ public func openStreamableHttpMcpServer(
             McpErrorKind.Transport, "mcp.http_server_prepare_failed", error.message, retrySafe: true
         )
     }
+    // Bound eager engine allocation even for very large request limits. Each
+    // duplex needs two 8 KiB I/O slots; one spare binding accepts overflow for rejection.
+    let capacity = max(32, min(config.maxConcurrentRequests, 252) * 4 + 16)
+    let bindings = capacity + 1
     let streams = try {
-        LinuxStreamEngine()
+        LinuxStreamEngine(limits: EngineLimits(bindings * 16384, bindings * 2, bindings))
     } catch (error: Exception) {
         return httpMcpFailure<StreamableHttpMcpServer>(
             McpErrorKind.Transport, "mcp.http_server_prepare_failed", error.message, retrySafe: true
         )
     }
     let net = try {
-        LinuxNetworkEngine(streams: streams)
+        LinuxNetworkEngine(streams: streams, requestCapacity: bindings + 2)
     } catch (error: Exception) {
         try { streams.shutdown() } catch (_: Exception) {}
         return httpMcpFailure<StreamableHttpMcpServer>(
@@ -1787,7 +1792,7 @@ public func openStreamableHttpMcpServer(
     }
     try {
         let listener = net.listen(address)
-        McpResult.Ok(StreamableHttpMcpServer(config, mcp, streams, net, listener))
+        McpResult.Ok(StreamableHttpMcpServer(config, mcp, streams, net, listener, capacity))
     } catch (error: Exception) {
         try { net.shutdown() } catch (_: Exception) {}
         try { streams.shutdown() } catch (_: Exception) {}
